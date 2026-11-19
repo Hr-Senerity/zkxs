@@ -1,0 +1,43 @@
+services:
+  robot_core:
+    image: "${ROBOT_CORE_IMAGE:-zkxs/robot_core:jazzy-arm64}"
+    platform: linux/arm64
+    build:
+      context: ./docker/robot_core
+      args:
+        ROS_BASE_IMAGE: "${ROS_BASE_IMAGE:-ros:jazzy-ros-base-noble}"
+    runtime: runc
+    init: true
+    command: [sleep, infinity]
+    privileged: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: host
+    environment:
+      ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
+      RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+      FASTRTPS_DEFAULT_PROFILES_FILE: /etc/zkxs/fastdds/profiles.xml
+    group_add:
+      - "${ROBOT_USB_SERIAL_GID:-20}"
+      - "${ROBOT_USB_VIDEO_GID:-44}"
+      - "${ROBOT_USB_USER_GID:-46}"
+    device_cgroup_rules:
+      - 'c 166:* rw'
+      - 'c 188:* rw'
+      - 'c 81:* rw'
+      - 'c 189:* rw'
+    volumes:
+      - type: bind
+        source: "${ZKXS_FASTDDS_CONFIG_DIR:-./config/fastdds}"
+        target: /etc/zkxs/fastdds
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${ROBOT_USB_DEV_DIR:-/dev/zkxs-robot-core-dev}"
+        target: /dev
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /dev/shm:rw,nosuid,nodev,noexec,mode=1777,size=64m

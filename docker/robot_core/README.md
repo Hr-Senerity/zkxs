@@ -1,0 +1,80 @@
+# robot_core 容器环境
+
+目标为 Jetson Orin NX，容器使用 ARM64 Ubuntu 24.04 和 ROS 2 Jazzy。镜像包含 Nav2 定位、规划和控制组件、SLAM Toolbox、`robot_localization`、Fast DDS、Python 串口库及 `v4l-utils`。Compose 默认运行等待进程，可用 `exec robot_core bash` 进入容器。
+
+## 网络
+
+`robot_core` 默认使用 `network_mode: host`。应用直接通过 NX 的接口、地址和路由通信。网关由应用选择监听地址和端口，端口与宿主进程共用。LAN 访问范围由应用监听配置和 NX 防火墙决定。ROS 默认使用域 `42` 和 Fast DDS UDPv4。开发电脑上的 RViz2 使用相同域，并需要局域网允许 DDS 发现和流量。
+
+Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加载配置。两个容器从同一工作树启动时共用这份文件。若从不同检出目录启动，用同一个绝对目录设置 `ZKXS_FASTDDS_CONFIG_DIR`，该目录须包含 `profiles.xml`。已有容器首次接入挂载需重建一次。之后在宿主编辑 XML，重启相关 ROS 2 进程即可，无需重建容器或镜像。
+
+## USB 设备
+
+普通程序直接使用 NX 当时分配的路径。宿主服务扫描并更新专用设备目录，典型刷新周期约 1 秒，插拔期间容器保持运行。设备卸载后，已经打开旧设备的应用需要关闭旧句柄，并在设备重新出现后打开当前路径。
+
+| 宿主和容器使用相同的路径 | 范围 |
+| --- | --- |
+| `/dev/ttyUSB*`、`/dev/ttyACM*` | 已由 Linux 驱动识别的 USB 串口，可同时出现多个。 |
+| `/dev/video*` | USB 托管的 V4L2 字符设备，包括能以 V4L2 打开的深度相机。 |
+| `/dev/bus/usb/BBB/DDD` | USB 用户态工具使用的总线字符节点，含集线器和内置 USB 设备。设备号随重新枚举变化。 |
+| `/dev/serial/by-id/`、`/dev/serial/by-path/`、`/dev/v4l/by-id/`、`/dev/v4l/by-path/` | 宿主 udev 已生成的链接，目标须为上述已映射的节点。 |
+
+可选的 `ROBOT_STM32_BY_ID=/dev/serial/by-id/<设备链接>` 为有固定路径需求的调用提供 `/dev/robot-base`。也接受宿主创建的 `/dev/serial/by-path/...`。其他设备自动出现，无需逐台配置。Linux 缺少设备驱动或者 udev 没有生成某种链接时，容器也没有对应节点或链接。
+
+专用目录 `/dev/zkxs-robot-core-dev` 在宿主 devtmpfs 上硬链接设备，保留其所有者、模式和 ACL。容器把该目录只读挂到 `/dev`，使用 UID/GID `1000:1000`，并补充 NX 的 `dialout`、`video`、`plugdev` 组。设备 cgroup 允许 USB 串口、V4L2 和 USB 总线的动态次设备号读写。能否打开节点仍受宿主设备权限限制。需要 USB 控制或写访问时，按设备用途在宿主配置 udev 权限，并核对 UID/GID 或 ACL。改变同一设备节点的权限会反映到容器。变更容器补充组需一次重建。
+
+容器维持非特权、无附加 capabilities 和 `no-new-privileges`。专用目录只包含上述 USB 类设备和基础字符设备，宿主磁盘、板载串口和 CSI 节点不在其中。每个独立部署使用自己的目录及 PTY 实例，`/dev/shm` 由容器使用专用 tmpfs。交互终端使用 `docker compose exec`，启动一次性任务时用 `run -T`。
+
+## NX 部署
+
+需要 rootful Docker、Compose v2 和 devtmpfs。将部署仓库放到 root 管理的 `/opt/zkxs`。从该目录运行。已有旧版实例时，在约定的切换窗口停用旧 `zkxs-robot-core-serial.timer` 和 `zkxs-robot-core-usb-camera.timer`，再沿用原 Compose 项目名切换。首次加载 host 网络及设备目录会重建 `robot_core` 一次，之后 USB 插拔仅更新设备目录。
+
+部署配置可放在 root 管理的 `/etc/zkxs/robot-core.env`。默认值如下，数字组可用宿主的 `getent group dialout video plugdev` 核对。
+
+```ini
+ROBOT_COMPOSE_PROJECT=zkxs
+ROBOT_USB_DEV_DIR=/dev/zkxs-robot-core-dev
+ROBOT_USB_SERIAL_GID=20
+ROBOT_USB_VIDEO_GID=44
+ROBOT_USB_USER_GID=46
+ROS_DOMAIN_ID=42
+```
+
+```bash
+docker compose --project-directory . -f docker/robot_core/compose.yaml build
+sudo install -m 0644 docker/robot_core/deploy/zkxs-robot-core{.service,-usb.service,-usb.timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now zkxs-robot-core.service
+sudo journalctl -u zkxs-robot-core-usb.service -n 20
+docker compose -p zkxs --project-directory . -f docker/robot_core/compose.yaml exec robot_core bash
+```
+
+启动服务会在拉起容器前生成设备目录，并启动刷新定时器。仅在手动管理时，可单独启动 `zkxs-robot-core-usb.service` 和 `zkxs-robot-core-usb.timer`，再运行 Compose。独立验证需使用独立的 Compose 项目和 `ROBOT_USB_DEV_DIR`，例如 `/dev/zkxs-robot-core-dev-check`。同一 host 网络会共用监听端口，测试端口应单独选取。
+
+如 NX 无法直达 Docker Hub，可在构建前设置已经验证的 Jazzy ARM64 基础镜像来源。Ubuntu Noble ARM64 和 ROS Noble 官方 apt 源已在该 NX 验证。
+
+```bash
+export ROS_BASE_IMAGE=docker.m.daocloud.io/library/ros:jazzy-ros-base-noble@sha256:00b8d47a6e6384a2834e3d01fa87ae767876543baa574f2d64a75c04ea33c698
+```
+
+## 与 vision 联调
+
+两个目录位于同一工作树且相关镜像准备好后，使用两个默认的 host 配置。两个容器使用相同的 `ROS_DOMAIN_ID` 和 Fast DDS UDPv4，通过 NX 网络命名空间发现 ROS 2 节点。
+
+```bash
+docker compose --project-directory . -p zkxs \
+  -f docker/robot_core/compose.yaml \
+  -f docker/vision/compose.yaml up -d
+```
+
+## NX 实测
+
+L4T 36.4.3、Docker 27.5.1、Compose 2.32.4。复用在 NX 构建的 Jazzy ARM64 镜像。独立容器 `a9f7e233fe0627a4e3a7a78c9360d82c95ee9db7ec8a3f84d6640eda4c6e2e41` 的启动时间为 `2026-11-19T18:26:34.514086369Z`。宿主和容器共享相同网络命名空间及网卡列表。宿主通过回环地址直接访问容器监听端口。容器交互 PTY 和可写的私有 `/dev/shm` 可用。与 `vision` 的 host 覆盖合并通过 NX 原生 Compose 校验。
+
+| 验证 | 结果 |
+| --- | --- |
+| Gemini 345Lg 拔出前 | 非 root 进程用宿主同名的 `/dev/video0` 读取 3 帧 `640×480 Z16 @ 15 fps`，并从 `/dev/bus/usb/001/010` 读取 18 字节 USB 描述符。 |
+| 物理拔出，18:28:26 UTC | 宿主不再枚举相机，容器内原 V4L2 节点和 USB 总线节点均消失。 |
+| 物理插回，18:29:13 UTC | 容器用宿主当前的 `/dev/video0` 和新的 `/dev/bus/usb/001/011` 恢复深度取帧与描述符读取。3 帧均含有效深度。 |
+
+各阶段容器 ID 和启动时间一致。NX 当时没有枚举出 `ttyUSB*` 或 `ttyACM*`，因此多串口并行、串口读写和 `/dev/robot-base` 的实物测试待有设备时完成。相机验证覆盖重新打开节点，长期运行的 ROS 2 相机驱动及需 USB 总线写权限的 SDK 需分别验证。

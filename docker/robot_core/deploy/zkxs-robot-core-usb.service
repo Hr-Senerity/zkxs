@@ -1,0 +1,8 @@
+[Unit]
+Description=Project host USB devices for zkxs robot_core
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/zkxs/robot-core.env
+ExecStart=/bin/bash /opt/zkxs/docker/robot_core/deploy/project-usb-devices.sh
