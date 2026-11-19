@@ -1,5 +1,5 @@
-# syntax=docker/dockerfile:1
-FROM ros:jazzy-ros-base-noble
+ARG ROS_BASE_IMAGE=ros:jazzy-ros-base-noble
+FROM ${ROS_BASE_IMAGE}
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

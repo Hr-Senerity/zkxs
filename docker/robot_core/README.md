@@ -7,22 +7,33 @@ Jetson Orin NX 的 `linux/arm64`、Ubuntu 24.04、ROS 2 Jazzy 环境。镜像按
 ```bash
 docker compose --project-directory . -f docker/robot_core/compose.yaml config --quiet
 docker compose --project-directory . -f docker/robot_core/compose.yaml build
-docker compose --project-directory . -f docker/robot_core/compose.yaml run --rm robot_core
+docker compose --project-directory . -f docker/robot_core/compose.yaml run --rm robot_core bash
 ```
 
-容器默认进入 shell，继承 ROS 镜像的 Jazzy 环境入口。默认服务使用 `runc`，以 UID/GID `1000:1000` 运行，无设备映射及对外端口。它和 `vision` 使用 Fast DDS UDP，默认 ROS 域为 `42`。
+Compose 默认运行一个等待进程，`run` 命令末尾加 `bash` 可进入 Jazzy 环境。默认服务使用 `runc`，以 UID/GID `1000:1000` 非特权运行。它和 `vision` 使用 Fast DDS UDP，默认 ROS 域为 `42`。
 
-## 配置叠加
+## 现场默认配置
 
-从仓库根目录保留 `--project-directory .`，将所需的 `-f` 放在 `build`、`config` 或 `run` 前。先加载 `compose.yaml`，再按需加载下面的文件。
+`compose.yaml` 自带内部 `robot_ros`、传感器网和调度入口。先按现场网口或 VLAN 预建传感器 Docker 网络，默认名为 `zkxs_sensors`，可通过 `ROBOT_SENSOR_NETWORK` 指定已存在的网络。传感器需要固定 UDP 目的地址时，再将 `ROBOT_SENSOR_IP` 设为已确认的容器地址。管理入口默认绑定 `127.0.0.1:8080`。需接入 Android 或 PC 时设置 `ROBOT_LAN_BIND_IP` 为已核对的 NX 管理网地址，`ROBOT_GATEWAY_PORT` 可配置宿主端口。当前只预留映射，网关应用尚未开发。
 
-| 配置 | 使用条件 |
-| --- | --- |
-| `compose.host.yaml` | 工程局域网调试。开发电脑上的 RViz2 和容器用同一 ROS 域。 |
-| `compose.serial.yaml` | 实机串口。`BASE_SERIAL` 是 NX 上的设备路径，`BASE_SERIAL_GID` 是其数字组 ID，可用 `stat -Lc '%g' "$BASE_SERIAL"` 查询。只映射 `/dev/robot-base`，保留容器非特权模式。拔插后检查设备映射，必要时重新创建容器。 |
-| `compose.field.yaml` | 现场隔离网络。预先建立传感器 Docker 网络，例如独立网口或 VLAN 上的 macvlan，填写 `ROBOT_SENSOR_NETWORK`（默认 `zkxs_sensors`）、`ROBOT_SENSOR_IP` 和 `ROBOT_LAN_BIND_IP`。仅映射网关预留的容器端口 `8080`，宿主端口由 `ROBOT_GATEWAY_PORT` 指定。 |
+现场 Fast DDS 只使用 `robot_ros` 的 `172.30.108.2`。若内部子网冲突，同时修改 Compose 的子网、容器地址和 `fastdds-field.xml` 的地址。工程局域网调试时，显式叠加 `-f docker/robot_core/compose.host.yaml`，该配置取消现场端口映射和 DDS 网卡限制。开发电脑上的 RViz2 使用同一 ROS 域。Docker 27 的回环端口绑定仍须结合管理 VLAN 或宿主防火墙限制同一二层网络的访问，部署实际网关服务前应复核。 [Docker 端口发布说明](https://docs.docker.com/engine/network/port-publishing/)
 
-现场配置与 host 配置分别使用。现场 Fast DDS 只用 `robot_ros` 的 `172.30.108.2`，图像和检测结果留在内部网络。若子网冲突，同时修改现场 Compose 中的子网、容器地址和 `fastdds-field.xml` 的地址。感知网的传感器发现、目标地址及网关监听仍需到货后核对。串口映射和设备组作用于整个 `robot_core`，容器内按进程限制串口权限需另行配置用户与组。
+## STM32 自动接入
+
+现场通过 `deploy/zkxs-robot-core-serial.timer` 启动和维护 `robot_core`。底盘可缺席，Compose 会读取无设备配置并启动容器。将已确认的唯一设备链接填写为 `ROBOT_STM32_BY_ID=/dev/serial/by-id/<设备标识>`。定时服务发现该链接指向存在的 `ttyACM` 或 `ttyUSB` 字符设备时，读取设备组并生成单设备读写映射，容器内路径为 `/dev/robot-base`。拔出和重新插入时会重新计算设备身份并重建 `robot_core`。检查周期约 2 秒，另需容器重启时间。若硬件不提供可区分的 `by-id`，现场应先建立并验证唯一的 udev 链接。
+
+重建会同时中断 `robot_core` 内的 IO、导航和调度网关。`vision` 不随之重启。串口授权作用于 `robot_core`，容器内按进程隔离需要另配进程账号和设备组。定时服务无需日常手工叠加串口配置。
+
+现场安装时把经过审阅、由 root 管理的部署目录放到 `/opt/zkxs`。先构建镜像并建好传感器网，再将设备与网络参数写入 root 管理的 `/etc/zkxs/robot-core.env`，最后安装并启用定时服务。
+
+```bash
+sudo install -m 0644 docker/robot_core/deploy/zkxs-robot-core-serial.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now zkxs-robot-core-serial.timer
+sudo journalctl -u zkxs-robot-core-serial.service -n 20
+```
+
+现场启停由定时服务管理。维护时先停用 timer，再停止或重建容器。切到工程 host 网络可设置 `ROBOT_CORE_NETWORK_MODE=host`，并为 `vision` 使用对应的 host 调试配置。
 
 ## 与 vision 合用
 
@@ -36,3 +47,13 @@ docker compose --project-directory . -p zkxs \
 ```
 
 两服务共用项目内的 `robot_ros`。进行工程局域网联调时，两边都加载各自的 `compose.host.yaml`。NX 的 Docker 安装版本需核对 L4T 36.4.3 的兼容性。
+
+## 目标机源检查
+
+NX 的 Docker Hub 认证请求超时且 Registry 连接被拒。已从 NX 经 DaoCloud 核对 Jazzy ROS 基础镜像的索引摘要及 ARM64 manifest。需要使用此来源时，在构建前设置 `ROS_BASE_IMAGE`。
+
+```bash
+export ROS_BASE_IMAGE=docker.m.daocloud.io/library/ros:jazzy-ros-base-noble@sha256:00b8d47a6e6384a2834e3d01fa87ae767876543baa574f2d64a75c04ea33c698
+```
+
+Ubuntu Noble ARM64 源和 ROS Noble 官方源在 NX 上均可访问。已在 NX 完整拉取固定摘要的 Jazzy ARM64 基础镜像。Docker Engine 27.5.1、Compose 2.32.4、Buildx 0.20.0 和 NVIDIA Container Toolkit 1.20.2 已在 L4T 36.4.3 上安装。宿主 BSP 和 Humble 保持原版本。独立、双容器合并、现场和 host 调试 Compose 均通过 NX 原生校验。

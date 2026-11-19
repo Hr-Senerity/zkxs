@@ -1,0 +1,9 @@
+[Unit]
+Description=Reconcile the STM32 serial mapping for zkxs robot_core
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/zkxs/robot-core.env
+ExecStart=/bin/bash /opt/zkxs/docker/robot_core/deploy/reconcile-serial.sh

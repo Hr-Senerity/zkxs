@@ -2,3 +2,7 @@ services:
   robot_core:
     network_mode: host
     networks: !reset []
+    ports: !reset []
+    volumes: !reset []
+    environment:
+      FASTRTPS_DEFAULT_PROFILES_FILE: ""

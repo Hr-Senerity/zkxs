@@ -1,11 +1,17 @@
 services:
   robot_core:
+    extends:
+      file: "${ROBOT_SERIAL_BINDINGS_FILE:-./docker/robot_core/serial.absent.yaml}"
+      service: robot_core_serial
     image: zkxs/robot_core:jazzy-arm64
     platform: linux/arm64
     build:
       context: ./docker/robot_core
+      args:
+        ROS_BASE_IMAGE: "${ROS_BASE_IMAGE:-ros:jazzy-ros-base-noble}"
     runtime: runc
     init: true
+    command: [sleep, infinity]
     privileged: false
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -13,8 +19,25 @@ services:
       ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
       RMW_IMPLEMENTATION: rmw_fastrtps_cpp
       FASTDDS_BUILTIN_TRANSPORTS: UDPv4
-    networks: [robot_ros]
+      FASTRTPS_DEFAULT_PROFILES_FILE: /etc/zkxs/fastdds-field.xml
+    volumes:
+      - ./docker/robot_core/fastdds-field.xml:/etc/zkxs/fastdds-field.xml:ro
+    networks:
+      robot_ros:
+        ipv4_address: 172.30.108.2
+      robot_ingress: {}
+      robot_sensors:
+        ipv4_address: "${ROBOT_SENSOR_IP:-}"
+    ports:
+      - "${ROBOT_LAN_BIND_IP:-127.0.0.1}:${ROBOT_GATEWAY_PORT:-8080}:8080"
 
 networks:
   robot_ros:
     internal: true
+    ipam:
+      config:
+        - subnet: 172.30.108.0/24
+  robot_ingress: {}
+  robot_sensors:
+    external: true
+    name: "${ROBOT_SENSOR_NETWORK:-zkxs_sensors}"

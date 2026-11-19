@@ -1,6 +1,0 @@
-services:
-  robot_core:
-    devices:
-      - "${BASE_SERIAL:?Set BASE_SERIAL to the NX device path}:/dev/robot-base:rw"
-    group_add:
-      - "${BASE_SERIAL_GID:?Set BASE_SERIAL_GID to the NX device group ID}"

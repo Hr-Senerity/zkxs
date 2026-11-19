@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the configured zkxs STM32 serial device
+
+[Timer]
+OnBootSec=2s
+OnUnitInactiveSec=2s
+AccuracySec=500ms
+
+[Install]
+WantedBy=timers.target
