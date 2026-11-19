@@ -6,15 +6,26 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY jetson-runtime.sha256 /tmp/jetson-runtime.sha256
-RUN set -eu; \
+RUN --mount=type=cache,id=zkxs-jetson-packages,target=/var/cache/zkxs-jetson,sharing=locked \
+    set -eu; \
     mkdir -p /jetson-root; \
     while read -r sha path; do \
-        curl --fail --show-error --silent --location --retry 3 \
-            "https://repo.download.nvidia.com/jetson/common/${path}" -o /tmp/jetson.deb; \
-        printf '%s  %s\n' "$sha" /tmp/jetson.deb | sha256sum -c -; \
-        dpkg-deb -x /tmp/jetson.deb /jetson-root; \
-    done < /tmp/jetson-runtime.sha256; \
-    rm /tmp/jetson.deb
+        package="/var/cache/zkxs-jetson/${path##*/}"; \
+        if [ ! -f "$package" ] || ! printf '%s  %s\n' "$sha" "$package" | sha256sum -c --status -; then \
+            for delay in 1 2 3 4 5 6 7 8; do \
+                if curl --fail --show-error --silent --location --connect-timeout 15 \
+                    --continue-at - "https://repo.download.nvidia.com/jetson/common/${path}" -o "$package"; then \
+                    break; \
+                fi; \
+                sleep "$delay"; \
+            done; \
+        fi; \
+        if ! printf '%s  %s\n' "$sha" "$package" | sha256sum -c -; then \
+            rm -f "$package"; \
+            exit 1; \
+        fi; \
+        dpkg-deb -x "$package" /jetson-root; \
+    done < /tmp/jetson-runtime.sha256
 
 FROM ros:jazzy-ros-base-noble
 ARG TARGETARCH
