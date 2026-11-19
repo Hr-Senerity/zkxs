@@ -1,0 +1,12 @@
+services:
+  vision:
+    command: [sleep, infinity]
+    working_dir: /workspace/zkxs
+    environment:
+      COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/vision/colcon-defaults.yaml
+    volumes:
+      - type: bind
+        source: .
+        target: /workspace/zkxs
+        bind:
+          create_host_path: false

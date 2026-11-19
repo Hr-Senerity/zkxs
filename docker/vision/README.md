@@ -27,6 +27,19 @@ export ROS_BASE_IMAGE=docker.m.daocloud.io/library/ros:jazzy-ros-base-noble@sha2
 export UBUNTU_BASE_IMAGE=docker.m.daocloud.io/library/ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
 ```
 
+## Jetson 开发容器
+
+在 NX 以开发用户将 `dev/vision` 独立检出到 `/home/nvidia/zkxs-dev/vision`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖保留基础配置的 GPU、DDS 和 host 网络，挂载此工作树到 `/workspace/zkxs`，并以等待进程常驻。以下命令复用已有本地镜像。
+
+```bash
+cd /home/nvidia/zkxs-dev/vision
+docker compose --project-directory "$PWD" -p zkxs-dev-vision \
+  -f docker/vision/compose.yaml -f docker/vision/compose.dev.yaml \
+  up -d --no-build --pull never vision
+```
+
+开发实例为 `zkxs-dev-vision-vision-1`。容器启动目录包含 `model/`，`COLCON_DEFAULTS_FILE` 指向本分支的 `docker/vision/colcon-defaults.yaml`。视觉应用通过 ROS 2 订阅图像，不在此分支引入相机驱动源码。
+
 ## 与 robot_core 合用
 
 两个分支的文件都进入同一工作树后，从仓库根目录执行。两个服务均默认使用宿主网络，联调时使用相同的 ROS 域。
