@@ -1,8 +1,5 @@
 services:
   robot_core:
-    extends:
-      file: "${ROBOT_SERIAL_BINDINGS_FILE:-./docker/robot_core/serial.absent.yaml}"
-      service: robot_core_serial
     image: "${ROBOT_CORE_IMAGE:-zkxs/robot_core:jazzy-arm64}"
     platform: linux/arm64
     build:
@@ -15,30 +12,26 @@ services:
     privileged: false
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    network_mode: host
     environment:
       ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
       RMW_IMPLEMENTATION: rmw_fastrtps_cpp
       FASTDDS_BUILTIN_TRANSPORTS: UDPv4
-      FASTRTPS_DEFAULT_PROFILES_FILE: /etc/zkxs/fastdds-field.xml
+    group_add:
+      - "${ROBOT_USB_SERIAL_GID:-20}"
+      - "${ROBOT_USB_VIDEO_GID:-44}"
+      - "${ROBOT_USB_USER_GID:-46}"
+    device_cgroup_rules:
+      - 'c 166:* rw'
+      - 'c 188:* rw'
+      - 'c 81:* rw'
+      - 'c 189:* rw'
     volumes:
-      - ./docker/robot_core/fastdds-field.xml:/etc/zkxs/fastdds-field.xml:ro
-    networks:
-      robot_ros:
-        ipv4_address: 172.30.108.2
-      robot_ingress: {}
-      robot_sensors:
-        ipv4_address: "${ROBOT_SENSOR_IP:-}"
-    ports:
-      - "${ROBOT_LAN_BIND_IP:-127.0.0.1}:${ROBOT_GATEWAY_PORT:-8080}:8080"
-
-networks:
-  robot_ros:
-    internal: true
-    ipam:
-      config:
-        - subnet: 172.30.108.0/24
-          ip_range: 172.30.108.128/25
-  robot_ingress: {}
-  robot_sensors:
-    external: true
-    name: "${ROBOT_SENSOR_NETWORK:-zkxs_sensors}"
+      - type: bind
+        source: "${ROBOT_USB_DEV_DIR:-/dev/zkxs-robot-core-dev}"
+        target: /dev
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /dev/shm:rw,nosuid,nodev,noexec,mode=1777,size=64m

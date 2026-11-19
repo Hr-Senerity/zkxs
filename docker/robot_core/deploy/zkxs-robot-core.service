@@ -1,0 +1,16 @@
+[Unit]
+Description=Start zkxs robot_core with host networking and USB devices
+Requires=docker.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
+After=docker.service zkxs-robot-core-usb.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/zkxs/robot-core.env
+WorkingDirectory=/opt/zkxs
+ExecStart=/usr/bin/docker compose --project-directory /opt/zkxs -p ${ROBOT_COMPOSE_PROJECT} -f docker/robot_core/compose.yaml up -d --no-deps --no-build --pull never robot_core
+ExecStop=/usr/bin/docker compose --project-directory /opt/zkxs -p ${ROBOT_COMPOSE_PROJECT} -f docker/robot_core/compose.yaml stop robot_core
+Environment=ROBOT_COMPOSE_PROJECT=zkxs
+
+[Install]
+WantedBy=multi-user.target

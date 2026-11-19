@@ -1,5 +1,5 @@
 [Unit]
-Description=Refresh the selected USB depth-camera node for zkxs robot_core
+Description=Refresh USB devices for zkxs robot_core
 
 [Timer]
 OnBootSec=1s
