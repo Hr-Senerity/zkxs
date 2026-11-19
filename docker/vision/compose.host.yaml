@@ -1,0 +1,2 @@
+# Compatibility file for launch commands written before host networking was the default.
+services: {}
