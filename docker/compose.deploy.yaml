@@ -1,0 +1,5 @@
+name: "${ROBOT_COMPOSE_PROJECT:-zkxs}"
+
+services:
+  vision:
+    command: [sleep, infinity]
