@@ -13,3 +13,4 @@ b95d26f0e63f113e6e2f5b8578841644de549293679d65c70e112164d2080311  pool/main/c/cu
 40a4fa566218f71176144a0eafa5aef8cf0af7ee9211b20487f1970d5344bbb8  pool/main/t/tensorrt/libnvinfer-headers-dev_10.3.0.30-1+cuda12.5_arm64.deb
 ce43de06fdcaa65bb11378df10973bf726aa1c83f0ee53709d53b5b8c5a2d09f  pool/main/t/tensorrt/libnvinfer-headers-plugin-dev_10.3.0.30-1+cuda12.5_arm64.deb
 8a6675f3d444dead0e0430fb4e7e6b546af9d9a72414ee8964b18edf1fb28756  pool/main/t/tensorrt/libnvonnxparsers-dev_10.3.0.30-1+cuda12.5_arm64.deb
+bc14ff94b6211e7536b54faa6a7f38bb67a919671869c22d13b2bcae2146887c  pool/main/libc/libcudla/libcudla-12-6_12.6.68-1_arm64.deb

@@ -50,6 +50,7 @@ RUN printf '%s\n' /usr/local/cuda-12.6/targets/aarch64-linux/lib \
     && ln -sfn libnvinfer_plugin.so.10 /usr/lib/aarch64-linux-gnu/libnvinfer_plugin.so \
     && ldconfig \
     && ldconfig -p | grep -F libnvinfer.so.10 \
+    && ldconfig -p | grep -F libcudla.so.1 \
     && ldconfig -p | grep -F libcudart.so.12
 
 ENV HOME=/workspace \
