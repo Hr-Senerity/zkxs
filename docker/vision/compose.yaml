@@ -1,0 +1,22 @@
+services:
+  vision:
+    image: zkxs/vision:jazzy-jetson-r36.4.3
+    platform: linux/arm64
+    build:
+      context: ./docker/vision
+    runtime: nvidia
+    init: true
+    privileged: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
+      RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+      FASTDDS_BUILTIN_TRANSPORTS: UDPv4
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    networks: [robot_ros]
+
+networks:
+  robot_ros:
+    internal: true
