@@ -1,5 +1,6 @@
-# syntax=docker/dockerfile:1
-FROM --platform=$BUILDPLATFORM ubuntu:24.04 AS jetson-runtime
+ARG UBUNTU_BASE_IMAGE=ubuntu:24.04
+ARG ROS_BASE_IMAGE=ros:jazzy-ros-base-noble
+FROM --platform=$BUILDPLATFORM ${UBUNTU_BASE_IMAGE} AS jetson-runtime
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -28,12 +29,13 @@ RUN --mount=type=cache,id=zkxs-jetson-packages,target=/var/cache/zkxs-jetson,sha
         dpkg-deb -x "$package" /jetson-root; \
     done < /tmp/jetson-runtime.sha256
 
-FROM ros:jazzy-ros-base-noble
+FROM ${ROS_BASE_IMAGE}
 ARG TARGETARCH
 
 RUN test "$TARGETARCH" = arm64 \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
+        g++ \
         ros-jazzy-cv-bridge \
         ros-jazzy-image-transport \
         ros-jazzy-rmw-fastrtps-cpp \
@@ -44,11 +46,14 @@ RUN test "$TARGETARCH" = arm64 \
 COPY --from=jetson-runtime /jetson-root/usr/ /usr/
 RUN printf '%s\n' /usr/local/cuda-12.6/targets/aarch64-linux/lib \
         /usr/lib/aarch64-linux-gnu/nvidia > /etc/ld.so.conf.d/zkxs-jetson.conf \
+    && ln -sfn libnvinfer.so.10 /usr/lib/aarch64-linux-gnu/libnvinfer.so \
+    && ln -sfn libnvinfer_plugin.so.10 /usr/lib/aarch64-linux-gnu/libnvinfer_plugin.so \
     && ldconfig \
     && ldconfig -p | grep -F libnvinfer.so.10 \
     && ldconfig -p | grep -F libcudart.so.12
 
-ENV HOME=/workspace
+ENV HOME=/workspace \
+    CUDA_HOME=/usr/local/cuda-12.6
 WORKDIR /workspace
 USER 1000:1000
 CMD ["bash"]

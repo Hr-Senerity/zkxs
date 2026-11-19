@@ -6,3 +6,10 @@ b8189ac22bb781b1dcccc61a902fb623238cd4e65cf456dcd95f8f319eb346be  pool/main/c/cu
 fabaad3ac8a50cf25da83a25938844808be4a3a43c2e76ea0b70b9cd2c6234bc  pool/main/t/tensorrt/libnvinfer10_10.3.0.30-1+cuda12.5_arm64.deb
 709a8b3111e4d5966abaa806de3282c59586e175f3db9898f3f2a3bf93a5886b  pool/main/t/tensorrt/libnvinfer-plugin10_10.3.0.30-1+cuda12.5_arm64.deb
 042e21f28a271934d3c497504b41533e25f044893474e7567e3042e803384950  pool/main/t/tensorrt/libnvonnxparsers10_10.3.0.30-1+cuda12.5_arm64.deb
+0518e4f42f59d8fcc9081c331cce28b87494f2d66ae3d88a6bec35aa4fdb89d1  pool/main/c/cuda-cccl/cuda-cccl-12-6_12.6.37-1_arm64.deb
+b95d26f0e63f113e6e2f5b8578841644de549293679d65c70e112164d2080311  pool/main/c/cuda-nvcc/cuda-crt-12-6_12.6.68-1_arm64.deb
+2ddcaeec93f2c508533f52bea7ad3f339d223d8724537e4695cf14a034b65193  pool/main/c/cuda-cudart/cuda-cudart-dev-12-6_12.6.68-1_arm64.deb
+0c453507da39a28ca214723c8980c5a4832d8ea3e8f28dfd8ac83a1b2055dda1  pool/main/c/cuda-cudart/cuda-driver-dev-12-6_12.6.68-1_arm64.deb
+40a4fa566218f71176144a0eafa5aef8cf0af7ee9211b20487f1970d5344bbb8  pool/main/t/tensorrt/libnvinfer-headers-dev_10.3.0.30-1+cuda12.5_arm64.deb
+ce43de06fdcaa65bb11378df10973bf726aa1c83f0ee53709d53b5b8c5a2d09f  pool/main/t/tensorrt/libnvinfer-headers-plugin-dev_10.3.0.30-1+cuda12.5_arm64.deb
+8a6675f3d444dead0e0430fb4e7e6b546af9d9a72414ee8964b18edf1fb28756  pool/main/t/tensorrt/libnvonnxparsers-dev_10.3.0.30-1+cuda12.5_arm64.deb

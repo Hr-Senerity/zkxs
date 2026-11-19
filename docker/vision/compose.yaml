@@ -4,6 +4,9 @@ services:
     platform: linux/arm64
     build:
       context: ./docker/vision
+      args:
+        ROS_BASE_IMAGE: "${ROS_BASE_IMAGE:-ros:jazzy-ros-base-noble}"
+        UBUNTU_BASE_IMAGE: "${UBUNTU_BASE_IMAGE:-ubuntu:24.04}"
     runtime: nvidia
     init: true
     privileged: false
