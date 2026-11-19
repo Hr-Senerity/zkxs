@@ -24,14 +24,14 @@ zkxs/
 
 ## ROS 2 开发构建
 
-每个容器的开发构建模板放在自己的 Docker 配置目录。入口包暂定为 `zkxs_robot_core_bringup` 和 `zkxs_vision_bringup`。等对应 ROS 2 包创建后，在能访问完整工作树的 Jazzy 开发环境中，从仓库根目录运行所需的一条命令：
+每个容器的开发构建模板放在自己的 Docker 配置目录。在 `dev/robot_core` 先初始化 [Orbbec 源码子模块](docker/robot_core/README.md)，再从开发容器的仓库根目录构建已发现的包。`vision` 模板待建立 `zkxs_vision_bringup` 后使用。
 
 ```bash
 COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
 COLCON_DEFAULTS_FILE="$PWD/docker/vision/colcon-defaults.yaml" colcon build
 ```
 
-两份模板都从 `model/` 发现 ROS 包，构建入口包及其工作区依赖。跳过列表默认留空，按实际包名填写，保留入口所需依赖。开发环境启用 `symlink-install`，CMake 默认使用 `RelWithDebInfo`，两个构建分别写入各自的 `build/`、`install/` 和 `log/` 子目录。
+两份模板都从 `model/` 发现 ROS 包。当前 `robot_core` 构建发现的全部包，`vision` 选择入口及其工作区依赖。跳过列表默认留空。开发环境启用 `symlink-install`，CMake 默认使用 `RelWithDebInfo`，两个构建分别写入各自的 `build/`、`install/` 和 `log/` 子目录。
 
 ## Jetson 双容器部署
 

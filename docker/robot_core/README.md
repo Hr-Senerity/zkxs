@@ -2,6 +2,45 @@
 
 目标为 Jetson Orin NX，容器使用 ARM64 Ubuntu 24.04 和 ROS 2 Jazzy。镜像包含 Nav2 定位、规划和控制组件、SLAM Toolbox、`robot_localization`、Fast DDS、Python 串口库及 `v4l-utils`。Compose 默认运行等待进程，可用 `exec robot_core bash` 进入容器。
 
+## Jetson 开发容器
+
+在 NX 以开发用户分别检出 `dev/robot_core` 和 `dev/vision`。本分支使用 `/home/nvidia/zkxs-dev/robot_core`，要求工作树可由容器的 UID/GID `1000:1000` 写入。开发覆盖将整个检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 colcon 模板。DDS 和设备映射沿用基础配置。
+
+使用独立的 USB 投影目录和 Compose 项目，便于同时保留其他实例。以下命令假定已有 Jetson 本地镜像，并使用独立的 USB 投影定时器。
+
+```bash
+cd /home/nvidia/zkxs-dev/robot_core
+export ROBOT_USB_DEV_DIR=/dev/zkxs-robot-core-dev-worktree
+export ROBOT_CORE_IMAGE=zkxs/robot_core:jazzy-arm64-usb-check
+sudo install -D -m 0644 docker/robot_core/deploy/project-usb-devices.sh \
+  /run/zkxs-dev-robot-core/project-usb-devices.sh
+sudo env ROBOT_USB_DEV_DIR="$ROBOT_USB_DEV_DIR" \
+  bash /run/zkxs-dev-robot-core/project-usb-devices.sh
+sudo systemd-run --unit=zkxs-dev-robot-core-usb --property=StartLimitIntervalSec=0 \
+  --on-active=1s --on-unit-inactive=1s --timer-property=AccuracySec=250ms \
+  --setenv=ROBOT_USB_DEV_DIR="$ROBOT_USB_DEV_DIR" \
+  /bin/bash /run/zkxs-dev-robot-core/project-usb-devices.sh
+docker compose --project-directory "$PWD" -p zkxs-dev-robot-core \
+  -f docker/robot_core/compose.yaml -f docker/robot_core/compose.dev.yaml \
+  up -d --no-build --pull never robot_core
+```
+
+开发实例为 `zkxs-dev-robot-core-robot_core-1`。已存在且运行的开发 USB 定时器可继续使用。独立投影目录和临时定时器在 Jetson 重启后需要重新建立。
+
+### Orbbec 源码
+
+`model/drivers/OrbbecSDK_ROS2` 使用官方 Git 子模块，跟踪 `v2-main`，实际检出由父仓库的 gitlink 固定。每次切换或拉取分支后，在 Jetson 的检出目录执行：
+
+```bash
+git submodule update --init --recursive
+```
+
+容器内从 `/workspace/zkxs` 使用现有 colcon 模板。当前模板发现并按依赖顺序构建 `model/` 下的全部 ROS 包，保留 `symlink-install` 及 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。
+
+```bash
+COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
+```
+
 ## 网络
 
 `robot_core` 默认使用 `network_mode: host`。应用直接通过 NX 的接口、地址和路由通信。网关由应用选择监听地址和端口，端口与宿主进程共用。LAN 访问范围由应用监听配置和 NX 防火墙决定。ROS 默认使用域 `42` 和 Fast DDS UDPv4。开发电脑上的 RViz2 使用相同域，并需要局域网允许 DDS 发现和流量。
