@@ -1,0 +1,25 @@
+services:
+  robot_core:
+    environment:
+      FASTRTPS_DEFAULT_PROFILES_FILE: /etc/zkxs/fastdds-field.xml
+    volumes:
+      - ./docker/robot_core/fastdds-field.xml:/etc/zkxs/fastdds-field.xml:ro
+    networks:
+      robot_ros:
+        ipv4_address: 172.30.108.2
+      robot_ingress: {}
+      robot_sensors:
+        ipv4_address: "${ROBOT_SENSOR_IP:?Set ROBOT_SENSOR_IP in the sensor subnet}"
+    ports:
+      - "${ROBOT_LAN_BIND_IP:?Set ROBOT_LAN_BIND_IP to the NX management address}:${ROBOT_GATEWAY_PORT:-8080}:8080"
+      - "127.0.0.1:${ROBOT_GATEWAY_PORT:-8080}:8080"
+
+networks:
+  robot_ros:
+    ipam:
+      config:
+        - subnet: 172.30.108.0/24
+  robot_ingress: {}
+  robot_sensors:
+    external: true
+    name: "${ROBOT_SENSOR_NETWORK:-zkxs_sensors}"

@@ -1,0 +1,20 @@
+services:
+  robot_core:
+    image: zkxs/robot_core:jazzy-arm64
+    platform: linux/arm64
+    build:
+      context: ./docker/robot_core
+    runtime: runc
+    init: true
+    privileged: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
+      RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+      FASTDDS_BUILTIN_TRANSPORTS: UDPv4
+    networks: [robot_ros]
+
+networks:
+  robot_ros:
+    internal: true
