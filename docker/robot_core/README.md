@@ -16,7 +16,7 @@ Compose 默认运行一个等待进程，`run` 命令末尾加 `bash` 可进入 
 
 `compose.yaml` 自带内部 `robot_ros`、传感器网和调度入口。先按现场网口或 VLAN 预建传感器 Docker 网络，默认名为 `zkxs_sensors`，可通过 `ROBOT_SENSOR_NETWORK` 指定已存在的网络。传感器需要固定 UDP 目的地址时，再将 `ROBOT_SENSOR_IP` 设为已确认的容器地址。管理入口默认绑定 `127.0.0.1:8080`。需接入 Android 或 PC 时设置 `ROBOT_LAN_BIND_IP` 为已核对的 NX 管理网地址，`ROBOT_GATEWAY_PORT` 可配置宿主端口。当前只预留映射，网关应用尚未开发。
 
-现场 Fast DDS 只使用 `robot_ros` 的 `172.30.108.2`。若内部子网冲突，同时修改 Compose 的子网、容器地址和 `fastdds-field.xml` 的地址。工程局域网调试时，显式叠加 `-f docker/robot_core/compose.host.yaml`，该配置取消现场端口映射和 DDS 网卡限制。开发电脑上的 RViz2 使用同一 ROS 域。Docker 27 的回环端口绑定仍须结合管理 VLAN 或宿主防火墙限制同一二层网络的访问，部署实际网关服务前应复核。 [Docker 端口发布说明](https://docs.docker.com/engine/network/port-publishing/)
+现场 Fast DDS 只使用 `robot_ros` 的 `172.30.108.2`。其他容器从 `172.30.108.128/25` 动态取址。若内部子网冲突，同时修改 Compose 的子网、动态地址池、容器地址和 `fastdds-field.xml` 的地址。工程局域网调试时，显式叠加 `-f docker/robot_core/compose.host.yaml`，该配置取消现场端口映射和 DDS 网卡限制。开发电脑上的 RViz2 使用同一 ROS 域。Docker 27 的回环端口绑定仍须结合管理 VLAN 或宿主防火墙限制同一二层网络的访问，部署实际网关服务前应复核。 [Docker 端口发布说明](https://docs.docker.com/engine/network/port-publishing/)
 
 ## STM32 自动接入
 
@@ -57,3 +57,9 @@ export ROS_BASE_IMAGE=docker.m.daocloud.io/library/ros:jazzy-ros-base-noble@sha2
 ```
 
 Ubuntu Noble ARM64 源和 ROS Noble 官方源在 NX 上均可访问。已在 NX 完整拉取固定摘要的 Jazzy ARM64 基础镜像。Docker Engine 27.5.1、Compose 2.32.4、Buildx 0.20.0 和 NVIDIA Container Toolkit 1.20.2 已在 L4T 36.4.3 上安装。宿主 BSP 和 Humble 保持原版本。独立、双容器合并、现场和 host 调试 Compose 均通过 NX 原生校验。
+
+## NX 运行验证
+
+NX 实际构建并运行了 `linux/arm64` 镜像。Jazzy、Nav2 Controller、`robot_localization` 和 ROS 2 CLI 均可用。通过临时传感器 bridge 验证了三网络接入和仅发布指定的回环管理端口。先启动 `vision` 时实际分配 `172.30.108.129`，随后 `robot_core` 获得固定的 `172.30.108.2`。
+
+现场协调脚本通过 systemd 单元语法校验。在无 STM32 时，实测容器可启动、无设备映射、拒绝非法设备路径、相同状态复查保持同一容器，强制过期的状态会触发 `robot_core` 重建。NX 未枚举出可识别的 STM32 USB 串口，真实插入、拔出、再插入及传感器物理网未验证。该次验证未启用长期运行的 systemd 定时器。

@@ -37,6 +37,7 @@ networks:
     ipam:
       config:
         - subnet: 172.30.108.0/24
+          ip_range: 172.30.108.128/25
   robot_ingress: {}
   robot_sensors:
     external: true
