@@ -1,6 +1,6 @@
 # robot_core 容器环境
 
-Jetson Orin NX 的 `linux/arm64`、Ubuntu 24.04、ROS 2 Jazzy 环境。镜像预装 Nav2、SLAM Toolbox、`robot_localization`、Fast DDS 和串口相关依赖。底盘、雷达、相机的项目驱动与设备 SDK 接入，以及导航和网关启动入口留待对应模块实现。
+Jetson Orin NX 的 `linux/arm64`、Ubuntu 24.04、ROS 2 Jazzy 环境。镜像按包安装 Nav2 定位、规划和控制组件，以及 SLAM Toolbox、`robot_localization`、Fast DDS 和串口相关依赖。Nav2 软件包范围避开 `nav2_bringup` 所带的 Gazebo 仿真依赖。底盘、雷达、相机的项目驱动与设备 SDK 接入，以及导航和网关启动入口留待对应模块实现。
 
 从仓库根目录执行，要求 Docker Engine 和 Compose v2.24.4 或更新版本。
 

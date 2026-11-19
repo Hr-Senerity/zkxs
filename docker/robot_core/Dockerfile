@@ -4,7 +4,15 @@ FROM ros:jazzy-ros-base-noble
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         python3-serial \
-        ros-jazzy-nav2-bringup \
+        ros-jazzy-nav2-amcl \
+        ros-jazzy-nav2-behaviors \
+        ros-jazzy-nav2-bt-navigator \
+        ros-jazzy-nav2-controller \
+        ros-jazzy-nav2-dwb-controller \
+        ros-jazzy-nav2-lifecycle-manager \
+        ros-jazzy-nav2-map-server \
+        ros-jazzy-nav2-navfn-planner \
+        ros-jazzy-nav2-planner \
         ros-jazzy-pointcloud-to-laserscan \
         ros-jazzy-rmw-fastrtps-cpp \
         ros-jazzy-robot-localization \
