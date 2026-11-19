@@ -6,6 +6,8 @@
 
 `robot_core` 默认使用 `network_mode: host`。应用直接通过 NX 的接口、地址和路由通信。网关由应用选择监听地址和端口，端口与宿主进程共用。LAN 访问范围由应用监听配置和 NX 防火墙决定。ROS 默认使用域 `42` 和 Fast DDS UDPv4。开发电脑上的 RViz2 使用相同域，并需要局域网允许 DDS 发现和流量。
 
+Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加载配置。两个容器从同一工作树启动时共用这份文件。若从不同检出目录启动，用同一个绝对目录设置 `ZKXS_FASTDDS_CONFIG_DIR`，该目录须包含 `profiles.xml`。已有容器首次接入挂载需重建一次。之后在宿主编辑 XML，重启相关 ROS 2 进程即可，无需重建容器或镜像。
+
 ## USB 设备
 
 普通程序直接使用 NX 当时分配的路径。宿主服务扫描并更新专用设备目录，典型刷新周期约 1 秒，插拔期间容器保持运行。设备卸载后，已经打开旧设备的应用需要关闭旧句柄，并在设备重新出现后打开当前路径。
@@ -57,12 +59,12 @@ export ROS_BASE_IMAGE=docker.m.daocloud.io/library/ros:jazzy-ros-base-noble@sha2
 
 ## 与 vision 联调
 
-两个目录位于同一工作树且相关镜像准备好后，使用 `vision` 现有的 host 覆盖。两个容器使用相同的 `ROS_DOMAIN_ID` 和 Fast DDS UDPv4，通过 NX 网络命名空间发现 ROS 2 节点。
+两个目录位于同一工作树且相关镜像准备好后，使用两个默认的 host 配置。两个容器使用相同的 `ROS_DOMAIN_ID` 和 Fast DDS UDPv4，通过 NX 网络命名空间发现 ROS 2 节点。
 
 ```bash
 docker compose --project-directory . -p zkxs \
   -f docker/robot_core/compose.yaml \
-  -f docker/vision/compose.yaml -f docker/vision/compose.host.yaml up -d
+  -f docker/vision/compose.yaml up -d
 ```
 
 ## NX 实测

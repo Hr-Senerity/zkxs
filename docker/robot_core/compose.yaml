@@ -16,7 +16,7 @@ services:
     environment:
       ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
       RMW_IMPLEMENTATION: rmw_fastrtps_cpp
-      FASTDDS_BUILTIN_TRANSPORTS: UDPv4
+      FASTRTPS_DEFAULT_PROFILES_FILE: /etc/zkxs/fastdds/profiles.xml
     group_add:
       - "${ROBOT_USB_SERIAL_GID:-20}"
       - "${ROBOT_USB_VIDEO_GID:-44}"
@@ -27,6 +27,12 @@ services:
       - 'c 81:* rw'
       - 'c 189:* rw'
     volumes:
+      - type: bind
+        source: "${ZKXS_FASTDDS_CONFIG_DIR:-./config/fastdds}"
+        target: /etc/zkxs/fastdds
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: "${ROBOT_USB_DEV_DIR:-/dev/zkxs-robot-core-dev}"
         target: /dev
