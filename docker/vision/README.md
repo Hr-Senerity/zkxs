@@ -16,6 +16,8 @@ docker compose --project-directory . -f docker/vision/compose.yaml run --rm visi
 
 默认使用 `network_mode: host`，共享 NX 的网卡、地址、路由和端口。Compose 无端口发布。若应用启动监听，访问范围由监听地址和 NX 防火墙决定。ROS 2 使用 Fast DDS UDPv4，`ROS_DOMAIN_ID` 默认 `42`。原 `compose.host.yaml` 为空覆盖，供仍显式引用该文件的旧命令兼容。
 
+Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加载配置。两个容器从同一工作树启动时共用这份文件。若从不同检出目录启动，用同一个绝对目录设置 `ZKXS_FASTDDS_CONFIG_DIR`，该目录须包含 `profiles.xml`。已有容器首次接入挂载需重建一次。之后在宿主编辑 XML，重启相关 ROS 2 进程即可，无需重建容器或镜像。
+
 ## 目标机源检查
 
 NX 的 Docker Hub 直连失败时，已从 DaoCloud 核对以下两个索引摘要并完整拉取对应的 ARM64 基础镜像。Ubuntu Noble ARM64、ROS Noble 和 Jetson r36.4 软件源可访问。cuBLAS 大包通过 1 MiB HTTP Range 探测。锁定包的版本和 SHA-256 在目标机与 NVIDIA 索引核对，实际构建按清单执行完整下载和校验。
