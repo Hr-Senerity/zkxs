@@ -1,0 +1,13 @@
+"":
+  log-base: log/robot_core
+
+build:
+  base-paths: [model]
+  # 暂定入口包名，创建包后与 package.xml 中的 name 对齐。
+  packages-up-to: [zkxs_robot_core_bringup]
+  packages-skip: []
+  symlink-install: true
+  build-base: build/robot_core
+  install-base: install/robot_core
+  cmake-args:
+    - -DCMAKE_BUILD_TYPE=RelWithDebInfo
