@@ -14,6 +14,7 @@ RUN --mount=type=cache,id=zkxs-jetson-packages,target=/var/cache/zkxs-jetson,sha
         if [ ! -f "$package" ] || ! printf '%s  %s\n' "$sha" "$package" | sha256sum -c --status -; then \
             for delay in 1 2 3 4 5 6 7 8; do \
                 if curl --fail --show-error --silent --location --connect-timeout 15 \
+                    --speed-limit 16384 --speed-time 45 \
                     --continue-at - "https://repo.download.nvidia.com/jetson/common/${path}" -o "$package"; then \
                     break; \
                 fi; \
