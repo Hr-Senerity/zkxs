@@ -1,0 +1,13 @@
+services:
+  robot_core:
+    group_add:
+      - "${ROBOT_USB_CAMERA_GID:?Set ROBOT_USB_CAMERA_GID to the selected host group ID}"
+    device_cgroup_rules:
+      - 'c 81:* rw'
+    volumes:
+      - type: bind
+        source: "${ROBOT_USB_CAMERA_DIR:-/dev/zkxs-usb-camera}"
+        target: /dev/zkxs-usb-camera
+        read_only: true
+        bind:
+          create_host_path: false

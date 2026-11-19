@@ -3,7 +3,7 @@ services:
     extends:
       file: "${ROBOT_SERIAL_BINDINGS_FILE:-./docker/robot_core/serial.absent.yaml}"
       service: robot_core_serial
-    image: zkxs/robot_core:jazzy-arm64
+    image: "${ROBOT_CORE_IMAGE:-zkxs/robot_core:jazzy-arm64}"
     platform: linux/arm64
     build:
       context: ./docker/robot_core

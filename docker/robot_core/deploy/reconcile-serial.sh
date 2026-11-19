@@ -22,6 +22,12 @@ case "$network_mode" in
     host) compose+=(-f "$project_dir/docker/robot_core/compose.host.yaml") ;;
     *) printf 'ROBOT_CORE_NETWORK_MODE must be field or host\n' >&2; exit 2 ;;
 esac
+usb_camera_enabled=${ROBOT_USB_CAMERA_ENABLED:-0}
+case "$usb_camera_enabled" in
+    0) ;;
+    1) compose+=(-f "$project_dir/docker/robot_core/compose.usb-camera.yaml") ;;
+    *) printf 'ROBOT_USB_CAMERA_ENABLED must be 0 or 1\n' >&2; exit 2 ;;
+esac
 
 device=
 identity=absent
@@ -37,6 +43,9 @@ if [[ -n "$serial_link" ]] && candidate=$(readlink -e -- "$serial_link") \
 fi
 
 fingerprint="$network_mode:$serial_link:$identity:${ROBOT_LAN_BIND_IP:-}:${ROBOT_GATEWAY_PORT:-}:${ROBOT_SENSOR_NETWORK:-}:${ROBOT_SENSOR_IP:-}:${ROS_DOMAIN_ID:-}"
+if [[ "$usb_camera_enabled" == 1 ]]; then
+    fingerprint+=":usb-camera:${ROBOT_USB_CAMERA_DIR:-/dev/zkxs-usb-camera}:${ROBOT_USB_CAMERA_GID:-}"
+fi
 export ROBOT_SERIAL_BINDINGS_FILE="$state_dir/serial.runtime.yaml"
 applied="$state_dir/applied"
 if [[ -f "$applied" && -f "$ROBOT_SERIAL_BINDINGS_FILE" && "$(cat -- "$applied")" == "$fingerprint" ]] \

@@ -21,6 +21,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 1000 -g 1000 /workspace
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends v4l-utils \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV HOME=/workspace
 WORKDIR /workspace
 USER 1000:1000

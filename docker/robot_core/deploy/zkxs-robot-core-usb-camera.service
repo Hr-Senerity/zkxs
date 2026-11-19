@@ -1,0 +1,8 @@
+[Unit]
+Description=Project the selected V4L2 depth node for zkxs robot_core
+Before=zkxs-robot-core-serial.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/zkxs/robot-core.env
+ExecStart=/bin/bash /opt/zkxs/docker/robot_core/deploy/project-usb-camera.sh

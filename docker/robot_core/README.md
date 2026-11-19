@@ -35,6 +35,34 @@ sudo journalctl -u zkxs-robot-core-serial.service -n 20
 
 现场启停由定时服务管理。维护时先停用 timer，再停止或重建容器。切到工程 host 网络可设置 `ROBOT_CORE_NETWORK_MODE=host`，并为 `vision` 使用对应的 host 调试配置。
 
+## USB 深度相机热插拔
+
+在 NX 上，实测 USB 相机是 Orbbec Gemini 345Lg（`2bc5:0813`）。UVC 的接口 `00`、V4L2 索引 `0` 输出 `Z16` 深度。独立相机定时器每约 1 秒按 VID/PID、序列号、接口和索引识别设备，只在专用目录投影一个 `/dev/zkxs-usb-camera/depth` 字符设备。它不调用 Docker 或 STM32 协调脚本。设备拔出时节点消失，重插后可在同一路径重新打开，容器保持运行。使用长期打开设备的业务驱动时，由驱动自行关闭失效句柄和重连。
+
+将以下值写入 root 管理的 `/etc/zkxs/robot-core.env`。使用宿主实际的相机序列号和设备组。默认投影目录是 `/dev/zkxs-usb-camera`，独立测试可用 `ROBOT_USB_CAMERA_DIR` 指定同前缀的专用目录，例如 `/dev/zkxs-usb-camera-check`。
+
+```ini
+ROBOT_USB_CAMERA_ENABLED=1
+ROBOT_USB_CAMERA_ID=2bc5:0813
+ROBOT_USB_CAMERA_SERIAL=<实际序列号>
+ROBOT_USB_CAMERA_INTERFACE=00
+ROBOT_USB_CAMERA_VIDEO_INDEX=0
+ROBOT_USB_CAMERA_GID=<宿主深度节点的数字组ID>
+```
+
+构建带 `v4l2-ctl` 的镜像，再安装相机单元并先运行一次投影服务。启用相机选项后，现有 `robot_core` 需要一次计划内重建，以加载设备规则和挂载。使用 STM32 定时器管理时会自动加载 `compose.usb-camera.yaml`。手动启动时显式叠加该文件，仍沿用现场默认网络。
+
+```bash
+sudo install -m 0644 docker/robot_core/deploy/zkxs-robot-core-usb-camera.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start zkxs-robot-core-usb-camera.service
+sudo systemctl enable --now zkxs-robot-core-usb-camera.timer
+```
+
+相机模式保持非 root、非特权，不挂载整个 `/dev` 或 `/dev/bus/usb`。专用目录只读挂载，主设备号 81 的 cgroup 规则放行 V4L2 动态次设备号的读写，投影目录只包含选中的深度设备。该配置当前供直接打开深度节点的工具或驱动使用。临时诊断可运行 `v4l2-ctl -d /dev/zkxs-usb-camera/depth --list-formats-ext`。
+
+NX 验证使用固定摘要的 Jazzy ARM64 基础镜像。构建前在 NX 验证了 Noble 源并下载 `v4l-utils 1.26.1-4build3` ARM64 包。独立容器 `abb5e07a12bd05684eb10b679b026248f5f06f9f51476bfbc8e0beea6c3a7bc6` 的启动时间为 `2026-11-19T17:34:50.988296613Z`。先在投影目录为空时启动容器，再启动投影服务。容器 ID 与启动时间保持一致，非 root 进程成功获取 3 帧 `640×480 Z16` 深度，帧率 15 fps，合计 1,843,200 字节，每帧均含有效深度样本。
+
 ## 与 vision 合用
 
 两个分支的文件都进入同一工作树后，从仓库根目录执行。
