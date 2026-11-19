@@ -1,4 +1,2 @@
-services:
-  vision:
-    network_mode: host
-    networks: !reset []
+# Compatibility file for launch commands written before host networking was the default.
+services: {}

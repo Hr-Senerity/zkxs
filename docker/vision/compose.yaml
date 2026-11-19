@@ -12,14 +12,10 @@ services:
     privileged: false
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    network_mode: host
     environment:
       ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
       RMW_IMPLEMENTATION: rmw_fastrtps_cpp
       FASTDDS_BUILTIN_TRANSPORTS: UDPv4
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
-    networks: [robot_ros]
-
-networks:
-  robot_ros:
-    internal: true
