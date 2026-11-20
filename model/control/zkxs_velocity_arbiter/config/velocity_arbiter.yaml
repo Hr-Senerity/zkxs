@@ -1,0 +1,19 @@
+zkxs_velocity_arbiter:
+  ros__parameters:
+    base_frame: base_link
+    publish_hz: 50
+    authorization_timeout_ms: 250
+    health_timeout_ms: 250
+    command_timeout_ms: 200
+    guard_timeout_ms: 150
+    max_future_ms: 25
+    stop_dwell_ms: 150
+    max_forward_mps: 0.50
+    max_reverse_mps: 0.25
+    max_yaw_rad_s: 1.00
+    vision_forward_mps: 0.15
+    vision_reverse_mps: 0.0
+    vision_yaw_rad_s: 0.40
+    teleop_forward_mps: 0.25
+    teleop_reverse_mps: 0.15
+    teleop_yaw_rad_s: 0.50

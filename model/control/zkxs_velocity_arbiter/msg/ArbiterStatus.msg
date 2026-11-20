@@ -1,0 +1,14 @@
+uint8 LOCKED=0
+uint8 WAITING_FOR_STOP=1
+uint8 WAITING_FOR_COMMAND=2
+uint8 DRIVING=3
+
+builtin_interfaces/Time stamp
+uint8 state
+# Highest accepted epoch. The executor must issue a higher epoch for a new grant.
+uint64 lease_epoch
+uint8 source
+bool estop_latched
+bool health_fresh
+bool standstill_confirmed
+string reason

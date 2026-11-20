@@ -1,0 +1,142 @@
+#include "zkxs_velocity_arbiter/node.hpp"
+
+#include <chrono>
+#include <stdexcept>
+
+#include "rcl_interfaces/msg/parameter_descriptor.hpp"
+
+namespace zkxs_velocity_arbiter
+{
+namespace
+{
+rcl_interfaces::msg::ParameterDescriptor read_only()
+{
+  rcl_interfaces::msg::ParameterDescriptor descriptor;
+  descriptor.read_only = true;
+  return descriptor;
+}
+
+Nanoseconds timestamp(const builtin_interfaces::msg::Time & stamp)
+{
+  if (stamp.sec < 0 || stamp.nanosec >= 1000000000) {
+    return 0;
+  }
+  return int64_t{stamp.sec} * 1000000000 + stamp.nanosec;
+}
+}
+
+ArbiterNode::ArbiterNode()
+: Node("zkxs_velocity_arbiter"), arbiter_(parameters()),
+  base_frame_(declare_parameter("base_frame", std::string("base_link"), read_only()))
+{
+  const auto publish_hz = declare_parameter("publish_hz", int64_t{50}, read_only());
+  if (publish_hz < 10 || publish_hz > 200 || base_frame_.empty()) {
+    throw std::invalid_argument("publish_hz must be 10–200 and base_frame must be set");
+  }
+  const auto latest = rclcpp::QoS(1).reliable().durability_volatile();
+  const auto velocity = rclcpp::QoS(1).best_effort().durability_volatile();
+  output_ = create_publisher<Twist>("/control/cmd_vel", latest);
+  status_ = create_publisher<msg::ArbiterStatus>("/control/arbiter_status", latest);
+  nav_ = create_subscription<Twist>(
+    "/navigation/cmd_vel", velocity, [this](Twist::ConstSharedPtr message) {
+      arbiter_.command(sample_time(), Source::navigation, decode(*message));
+    });
+  const auto direct = [this, &velocity](const char * topic, Source source) {
+      return create_subscription<msg::AuthorizedTwist>(
+        topic, velocity, [this, source](msg::AuthorizedTwist::ConstSharedPtr message) {
+          arbiter_.command(sample_time(), source,
+            decode(message->command, message->lease_epoch, message->seq, message->deadman));
+        });
+    };
+  vision_ = direct("/vision/cmd_vel", Source::vision);
+  teleop_ = direct("/teleop/cmd_vel", Source::teleop);
+  health_ = create_subscription<msg::DriveSafety>(
+    "/control/drive_safety", rclcpp::QoS(10).reliable().durability_volatile(),
+    [this](msg::DriveSafety::ConstSharedPtr message) {
+      arbiter_.health(sample_time(), timestamp(message->stamp), message->healthy,
+        message->emergency_stop, message->standstill);
+    });
+  guard_ = create_subscription<msg::DirectMotionGuard>(
+    "/control/direct_motion_guard", latest, [this](msg::DirectMotionGuard::ConstSharedPtr message) {
+      arbiter_.guard(sample_time(), timestamp(message->stamp),
+        message->vision_clear, message->teleop_clear);
+    });
+  auth_ = create_subscription<msg::SpeedAuthorization>(
+    "/control/speed_authorization", latest, [this](msg::SpeedAuthorization::ConstSharedPtr message) {
+      arbiter_.authorize(sample_time(), timestamp(message->stamp), message->lease_epoch,
+        static_cast<Source>(message->source), message->handoff_complete);
+    });
+  reset_ = create_service<Reset>(
+    "/control/reset_estop",
+    [this](Reset::Request::SharedPtr, Reset::Response::SharedPtr response) {
+      response->success = arbiter_.reset_estop(sample_time());
+      response->message = response->success ?
+        "Reset accepted. A higher authorization epoch and a new command are required." :
+        "Reset requires a latched stop and fresh healthy, released, standstill feedback.";
+    });
+  timer_ = create_wall_timer(
+    std::chrono::nanoseconds(1000000000 / publish_hz), [this] {publish();});
+}
+
+Limits ArbiterNode::parameters()
+{
+  const auto duration = [this](const char * name, int64_t default_value) {
+      const auto ms = declare_parameter(name, default_value, read_only());
+      if (ms < 0 || ms > 10000) {
+        throw std::invalid_argument(std::string(name) + " must be between 0 and 10000 ms");
+      }
+      return ms * 1000000;
+    };
+  return {
+    duration("authorization_timeout_ms", 250), duration("health_timeout_ms", 250),
+    duration("command_timeout_ms", 200), duration("guard_timeout_ms", 150),
+    duration("max_future_ms", 25), duration("stop_dwell_ms", 150),
+    declare_parameter("max_forward_mps", 0.50, read_only()),
+    declare_parameter("max_reverse_mps", 0.25, read_only()),
+    declare_parameter("max_yaw_rad_s", 1.00, read_only()),
+    declare_parameter("vision_forward_mps", 0.15, read_only()),
+    declare_parameter("vision_reverse_mps", 0.0, read_only()),
+    declare_parameter("vision_yaw_rad_s", 0.40, read_only()),
+    declare_parameter("teleop_forward_mps", 0.25, read_only()),
+    declare_parameter("teleop_reverse_mps", 0.15, read_only()),
+    declare_parameter("teleop_yaw_rad_s", 0.50, read_only())};
+}
+
+Time ArbiterNode::sample_time()
+{
+  const auto steady = std::chrono::steady_clock::now().time_since_epoch();
+  return {std::chrono::duration_cast<std::chrono::nanoseconds>(steady).count(), now().nanoseconds()};
+}
+
+Command ArbiterNode::decode(const Twist & message, uint64_t epoch, uint64_t seq, bool deadman)
+{
+  const auto & linear = message.twist.linear;
+  const auto & angular = message.twist.angular;
+  return {timestamp(message.header.stamp), {linear.x, linear.y, linear.z,
+      angular.x, angular.y, angular.z}, epoch, seq, deadman,
+    message.header.frame_id.empty() || message.header.frame_id == base_frame_};
+}
+
+void ArbiterNode::publish()
+{
+  const auto stamp = sample_time();
+  const auto result = arbiter_.tick(stamp);
+  Twist message;
+  message.header.stamp = rclcpp::Time(stamp.ros, get_clock()->get_clock_type());
+  message.header.frame_id = base_frame_;
+  message.twist.linear.x = result.velocity.forward;
+  message.twist.angular.z = result.velocity.yaw;
+  output_->publish(message);
+
+  msg::ArbiterStatus state;
+  state.stamp = message.header.stamp;
+  state.state = static_cast<uint8_t>(result.state);
+  state.lease_epoch = result.epoch;
+  state.source = static_cast<uint8_t>(result.source);
+  state.estop_latched = result.estop_latched;
+  state.health_fresh = result.health_fresh;
+  state.standstill_confirmed = result.standstill;
+  state.reason = result.reason;
+  status_->publish(state);
+}
+}

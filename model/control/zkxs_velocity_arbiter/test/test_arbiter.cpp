@@ -1,0 +1,238 @@
+#include <gtest/gtest.h>
+
+#include <limits>
+#include <string_view>
+
+#include "zkxs_velocity_arbiter/arbiter.hpp"
+
+namespace zkxs_velocity_arbiter
+{
+namespace
+{
+constexpr int64_t ms = 1000000;
+
+class ArbiterTest : public testing::Test
+{
+protected:
+  Arbiter arbiter{{250 * ms, 250 * ms, 200 * ms, 150 * ms, 25 * ms, 150 * ms,
+    0.50, 0.25, 1.00, 0.15, 0.0, 0.4, 0.25, 0.15, 0.5}};
+  Time time{5000 * ms, 5000 * ms};
+
+  void advance(int64_t elapsed_ms)
+  {
+    time.steady += elapsed_ms * ms;
+    time.ros += elapsed_ms * ms;
+  }
+  void health(bool stopped = true, bool estop = false, bool healthy = true)
+  {
+    arbiter.health(time, time.ros, healthy, estop, stopped);
+  }
+  void auth(uint64_t epoch, Source source, bool handoff = true)
+  {
+    arbiter.authorize(time, time.ros, epoch, source, handoff);
+  }
+  void guard(bool vision = true, bool teleop = true)
+  {
+    arbiter.guard(time, time.ros, vision, teleop);
+  }
+  Output out() {return arbiter.tick(time);}
+  void zero()
+  {
+    const auto output = out();
+    EXPECT_DOUBLE_EQ(output.velocity.forward, 0);
+    EXPECT_DOUBLE_EQ(output.velocity.yaw, 0);
+  }
+  void arm(Source source, uint64_t epoch)
+  {
+    health();
+    auth(epoch, source);
+    ASSERT_EQ(out().state, State::waiting_for_stop);
+    advance(20);
+    health();
+    advance(100);
+    health();
+    auth(epoch, source);
+    advance(50);
+    health();
+    guard();
+    ASSERT_EQ(out().state, State::waiting_for_command);
+  }
+  Command cmd(uint64_t epoch = 0, uint64_t seq = 1) const
+  {
+    return {time.ros, {2, 0, 0, 0, 0, 3}, epoch, seq, true};
+  }
+};
+}
+
+TEST_F(ArbiterTest, HealthAndAuthorizationAreBothRequired)
+{
+  auth(1, Source::navigation);
+  zero();
+  advance(40);
+  health();
+  auth(1, Source::navigation);
+  arbiter.command(time, Source::navigation, cmd());
+  EXPECT_EQ(out().state, State::locked);
+  zero();
+}
+
+TEST_F(ArbiterTest, SwitchRequiresPostZeroWheelReportsAndOldSourceTermination)
+{
+  arm(Source::navigation, 1);
+  advance(1);
+  arbiter.command(time, Source::navigation, cmd());
+  EXPECT_EQ(out().velocity.forward, 0.50);
+  advance(1);
+  auth(2, Source::teleop, false);
+  zero();
+  advance(20);
+  health();
+  advance(150);
+  guard();
+  EXPECT_EQ(out().state, State::waiting_for_stop);
+  health();
+  EXPECT_EQ(out().state, State::waiting_for_stop);
+  auth(2, Source::teleop);
+  EXPECT_EQ(out().state, State::waiting_for_command);
+  advance(1);
+  arbiter.command(time, Source::navigation, cmd());
+  zero();
+  arbiter.command(time, Source::teleop, cmd(2));
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.25);
+}
+
+TEST_F(ArbiterTest, VisionClampsAndRejectsOldEpochSequenceAndTimestamp)
+{
+  arm(Source::vision, 5);
+  advance(1);
+  arbiter.command(time, Source::vision, cmd(4));
+  auto old = cmd(5);
+  old.stamp -= 20 * ms;
+  arbiter.command(time, Source::vision, old);
+  zero();
+  arbiter.command(time, Source::vision, cmd(5, 10));
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.15);
+  EXPECT_DOUBLE_EQ(out().velocity.yaw, 0.4);
+  advance(1);
+  auto reverse = cmd(5, 10);
+  reverse.twist[0] = -1;
+  arbiter.command(time, Source::vision, reverse);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.15);
+  reverse.sequence = 11;
+  arbiter.command(time, Source::vision, reverse);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 0);
+}
+
+TEST_F(ArbiterTest, GuardAndDeadmanRevokeDirectMotion)
+{
+  arm(Source::teleop, 1);
+  advance(1);
+  arbiter.command(time, Source::teleop, cmd(1));
+  EXPECT_DOUBLE_EQ(out().velocity.yaw, 0.5);
+  advance(1);
+  auto released = cmd(1, 2);
+  released.deadman = false;
+  arbiter.command(time, Source::teleop, released);
+  EXPECT_EQ(out().state, State::locked);
+  advance(1);
+  arm(Source::vision, 2);
+  advance(1);
+  arbiter.command(time, Source::vision, cmd(2));
+  EXPECT_EQ(out().state, State::driving);
+  guard(false, true);
+  zero();
+  EXPECT_EQ(std::string_view(out().reason), "DIRECT_MOTION_BLOCKED");
+}
+
+TEST_F(ArbiterTest, InvalidAndExpiredCommandsCannotDrive)
+{
+  arm(Source::navigation, 1);
+  advance(1);
+  auto bad = cmd();
+  bad.stamp += 26 * ms;
+  arbiter.command(time, Source::navigation, bad);
+  zero();
+  bad = cmd();
+  bad.twist[5] = std::numeric_limits<double>::quiet_NaN();
+  arbiter.command(time, Source::navigation, bad);
+  EXPECT_EQ(out().state, State::locked);
+  advance(1);
+  arm(Source::navigation, 2);
+  advance(1);
+  arbiter.command(time, Source::navigation, cmd());
+  EXPECT_EQ(out().state, State::driving);
+  advance(100);
+  health(false);
+  auth(2, Source::navigation);
+  advance(100);
+  zero();
+  EXPECT_EQ(std::string_view(out().reason), "COMMAND_TIMEOUT");
+}
+
+TEST_F(ArbiterTest, AuthorizationAndHealthWatchdogsRevokeEpoch)
+{
+  arm(Source::navigation, 1);
+  for (int i = 0; i < 4; ++i) {
+    advance(45);
+    health(false);
+    arbiter.command(time, Source::navigation, cmd());
+  }
+  EXPECT_EQ(out().state, State::driving);
+  advance(20);
+  zero();
+  EXPECT_EQ(std::string_view(out().reason), "AUTHORIZATION_TIMEOUT");
+  advance(1);
+  arm(Source::navigation, 2);
+  for (int i = 0; i < 3; ++i) {
+    advance(84);
+    auth(2, Source::navigation);
+    arbiter.command(time, Source::navigation, cmd());
+  }
+  zero();
+  EXPECT_EQ(std::string_view(out().reason), "HEALTH_TIMEOUT");
+}
+
+TEST_F(ArbiterTest, EstopRequiresFreshReleasedStandstillExplicitResetAndNewAuthorization)
+{
+  arm(Source::navigation, 1);
+  advance(1);
+  arbiter.command(time, Source::navigation, cmd());
+  health(false, true);
+  EXPECT_TRUE(out().estop_latched);
+  EXPECT_FALSE(arbiter.reset_estop(time));
+  zero();
+  advance(1);
+  health(true);
+  auth(2, Source::navigation);
+  zero();
+  EXPECT_TRUE(out().estop_latched);
+  EXPECT_TRUE(arbiter.reset_estop(time));
+  advance(1);
+  auth(2, Source::navigation);
+  zero();
+  EXPECT_EQ(out().state, State::locked);
+  advance(1);
+  arm(Source::navigation, 3);
+  arbiter.command(time, Source::navigation, cmd());
+  zero();
+  advance(1);
+  arbiter.command(time, Source::navigation, cmd());
+  EXPECT_EQ(out().state, State::driving);
+}
+
+TEST_F(ArbiterTest, ClockRewindAndDriveFaultFailClosed)
+{
+  arm(Source::navigation, 1);
+  advance(1);
+  arbiter.command(time, Source::navigation, cmd());
+  health(false, false, false);
+  zero();
+  advance(1);
+  arm(Source::navigation, 2);
+  advance(1);
+  arbiter.command(time, Source::navigation, cmd());
+  EXPECT_EQ(out().state, State::driving);
+  time.ros -= 50 * ms;
+  zero();
+  EXPECT_EQ(out().state, State::locked);
+}
