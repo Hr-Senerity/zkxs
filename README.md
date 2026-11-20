@@ -35,7 +35,7 @@ COLCON_DEFAULTS_FILE="$PWD/docker/vision/colcon-defaults.yaml" colcon build
 
 ## Jetson 双容器部署
 
-在已安装 Docker Engine、Compose v2 和 NVIDIA Container Toolkit 的 ARM64 Jetson 上，先在两个开发工作树分别构建并安装各自主 launch。用同一 Compose 项目管理两个原有服务。将项目与检出目录配置到 root 管理的 `/etc/zkxs/robot-core.env`：
+在已安装 Docker Engine、Compose v2 和 NVIDIA Container Toolkit 的 ARM64 Jetson 上，准备两份开发工作树。用同一 Compose 项目管理两个原有服务。将项目与检出目录配置到 root 管理的 `/etc/zkxs/robot-core.env`：
 
 ```ini
 ROBOT_COMPOSE_PROJECT=zkxs-dev

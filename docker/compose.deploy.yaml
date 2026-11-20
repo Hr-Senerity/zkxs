@@ -3,6 +3,8 @@ name: "${ROBOT_COMPOSE_PROJECT:-zkxs}"
 services:
   robot_core:
     command: [bash, /workspace/zkxs/docker/run-launch.sh, robot_core]
+    labels:
+      org.zkxs.launch-package: track_launch
     working_dir: /workspace/zkxs
     restart: "on-failure:3"
     stop_signal: SIGINT
@@ -25,6 +27,8 @@ services:
     depends_on:
       - robot_core
     command: [bash, /workspace/zkxs/docker/run-launch.sh, vision]
+    labels:
+      org.zkxs.launch-package: track_launch
     working_dir: /workspace/zkxs
     restart: "on-failure:3"
     stop_signal: SIGINT
