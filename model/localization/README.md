@@ -25,7 +25,7 @@ git submodule update --init --recursive -- \
 | --- | --- | --- |
 | `map → odom` | MOLA Smoother | 动态 `/tf` |
 | `odom → base_link` | 底盘驱动 `track_sdk` | 动态 `/tf` |
-| `base_link → sensor` | 车体描述包 `track` | 静态 `/tf_static` |
+| `base_link → sensor` | 车体描述包 `track_sensor_kit` | 静态 `/tf_static` |
 
 `track_sdk` 同时发布 `/odom`，MOLA 用它融合轮里程计。每条 TF 边由一个发布方负责。 [底盘接口](../drivers/track_sdk/README.md)
 

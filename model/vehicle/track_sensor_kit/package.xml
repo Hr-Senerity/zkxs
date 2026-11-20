@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>track</name>
+  <name>track_sensor_kit</name>
   <version>0.1.0</version>
   <description>Static vehicle sensor transforms relative to base_link.</description>
   <maintainer email="dev@zkxs.local">zkxs developers</maintainer>

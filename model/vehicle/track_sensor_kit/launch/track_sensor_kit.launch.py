@@ -59,16 +59,16 @@ def build_description(urdf_path, extrinsics_path):
 
 
 def start_state_publisher(context):
-    share = Path(FindPackageShare('track').perform(context))
+    share = Path(FindPackageShare('track_sensor_kit').perform(context))
     extrinsics = Path(LaunchConfiguration('extrinsics_file').perform(context)).expanduser()
-    robot = build_description(share / 'urdf' / 'track.urdf', extrinsics)
+    robot = build_description(share / 'urdf' / 'track_sensor_kit.urdf', extrinsics)
     if robot.find('joint') is None:
-        return [LogInfo(msg='track: no calibrated sensor mounts are enabled')]
+        return [LogInfo(msg='track_sensor_kit: no calibrated sensor mounts are enabled')]
     description = ParameterValue(ET.tostring(robot, encoding='unicode'), value_type=str)
     return [Node(
         package='robot_state_publisher',
         executable='robot_state_publisher',
-        name='track_state_publisher',
+        name='track_sensor_kit_state_publisher',
         parameters=[{'robot_description': description}],
         output='screen',
     )]
@@ -79,7 +79,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'extrinsics_file',
             default_value=PathJoinSubstitution([
-                FindPackageShare('track'), 'config', 'sensor_extrinsics.yaml',
+                FindPackageShare('track_sensor_kit'), 'config', 'sensor_extrinsics.yaml',
             ]),
             description='Vehicle sensor poses relative to base_link.',
         ),
