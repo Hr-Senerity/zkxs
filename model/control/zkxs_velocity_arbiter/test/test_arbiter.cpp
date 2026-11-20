@@ -231,6 +231,7 @@ TEST_F(ArbiterTest, ClockRewindAndDriveFaultFailClosed)
   arbiter.command(time, Source::navigation, cmd());
   health(false, false, false);
   zero();
+  EXPECT_EQ(std::string_view(out().reason), "DRIVE_FAULT");
   advance(1);
   arm(Source::navigation, 2);
   advance(1);

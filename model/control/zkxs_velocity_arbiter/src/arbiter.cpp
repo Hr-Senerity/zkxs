@@ -75,8 +75,10 @@ void Arbiter::check(Time now)
   latest_ros_ = now.ros;
   if (estop_latched_) {
     revoke("ESTOP_LATCHED");
-  } else if (!health_fresh(now) || !healthy_) {
-    revoke(healthy_ ? "HEALTH_TIMEOUT" : "HEALTH_UNAVAILABLE");
+  } else if (!health_fresh(now)) {
+    revoke(health_ ? "HEALTH_TIMEOUT" : "HEALTH_UNAVAILABLE");
+  } else if (!healthy_) {
+    revoke("DRIVE_FAULT");
   } else if (authorization_ && !fresh(*authorization_, now, limits_.authorization_timeout)) {
     revoke("AUTHORIZATION_TIMEOUT");
   } else if (armed_ && !guard_clear(now)) {
