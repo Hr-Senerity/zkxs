@@ -25,6 +25,17 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends v4l-utils \
     && rm -rf /var/lib/apt/lists/*
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libeigen3-dev libgflags-dev libgl-dev libgoogle-glog-dev libopencv-dev \
+        libssl-dev libyaml-cpp-dev nlohmann-json3-dev pkg-config \
+        python3-psutil python3-tabulate \
+        ros-jazzy-ament-cmake-gtest ros-jazzy-ament-lint-auto ros-jazzy-ament-lint-common \
+        ros-jazzy-backward-ros ros-jazzy-camera-calibration-parsers ros-jazzy-camera-info-manager \
+        ros-jazzy-cv-bridge ros-jazzy-image-publisher ros-jazzy-image-transport \
+        ros-jazzy-statistics-msgs ros-jazzy-tf2-sensor-msgs ros-jazzy-xacro \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV HOME=/workspace
 WORKDIR /workspace
 USER 1000:1000

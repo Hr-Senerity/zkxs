@@ -1,0 +1,17 @@
+[Unit]
+Description=Start and stop the zkxs robot_core and vision containers
+Requires=docker.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
+After=docker.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
+Conflicts=zkxs-robot-core.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/zkxs
+ExecStart=/bin/bash /opt/zkxs/docker/deploy.sh start
+ExecStop=/bin/bash /opt/zkxs/docker/deploy.sh stop
+TimeoutStartSec=100
+TimeoutStopSec=70
+
+[Install]
+WantedBy=multi-user.target

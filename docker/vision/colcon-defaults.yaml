@@ -3,7 +3,6 @@
 
 build:
   base-paths: [model]
-  # 暂定入口包名，创建包后与 package.xml 中的 name 对齐。
   packages-up-to: [zkxs_vision_bringup]
   packages-skip: []
   symlink-install: true
