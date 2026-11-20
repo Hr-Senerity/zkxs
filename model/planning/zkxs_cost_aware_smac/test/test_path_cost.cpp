@@ -4,7 +4,7 @@
 
 #include <gtest/gtest.h>
 
-#include "../src/path_cost.hpp"
+#include "zkxs_cost_aware_smac/path_cost.hpp"
 
 namespace
 {

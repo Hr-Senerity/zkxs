@@ -10,7 +10,7 @@
 #include <nav2_util/geometry_utils.hpp>
 #include <pluginlib/class_list_macros.hpp>
 
-#include "path_cost.hpp"
+#include "zkxs_cost_aware_smac/path_cost.hpp"
 
 namespace zkxs_cost_aware_smac
 {

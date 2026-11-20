@@ -1,4 +1,4 @@
-#include "airy_imu_adapter.hpp"
+#include "date_adapter/airy_imu_adapter.hpp"
 
 int main(int argc, char ** argv)
 {
