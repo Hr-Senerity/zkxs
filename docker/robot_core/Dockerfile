@@ -36,6 +36,10 @@ RUN apt-get update \
         ros-jazzy-statistics-msgs ros-jazzy-tf2-sensor-msgs ros-jazzy-xacro \
     && rm -rf /var/lib/apt/lists/*
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libpcap-dev python3-opencv \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV HOME=/workspace
 WORKDIR /workspace
 USER 1000:1000

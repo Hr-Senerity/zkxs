@@ -10,6 +10,8 @@
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ros2launch</exec_depend>
   <exec_depend>orbbec_camera</exec_depend>
+  <exec_depend>rslidar_sdk</exec_depend>
+  <exec_depend>date_adapter</exec_depend>
   <export>
     <build_type>ament_cmake</build_type>
   </export>
