@@ -2,3 +2,12 @@
 	path = model/drivers/OrbbecSDK_ROS2
 	url = https://github.com/orbbec/OrbbecSDK_ROS2.git
 	branch = v2-main
+[submodule "model/localization/mola"]
+	path = model/localization/mola
+	url = https://github.com/MOLAorg/mola.git
+[submodule "model/localization/mola_lidar_odometry"]
+	path = model/localization/mola_lidar_odometry
+	url = https://github.com/MOLAorg/mola_lidar_odometry.git
+[submodule "model/localization/mola_state_estimation"]
+	path = model/localization/mola_state_estimation
+	url = https://github.com/MOLAorg/mola_state_estimation.git
