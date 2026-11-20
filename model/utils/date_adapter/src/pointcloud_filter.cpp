@@ -67,7 +67,7 @@ PointCloudFilter::PointCloudFilter(PointCloudFilterOptions options)
     }
   }
   if (!std::isfinite(options_.leaf_size_m) || options_.leaf_size_m <= 0.0) {
-    throw std::invalid_argument("voxel.leaf_size_m must be finite and positive");
+    throw std::invalid_argument("voxel_filter.leaf_size_m must be finite and positive");
   }
 }
 

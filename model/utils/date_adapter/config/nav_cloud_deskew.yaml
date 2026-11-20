@@ -1,16 +1,21 @@
 nav_cloud_deskew:
   ros__parameters:
-    robot_id: ""
-    motion_source: imu
-    input_cloud_topic: /rslidar_points
-    imu_topic: /rslidar_imu_data_corrected
-    odom_topic: /lidar_odometry/pose
-    output_cloud_topic: /navigation/deskewed_points
-    status_topic: /navigation/deskew_status
-    map_frame: map
-    base_frame: base_link
-    sensor_frame: rslidar
-    max_scan_duration_sec: 0.20
-    max_cloud_age_sec: 0.50  # 0.0 disables the age check
-    tf_wait_timeout_sec: 0.30
-    drop_non_increasing_timestamps: true
+    topics:
+      input_cloud: /rslidar_points
+      input_imu: /rslidar_imu_data_corrected
+      input_odometry: /lidar_odometry/pose
+      output_cloud: /navigation/deskewed_points
+      output_status: /navigation/deskew_status
+    frames:
+      map: map
+      base: base_link
+      lidar: rslidar
+    motion:
+      source: imu  # imu uses IMU and odometry, tf uses historical TF.
+      tf_wait_timeout_sec: 0.30
+    timestamp_checks:
+      max_scan_duration_sec: 0.20
+      max_cloud_age_sec: 0.50  # 0.0 disables the age check.
+      drop_non_increasing: true
+    compatibility:
+      robot_id: ""  # Used to derive defaults when topics and frames are omitted.

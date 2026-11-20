@@ -22,36 +22,36 @@ public:
   : Node("airy_imu_adapter")
   {
     const auto input_topic = declare_parameter<std::string>(
-      "input_topic", "/rslidar_imu_data");
+      "topics.input_imu", "/rslidar_imu_data");
     const auto output_topic = declare_parameter<std::string>(
-      "output_topic", "/rslidar_imu_data_corrected");
-    const auto legacy_output_topic = declare_parameter<std::string>("legacy_output_topic", "");
-    output_frame_ = declare_parameter<std::string>("output_frame", "rslidar");
+      "topics.output_imu", "/rslidar_imu_data_corrected");
+    const auto legacy_output_topic = declare_parameter<std::string>("topics.legacy_output_imu", "");
+    output_frame_ = declare_parameter<std::string>("frames.output_imu", "rslidar");
     linear_acceleration_scale_ =
-      declare_parameter<double>("linear_acceleration_scale", 1.0);
+      declare_parameter<double>("calibration.linear_acceleration_scale", 1.0);
     drop_non_increasing_timestamps_ =
-      declare_parameter<bool>("drop_non_increasing_timestamps", false);
+      declare_parameter<bool>("timestamp_checks.drop_non_increasing", false);
     if (!std::isfinite(linear_acceleration_scale_) || linear_acceleration_scale_ <= 0.0) {
-      throw std::invalid_argument("linear_acceleration_scale must be finite and positive");
+      throw std::invalid_argument("calibration.linear_acceleration_scale must be finite and positive");
     }
     const auto angular_velocity_bias = declare_parameter<std::vector<double>>(
-      "angular_velocity_bias", {0.0, 0.0, 0.0});
+      "calibration.angular_velocity_bias_rad_s", {0.0, 0.0, 0.0});
     if (angular_velocity_bias.size() != angular_velocity_bias_.size() ||
       !std::all_of(
         angular_velocity_bias.begin(), angular_velocity_bias.end(),
         [](double value) {return std::isfinite(value);}))
     {
       throw std::invalid_argument(
-              "angular_velocity_bias must contain exactly three finite values");
+              "calibration.angular_velocity_bias_rad_s must contain exactly three finite values");
     }
     std::copy(
       angular_velocity_bias.begin(), angular_velocity_bias.end(),
       angular_velocity_bias_.begin());
     const auto rotation = declare_parameter<std::vector<double>>(
-      "rotation_xyzw",
+      "calibration.rotation_xyzw",
       {0.0, 0.0, 0.0, 1.0});
     if (rotation.size() != rotation_xyzw_.size()) {
-      throw std::invalid_argument("rotation_xyzw must contain exactly four values");
+      throw std::invalid_argument("calibration.rotation_xyzw must contain exactly four values");
     }
     std::copy(rotation.begin(), rotation.end(), rotation_xyzw_.begin());
     rotate_vector_xyzw({0.0, 0.0, 1.0}, rotation_xyzw_);

@@ -16,8 +16,8 @@ public:
   PointCloudFilterNode()
   : Node("pointcloud_filter"), filter_(read_options())
   {
-    const auto input = setting<std::string>("input_topic", "/rslidar_points");
-    const auto output = setting<std::string>("output_topic", "/rslidar_points_filtered");
+    const auto input = setting<std::string>("topics.input_cloud", "/rslidar_points");
+    const auto output = setting<std::string>("topics.output_cloud", "/rslidar_points_filtered");
     if (get_node_topics_interface()->resolve_topic_name(input) ==
       get_node_topics_interface()->resolve_topic_name(output))
     {
@@ -47,19 +47,19 @@ private:
   PointCloudFilterOptions read_options()
   {
     PointCloudFilterOptions options;
-    options.box_enabled = setting("box.enabled", false);
-    const auto mode = setting<std::string>("box.mode", "keep_inside");
+    options.box_enabled = setting("box_filter.enabled", false);
+    const auto mode = setting<std::string>("box_filter.mode", "keep_inside");
     if (mode != "keep_inside" && mode != "exclude_inside") {
-      throw std::invalid_argument("box.mode must be keep_inside or exclude_inside");
+      throw std::invalid_argument("box_filter.mode must be keep_inside or exclude_inside");
     }
     options.keep_inside = mode == "keep_inside";
     const std::array<std::string, 3> axes{"x", "y", "z"};
     for (std::size_t axis = 0; axis < axes.size(); ++axis) {
-      options.box_min[axis] = setting("box.min_" + axes[axis], options.box_min[axis]);
-      options.box_max[axis] = setting("box.max_" + axes[axis], options.box_max[axis]);
+      options.box_min[axis] = setting("box_filter.min_" + axes[axis] + "_m", options.box_min[axis]);
+      options.box_max[axis] = setting("box_filter.max_" + axes[axis] + "_m", options.box_max[axis]);
     }
-    options.voxel_enabled = setting("voxel.enabled", false);
-    options.leaf_size_m = setting("voxel.leaf_size_m", options.leaf_size_m);
+    options.voxel_enabled = setting("voxel_filter.enabled", false);
+    options.leaf_size_m = setting("voxel_filter.leaf_size_m", options.leaf_size_m);
     return options;
   }
 

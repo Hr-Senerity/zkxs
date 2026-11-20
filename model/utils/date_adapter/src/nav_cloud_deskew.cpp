@@ -23,34 +23,34 @@ class NavCloud:public rclcpp::Node{
  : Node("nav_cloud_deskew"), buffer_(get_clock()), listener_(buffer_, this, true)
  {
    const char* legacy_id = std::getenv("OMNIFLEET_ROBOT_ID");
-   const auto robot_id = declare_parameter<std::string>("robot_id", legacy_id ? legacy_id : "");
+   const auto robot_id = declare_parameter<std::string>("compatibility.robot_id", legacy_id ? legacy_id : "");
    const auto topic_prefix = robot_id.empty() ? "/" : "/" + robot_id + "/";
    const auto frame_prefix = robot_id.empty() ? "" : robot_id + "/";
-   map_ = declare_parameter<std::string>("map_frame", frame_prefix + "map");
-   base_ = declare_parameter<std::string>("base_frame", frame_prefix + "base_link");
-   sensor_ = declare_parameter<std::string>("sensor_frame", frame_prefix + "rslidar");
-   source_ = declare_parameter<std::string>("motion_source", "imu");
+   map_ = declare_parameter<std::string>("frames.map", frame_prefix + "map");
+   base_ = declare_parameter<std::string>("frames.base", frame_prefix + "base_link");
+   sensor_ = declare_parameter<std::string>("frames.lidar", frame_prefix + "rslidar");
+   source_ = declare_parameter<std::string>("motion.source", "imu");
    if (source_ != "imu" && source_ != "tf") {
-     throw std::invalid_argument("motion_source must be imu or tf");
+     throw std::invalid_argument("motion.source must be imu or tf");
    }
    if (map_.empty() || base_.empty() || sensor_.empty()) {
      throw std::invalid_argument("deskew frame parameters must be non-empty");
    }
-   max_scan_duration_ = declare_parameter<double>("max_scan_duration_sec", 0.2);
-   max_cloud_age_ = declare_parameter<double>("max_cloud_age_sec", 0.5);
-   tf_wait_timeout_ = declare_parameter<double>("tf_wait_timeout_sec", 0.3);
-   drop_non_increasing_ = declare_parameter<bool>("drop_non_increasing_timestamps", true);
+   max_scan_duration_ = declare_parameter<double>("timestamp_checks.max_scan_duration_sec", 0.2);
+   max_cloud_age_ = declare_parameter<double>("timestamp_checks.max_cloud_age_sec", 0.5);
+   tf_wait_timeout_ = declare_parameter<double>("motion.tf_wait_timeout_sec", 0.3);
+   drop_non_increasing_ = declare_parameter<bool>("timestamp_checks.drop_non_increasing", true);
    if (!std::isfinite(max_scan_duration_) || max_scan_duration_ <= 0.0 ||
        !std::isfinite(max_cloud_age_) || max_cloud_age_ < 0.0 ||
        !std::isfinite(tf_wait_timeout_) || tf_wait_timeout_ <= 0.0) {
-     throw std::invalid_argument("Deskew time limits must be finite; only max_cloud_age_sec may be zero");
+     throw std::invalid_argument("Deskew time limits must be finite; only timestamp_checks.max_cloud_age_sec may be zero");
    }
-   const auto input = declare_parameter<std::string>("input_cloud_topic", topic_prefix + "rslidar_points");
-   const auto output = declare_parameter<std::string>("output_cloud_topic", topic_prefix + "navigation/deskewed_points");
-   const auto status = declare_parameter<std::string>("status_topic", topic_prefix + "navigation/deskew_status");
-   const auto imu = declare_parameter<std::string>("imu_topic", topic_prefix + (robot_id.empty() ?
+   const auto input = declare_parameter<std::string>("topics.input_cloud", topic_prefix + "rslidar_points");
+   const auto output = declare_parameter<std::string>("topics.output_cloud", topic_prefix + "navigation/deskewed_points");
+   const auto status = declare_parameter<std::string>("topics.output_status", topic_prefix + "navigation/deskew_status");
+   const auto imu = declare_parameter<std::string>("topics.input_imu", topic_prefix + (robot_id.empty() ?
      "rslidar_imu_data_corrected" : "omnifleet_t2/experiments/rslidar_imu_corrected"));
-   const auto odom = declare_parameter<std::string>("odom_topic", topic_prefix + "lidar_odometry/pose");
+   const auto odom = declare_parameter<std::string>("topics.input_odometry", topic_prefix + "lidar_odometry/pose");
    if (get_node_topics_interface()->resolve_topic_name(input) ==
        get_node_topics_interface()->resolve_topic_name(output)) {
      throw std::invalid_argument("Deskew input and output topics must differ");

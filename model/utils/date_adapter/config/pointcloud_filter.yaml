@@ -1,17 +1,18 @@
 pointcloud_filter:
   ros__parameters:
-    input_topic: /rslidar_points
-    output_topic: /rslidar_points_filtered
-    # Bounds are inclusive and expressed in the input cloud frame, in meters.
-    box:
+    topics:
+      input_cloud: /rslidar_points
+      output_cloud: /rslidar_points_filtered
+    # Inclusive bounds, in meters and in the input cloud frame.
+    box_filter:
       enabled: false
-      mode: keep_inside
-      min_x: -1.0
-      max_x: 1.0
-      min_y: -1.0
-      max_y: 1.0
-      min_z: -1.0
-      max_z: 1.0
-    voxel:
+      mode: keep_inside  # keep_inside or exclude_inside.
+      min_x_m: -1.0
+      max_x_m: 1.0
+      min_y_m: -1.0
+      max_y_m: 1.0
+      min_z_m: -1.0
+      max_z_m: 1.0
+    voxel_filter:
       enabled: false
       leaf_size_m: 0.10
