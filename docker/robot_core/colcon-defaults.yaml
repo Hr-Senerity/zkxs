@@ -3,7 +3,7 @@
 
 build:
   base-paths: [model]
-  # 自研入口包创建后再按需加入 packages-up-to。
+  packages-up-to: [zkxs_robot_core_bringup]
   packages-skip: []
   symlink-install: true
   build-base: build/robot_core

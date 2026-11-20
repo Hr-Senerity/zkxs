@@ -37,7 +37,7 @@ docker compose --project-directory "$PWD" -p zkxs-dev-robot-core \
 git submodule update --init --recursive
 ```
 
-容器内从 `/workspace/zkxs` 使用现有 colcon 模板。当前模板发现并按依赖顺序构建 `model/` 下的全部 ROS 包，保留 `symlink-install` 及 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。
+容器内从 `/workspace/zkxs` 使用 colcon 模板，选择 `zkxs_robot_core_bringup` 及其工作区依赖 `orbbec_camera`、`orbbec_camera_msgs`，保留 `symlink-install` 及 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。
 
 ```bash
 COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
