@@ -4,6 +4,8 @@
 
 ## Jetson 开发容器
 
+以下独立等待容器供首次构建使用。各自主 launch 安装后，日常常驻由 [双容器 systemd 单元](../../README.md#jetson-双容器部署)统一管理。这两种启动入口使用同一工作树和构建产物，切换时先停止独立实例。
+
 在 NX 以开发用户分别检出 `dev/robot_core` 和 `dev/vision`。本分支使用 `/home/nvidia/zkxs-dev/robot_core`，要求工作树可由容器的 UID/GID `1000:1000` 写入。开发覆盖将整个检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 colcon 模板。DDS 和设备映射沿用基础配置。
 
 使用独立的 USB 投影目录和 Compose 项目，便于同时保留其他实例。以下命令假定已有 Jetson 本地镜像，并使用独立的 USB 投影定时器。
