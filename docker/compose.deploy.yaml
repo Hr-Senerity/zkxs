@@ -11,6 +11,10 @@ services:
       COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/robot_core/colcon-defaults.yaml
       ZKXS_ORBBEC_ENABLED: "${ZKXS_ORBBEC_ENABLED:-false}"
       ZKXS_ORBBEC_SERIAL: "${ROBOT_ORBBEC_SERIAL:-}"
+      ZKXS_SENSOR_KIT_ENABLED: "${ZKXS_SENSOR_KIT_ENABLED:-false}"
+      ZKXS_NAVIGATION_ENABLED: "${ZKXS_NAVIGATION_ENABLED:-false}"
+      ZKXS_NAVIGATION_MAP_TOPIC: "${ZKXS_NAVIGATION_MAP_TOPIC:-/map}"
+      ZKXS_NAVIGATION_MAP_FILE: "${ZKXS_NAVIGATION_MAP_FILE:-}"
     volumes:
       - type: bind
         source: "${ZKXS_CORE_WORKTREE:?Set ZKXS_CORE_WORKTREE to the robot_core checkout}"

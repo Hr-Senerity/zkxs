@@ -19,4 +19,5 @@ systemctl start zkxs.service
 bash /opt/zkxs/docker/deploy.sh start
 if (( $# == 2 )); then
     bash /opt/zkxs/docker/deploy.sh reload "$2"
+    bash /opt/zkxs/docker/deploy.sh start
 fi

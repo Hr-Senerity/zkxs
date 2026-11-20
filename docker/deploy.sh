@@ -29,7 +29,9 @@ for role in ("robot_core", "vision"):
                  if v["target"] == "/workspace/zkxs")
     prefix = pathlib.Path(mount) / "install" / role
     for asset in ("setup.bash", f"track_launch/share/track_launch/{role}/{role}.launch.py"):
-        if not (prefix / asset).is_file():
+        # A symlink-install target may only resolve inside the container.
+        path = prefix / asset
+        if not (path.is_file() or path.is_symlink()):
             sys.exit(f"Build {role} with scripts/deploy.sh before starting: {prefix / asset}")
 '
         compose up -d --no-build --pull never --wait --wait-timeout 60 robot_core vision

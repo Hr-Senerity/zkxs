@@ -40,10 +40,22 @@ def generate_launch_description():
             'orbbec_serial',
             default_value=EnvironmentVariable('ZKXS_ORBBEC_SERIAL', default_value=''),
         ),
-        DeclareLaunchArgument('enable_sensor_kit', default_value='false'),
-        DeclareLaunchArgument('enable_navigation', default_value='false'),
-        DeclareLaunchArgument('map_topic', default_value='/map'),
-        DeclareLaunchArgument('map_file', default_value=''),
+        DeclareLaunchArgument(
+            'enable_sensor_kit',
+            default_value=EnvironmentVariable('ZKXS_SENSOR_KIT_ENABLED', default_value='false'),
+        ),
+        DeclareLaunchArgument(
+            'enable_navigation',
+            default_value=EnvironmentVariable('ZKXS_NAVIGATION_ENABLED', default_value='false'),
+        ),
+        DeclareLaunchArgument(
+            'map_topic',
+            default_value=EnvironmentVariable('ZKXS_NAVIGATION_MAP_TOPIC', default_value='/map'),
+        ),
+        DeclareLaunchArgument(
+            'map_file',
+            default_value=EnvironmentVariable('ZKXS_NAVIGATION_MAP_FILE', default_value=''),
+        ),
         OpaqueFunction(function=standby),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(role / 'launch/devices/orbbec.launch.py')),

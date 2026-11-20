@@ -10,3 +10,11 @@ export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-2}
 colcon build --parallel-workers "${COLCON_PARALLEL_WORKERS:-2}"
 test -r "install/$role/setup.bash"
 test -r "install/$role/track_launch/share/track_launch/$role/$role.launch.py"
+# Preserve the retired package for rollback and remove it from active discovery.
+legacy="zkxs_${role}_bringup"
+prefix="install/$role/$legacy"
+if [[ -d "$prefix" && ! -L "$prefix" ]]; then
+    retired=$(mktemp -d "$PWD/build/$role/retired-bringup.XXXXXX")
+    mv -- "$prefix" "$retired/"
+    echo "Retired $legacy setup saved in $retired"
+fi

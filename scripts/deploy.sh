@@ -96,7 +96,13 @@ if [[ "$mode" == prepare ]]; then
     tar -C / -cf "$backup/runtime.tar" "${paths[@]}"
     for role in robot_core vision; do
         image=$(service_value "$role" image)
-        if old=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
+        running=$(compose ps --status running -q "$role")
+        if [[ -n "$running" ]]; then
+            old=$(docker inspect --format '{{.Image}}' "$running")
+        else
+            old=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)
+        fi
+        if [[ -n "$old" ]]; then
             rollback="zkxs/rollback-$role:${backup##*/}"
             docker tag "$old" "$rollback"
             printf '%s %s %s\n' "$role" "$image" "$rollback" >> "$backup/images.txt"
