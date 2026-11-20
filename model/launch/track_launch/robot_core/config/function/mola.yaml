@@ -1,0 +1,34 @@
+# Arguments for the installed MOLA LiDAR Odometry ROS launch.
+launch_arguments:
+  lidar_topic_name: /rslidar_points_filtered
+  lidar_qos_reliability: best_effort
+  lidar_qos_depth: 2
+  imu_topic_name: /rslidar_imu_data_corrected
+  odom_topic_name: /odom
+  odom_sensor_label: odom_wheels
+  use_state_estimator: true
+  localization_publish_tf_source: state_estimation/map_odom
+  use_mola_gui: false
+  use_rviz: false
+  start_active: false
+  start_mapping_enabled: false
+  generate_simplemap: false
+  publish_local_map: false
+  mola_deskew_method: MotionCompensationMethod::Linear
+
+# GICP pipeline and Smoother settings. Point counts are adaptive targets.
+environment:
+  MOLA_CLOUD_DECIMATION_VOXEL_SIZE_MAP: 0.15
+  MOLA_DECIMATED_POINTS_MAP: 10000
+  MOLA_CLOUD_DECIMATION_VOXEL_SIZE_ICP: 0.10
+  MOLA_DECIMATED_POINTS_ICP: 3000
+  MOLA_MAX_ICP_ITERATIONS: 16
+  MOLA_LO_PUBLISH_DESKEWED_SCANS: true
+  MOLA_ODOM_AS_ROBOT_POSE_OBS: false
+  MOLA_PUBLISH_MAP_TO_ODOM_TF: true
+  MOLA_MAP_TO_ODOM_FRAME: odom_wheels
+  MOLA_MAP_TO_ODOM_CHILD_FRAME: odom
+  # Forward the Smoother's map -> odom directly. Disable Bridge TF recomposition.
+  MOLA_LOCALIZ_USE_REP105: false
+  # Keep acquisition timestamps for the standalone grid's stamped TF lookup.
+  MOLA_ROS2_PUBLISH_IN_SIM_TIME: true

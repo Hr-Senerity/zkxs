@@ -1,0 +1,44 @@
+from pathlib import Path
+
+from ament_index_python.packages import get_package_share_path
+from launch import LaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction,
+    SetEnvironmentVariable,
+)
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+import yaml
+
+
+def start_mola(context):
+    config_path = Path(LaunchConfiguration('config_file').perform(context))
+    with config_path.open(encoding='utf-8') as stream:
+        config = yaml.safe_load(stream)
+
+    share = get_package_share_path('mola_lidar_odometry')
+    arguments = {key: str(value) for key, value in config['launch_arguments'].items()}
+    arguments.setdefault('mola_lo_pipeline', str(share / 'pipelines/lidar3d-gicp.yaml'))
+    environment = [
+        SetEnvironmentVariable(key, str(value))
+        for key, value in config['environment'].items()
+    ]
+    return [GroupAction([
+        *environment,
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                str(share / 'ros2-launchs/ros2-lidar-odometry.launch.py')),
+            launch_arguments=arguments.items(),
+        ),
+    ])]
+
+
+def generate_launch_description():
+    config = Path(__file__).resolve().parents[2] / 'config/function/mola.yaml'
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'config_file', default_value=str(config),
+            description='MOLA launch arguments and pipeline environment for the track robot.',
+        ),
+        OpaqueFunction(function=start_mola),
+    ])
