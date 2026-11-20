@@ -8,6 +8,8 @@ launch_arguments:
   odom_sensor_label: odom_wheels
   use_state_estimator: true
   localization_publish_tf_source: state_estimation/map_odom
+  # Forward the Smoother's map -> odom directly. Disable Bridge TF recomposition.
+  publish_localization_following_rep105: false
   use_mola_gui: false
   use_rviz: false
   start_active: false
@@ -28,7 +30,5 @@ environment:
   MOLA_PUBLISH_MAP_TO_ODOM_TF: true
   MOLA_MAP_TO_ODOM_FRAME: odom_wheels
   MOLA_MAP_TO_ODOM_CHILD_FRAME: odom
-  # Forward the Smoother's map -> odom directly. Disable Bridge TF recomposition.
-  MOLA_LOCALIZ_USE_REP105: false
   # Keep acquisition timestamps for the standalone grid's stamped TF lookup.
   MOLA_ROS2_PUBLISH_IN_SIM_TIME: true
