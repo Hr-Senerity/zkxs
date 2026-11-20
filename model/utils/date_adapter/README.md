@@ -60,6 +60,11 @@ ros2 run date_adapter pointcloud_filter_node --ros-args --params-file \
   -p box_filter.enabled:=true -p voxel_filter.enabled:=true
 ```
 
+### TODO
+
+- **Time synchronization.** Confirm a common time base for Airy per-point timestamps and IMU samples, and measure the clock offset before deciding how to correct it.
+- **Deskew comparison.** Compare the current pipeline with scan-internal backward motion compensation using per-point timestamps. Apply deskew at only one stage when integrating with MOLA. [FAST-LIVO2 reference implementation](https://github.com/hku-mars/FAST-LIVO2/blob/main/src/IMU_Processing.cpp)
+
 ### Migrating parameter files
 
 The three former per-node YAML files are now combined in `config/date_adapter.yaml`. Update paths in custom launch commands. Grouped keys and their defaults are unchanged. For older flat-key configurations, use the following mapping when updating custom YAML and `-p` arguments.
