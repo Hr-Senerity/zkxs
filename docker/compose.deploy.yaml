@@ -10,6 +10,7 @@ services:
     environment:
       COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/robot_core/colcon-defaults.yaml
       ZKXS_ORBBEC_ENABLED: "${ZKXS_ORBBEC_ENABLED:-false}"
+      ZKXS_ORBBEC_SERIAL: "${ROBOT_ORBBEC_SERIAL:-}"
     volumes:
       - type: bind
         source: "${ZKXS_CORE_WORKTREE:?Set ZKXS_CORE_WORKTREE to the robot_core checkout}"
