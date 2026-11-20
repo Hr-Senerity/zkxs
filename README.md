@@ -31,7 +31,7 @@ COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
 COLCON_DEFAULTS_FILE="$PWD/docker/vision/colcon-defaults.yaml" colcon build
 ```
 
-两份模板都从 `model/` 发现 ROS 包。各模板通过 `packages-up-to` 选择自己的 bringup 入口及其 `package.xml` 声明的工作区依赖。当前 `robot_core` 的选择包括 `zkxs_robot_core_bringup`、`orbbec_camera` 和 `orbbec_camera_msgs`，`vision` 的选择是 `zkxs_vision_bringup`。上游 `orbbec_description` 保留在子模块中，需要其描述资源时可单独选择。开发环境启用 `symlink-install`，CMake 默认使用 `RelWithDebInfo`，两个构建分别写入各自的 `build/`、`install/` 和 `log/` 子目录。
+两套模板都从 `model/` 发现 ROS 包。`robot_core` 选择 `track_launch`、本车设备包及 Nav2 实车依赖闭包，`vision` 仅选择 `track_launch`。两套构建目录分别位于 `build/`、`install/` 和 `log/` 下。启动资源分别在 `track_launch/robot_core/` 和 `track_launch/vision/`。
 
 ## Jetson 双容器部署
 
@@ -45,6 +45,21 @@ ROBOT_USB_DEV_DIR=/dev/zkxs-robot-core-dev-worktree
 ZKXS_ORBBEC_ENABLED=false
 ```
 
-从 `dev/robot_core` 检出执行 `sudo bash docker/deploy.sh install`。脚本将宿主部署文件安装到 `/opt/zkxs` 并启用 `zkxs.service`。切换前检查并停止旧的独立开发实例和旧启动单元。保留两份源码和安装产物。`ZKXS_ORBBEC_ENABLED=true` 时启用真实相机启动；设备必须已接入且允许容器用户访问。基础镜像与 Jetson 运行时参见 [robot_core](docker/robot_core/README.md) 和 [vision](docker/vision/README.md)。
+首次部署或改动镜像定义后，在 Jetson 的 core 检出中执行。先按部署环境文件配置两份实际挂载工作树。首次只需构建缺失镜像，已存在的旧 core 镜像用以下命令显式迁移。
+
+```bash
+git submodule update --init --recursive -- model/drivers/OrbbecSDK_ROS2 model/planning/navigation2
+sudo bash scripts/deploy.sh --build-images robot_core
+sudo bash scripts/start.sh
+```
+
+仅更新源码时，先在两份挂载工作树中快进拉取各自分支，再在 core 检出运行。
+
+```bash
+sudo bash scripts/deploy.sh --update
+sudo bash scripts/start.sh --reload all
+```
+
+部署脚本从 Jetson 宿主机运行，准备阶段保存旧配置和镜像回退标签到 `/var/backups/zkxs/`，由容器构建各自工作区。仅更新复用运行容器。常规 `start.sh` 重复调用保持同一批进程，源码更新后显式 `--reload` 才重启选定服务。运行入口仍由 `zkxs.service` 管理开机自启。回退时按备份的 `images.txt` 恢复旧镜像标签，恢复 `runtime.tar` 中的配置，使用旧源码及对应构建产物再启动。
 
 日常启停用 `sudo systemctl start zkxs.service` 和 `sudo systemctl stop zkxs.service`。单元依赖 Docker 和现有 USB 投影服务，启动先 core 后 vision，停止顺序相反。容器内以各自的 `ros2 launch` 为前台入口。Docker 对非零退出最多重启三次。用 `journalctl -b -u zkxs.service`、`docker inspect` 和 `docker logs` 检查单元、容器重启计数和 launch 状态。vision 无 AI 节点时由自己的 launch 待命。两服务继续共享宿主网络和 Fast DDS 配置。

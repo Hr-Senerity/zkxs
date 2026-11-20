@@ -1,0 +1,16 @@
+/camera/camera:
+  ros__parameters:
+    uvc_backend: v4l2
+    enable_color: true
+    color_width: 640
+    color_height: 480
+    color_fps: 15
+    color_format: MJPG
+    enable_depth: true
+    depth_width: 640
+    depth_height: 480
+    depth_fps: 15
+    depth_format: Y16
+    depth_registration: true
+    enable_frame_sync: true
+    enable_point_cloud: true

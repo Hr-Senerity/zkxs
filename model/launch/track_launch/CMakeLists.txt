@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.8)
+project(track_launch)
+
+find_package(ament_cmake REQUIRED)
+
+install(FILES track.launch.py DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY robot_core vision DESTINATION share/${PROJECT_NAME}
+  PATTERN "__pycache__" EXCLUDE)
+
+ament_package()

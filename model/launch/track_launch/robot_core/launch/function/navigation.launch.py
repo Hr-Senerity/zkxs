@@ -1,0 +1,52 @@
+from pathlib import Path
+
+from launch import LaunchDescription
+from launch.actions import OpaqueFunction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.descriptions import ParameterFile
+
+
+def start_navigation(context):
+    from nav2_common.launch import RewrittenYaml
+
+    config = Path(__file__).resolve().parents[2] / 'config/function/nav2.yaml'
+    map_file = LaunchConfiguration('map_file', default='').perform(context)
+    map_topic = LaunchConfiguration('map_topic', default='/map').perform(context)
+    if not map_topic or (map_file and not Path(map_file).is_file()):
+        raise ValueError('Navigation requires a valid map_topic and, if provided, a readable map_file')
+    params = ParameterFile(
+        RewrittenYaml(
+            source_file=str(config), root_key=None, param_rewrites={'map_topic': map_topic},
+            convert_types=True,
+        ),
+        allow_substs=True,
+    )
+    servers = [
+        ('nav2_controller', 'controller_server', 'controller_server'),
+        ('nav2_planner', 'planner_server', 'planner_server'),
+        ('nav2_behaviors', 'behavior_server', 'behavior_server'),
+        ('nav2_bt_navigator', 'bt_navigator', 'bt_navigator'),
+    ]
+    actions = [
+        Node(package=package, executable=executable, name=name, output='screen',
+             parameters=[params], remappings=[('cmd_vel', '/navigation/cmd_vel')])
+        for package, executable, name in servers
+    ]
+    names = [name for _, _, name in servers]
+    if map_file:
+        actions.insert(0, Node(
+            package='nav2_map_server', executable='map_server', name='map_server', output='screen',
+            parameters=[{'yaml_filename': map_file, 'topic_name': map_topic, 'frame_id': 'map'}],
+        ))
+        names.insert(0, 'map_server')
+    actions.append(Node(
+        package='nav2_lifecycle_manager', executable='lifecycle_manager',
+        name='lifecycle_manager_navigation', output='screen',
+        parameters=[{'autostart': True, 'node_names': names}],
+    ))
+    return actions
+
+
+def generate_launch_description():
+    return LaunchDescription([OpaqueFunction(function=start_navigation)])

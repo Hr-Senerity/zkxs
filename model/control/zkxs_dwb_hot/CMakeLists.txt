@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.8)
+project(zkxs_dwb_hot)
+
+find_package(ament_cmake REQUIRED)
+find_package(dwb_core REQUIRED)
+find_package(nav2_core REQUIRED)
+find_package(pluginlib REQUIRED)
+find_package(rclcpp_lifecycle REQUIRED)
+find_package(rcl_interfaces REQUIRED)
+
+add_library(${PROJECT_NAME} SHARED src/hot_dwb.cpp)
+target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
+ament_target_dependencies(${PROJECT_NAME} dwb_core nav2_core pluginlib rclcpp_lifecycle rcl_interfaces)
+pluginlib_export_plugin_description_file(nav2_core plugins.xml)
+install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION lib)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  find_package(nav2_util REQUIRED)
+  ament_add_gtest(test_hot_dwb test/test_hot_dwb.cpp)
+  if(TARGET test_hot_dwb)
+    target_link_libraries(test_hot_dwb ${PROJECT_NAME})
+    ament_target_dependencies(test_hot_dwb dwb_core nav2_core nav2_util rclcpp_lifecycle rcl_interfaces)
+  endif()
+endif()
+
+ament_package()

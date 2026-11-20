@@ -1,23 +1,19 @@
 ARG ROS_BASE_IMAGE=ros:jazzy-ros-base-noble
 FROM ${ROS_BASE_IMAGE}
+LABEL org.zkxs.nav2.source="true"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        python3-serial \
-        ros-jazzy-nav2-amcl \
-        ros-jazzy-nav2-behaviors \
-        ros-jazzy-nav2-bt-navigator \
-        ros-jazzy-nav2-controller \
-        ros-jazzy-nav2-dwb-controller \
-        ros-jazzy-nav2-lifecycle-manager \
-        ros-jazzy-nav2-map-server \
-        ros-jazzy-nav2-navfn-planner \
-        ros-jazzy-nav2-planner \
+        build-essential libgraphicsmagick++1-dev libompl-dev python3-serial \
+        ros-jazzy-angles ros-jazzy-behaviortree-cpp ros-jazzy-bondcpp \
+        ros-jazzy-diagnostic-updater ros-jazzy-eigen3-cmake-module ros-jazzy-geographic-msgs \
+        ros-jazzy-laser-geometry ros-jazzy-map-msgs ros-jazzy-yaml-cpp-vendor \
+        ros-jazzy-robot-state-publisher \
         ros-jazzy-pointcloud-to-laserscan \
         ros-jazzy-rmw-fastrtps-cpp \
         ros-jazzy-robot-localization \
-        ros-jazzy-slam-toolbox \
         ros-jazzy-vision-msgs \
+    && ! dpkg-query -W -f='${Package}\n' | grep -E '^ros-jazzy-(nav2-|dwb-|navigation2$)' \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 1000 -g 1000 /workspace
 

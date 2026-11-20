@@ -3,7 +3,7 @@
 
 build:
   base-paths: [model]
-  packages-up-to: [zkxs_vision_bringup]
+  packages-up-to: [track_launch]
   packages-skip: []
   symlink-install: true
   build-base: build/vision

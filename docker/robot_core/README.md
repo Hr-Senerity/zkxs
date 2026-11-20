@@ -37,7 +37,7 @@ docker compose --project-directory "$PWD" -p zkxs-dev-robot-core \
 git submodule update --init --recursive
 ```
 
-容器内从 `/workspace/zkxs` 使用 colcon 模板，选择 `zkxs_robot_core_bringup` 及其工作区依赖 `orbbec_camera`、`orbbec_camera_msgs`，保留 `symlink-install` 及 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。
+容器内从 `/workspace/zkxs` 使用 colcon 模板。`packages-up-to` 显式选择 `track_launch`、设备包和 Nav2 实车所需组件，安装在 `install/robot_core`。镜像提供外部依赖，Nav2 由 `model/planning/navigation2` 固定源码提供。
 
 ```bash
 COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
