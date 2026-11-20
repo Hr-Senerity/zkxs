@@ -8,6 +8,7 @@ For manual testing, open a shell in the existing core container and source `/wor
 ros2 launch track_launch orbbec.launch.py
 ros2 launch orbbec_camera gemini345_lg.launch.py uvc_backend:=v4l2
 ros2 launch track_launch sensor_kit.launch.py
+ros2 launch track_launch mola_grid.launch.py
 ros2 launch track_launch navigation.launch.py map_topic:=/map
 ```
 
@@ -16,5 +17,7 @@ The navigation entry consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (d
 DWB publishes velocity commands on `/navigation/cmd_vel`. The official PoseProgressChecker counts translation over 0.25 m or heading change over 0.5 rad as progress within the 10 s window. The sample footprint and speed limits require hardware validation.
 
 The standalone vision entry is `ros2 launch track_launch inference.launch.py` after sourcing `/workspace/zkxs/install/vision/setup.bash` in the vision container. It waits for shutdown until an inference node is configured.
+
+The standalone grid entry uses the deskewed MOLA cloud and publishes `/map`. [Grid setup and map version interfaces](../../localization/zkxs_mola_grid/README.md)
 
 For batch weight changes, call the controller node's standard `set_parameters_atomically` service with keys such as `FollowPath.PathDist.scale` and `FollowPath.GoalDist.scale`. All changed weights take effect at the next scoring cycle. Scales must be finite nonnegative doubles.

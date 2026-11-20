@@ -48,6 +48,7 @@ ROBOT_USB_DEV_DIR=/dev/zkxs-robot-core-dev-worktree
 
 ```bash
 git submodule update --init --recursive -- model/drivers/OrbbecSDK_ROS2 model/planning/navigation2
+git submodule update --init -- model/localization/mola
 sudo bash scripts/deploy.sh --build-images robot_core
 sudo bash scripts/start.sh
 ```

@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+from array import array
+import math
+from pathlib import Path
+import shutil
+import tempfile
+from threading import Event, Lock
+import time
+
+import numpy as np
+import rclpy
+from mola_msgs.srv import MapLoad, MapSave
+from nav_msgs.msg import OccupancyGrid
+from rcl_interfaces.msg import ParameterDescriptor
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
+from sensor_msgs.msg import PointCloud2
+from std_srvs.srv import Trigger
+from tf2_ros import Buffer, TransformException, TransformListener
+import yaml
+
+from grid_data import FREE, Geometry, OCCUPIED, ScanLimits, UNKNOWN, read_xyz, scan_evidence
+from grid_data import transform_points
+from map_bundle import commit_bundle, read_bundle, version_path, write_grid
+from zkxs_mola_grid.srv import MapVersion
+
+
+MAP_ERRORS = (OSError, RuntimeError, ValueError, yaml.YAMLError)
+DEFAULTS = {
+    'scan_topic': '/lidar_odometry/deskewed_scan_points',
+    'map_topic': '/map',
+    'map_frame': 'map',
+    'sensor_frame': 'rslidar',
+    'map_root': '/workspace/zkxs/maps/mola_grid',
+    'mola_save_service': '/map_save',
+    'mola_load_service': '/map_load',
+    'resolution': 0.10,
+    'width': 500,
+    'height': 500,
+    'origin_x': -25.0,
+    'origin_y': -25.0,
+    'min_height': 0.15,
+    'max_height': 1.60,
+    'min_range': 0.25,
+    'marking_range': 15.0,
+    'clearing_range': 15.0,
+    'max_points_per_scan': 30000,
+    'max_rays_per_scan': 2048,
+    'max_cloud_bytes': 33554432,
+    'publish_hz': 2.0,
+    'scan_processing_hz': 20.0,
+    'tf_wait_s': 0.20,
+    'mola_timeout_s': 30.0,
+}
+
+
+class MolaGrid(Node):
+    def __init__(self):
+        super().__init__('zkxs_mola_grid')
+        # This node uses a fixed geometry and fixed transport limits per process.
+        for key, value in DEFAULTS.items():
+            self.declare_parameter(key, value, ParameterDescriptor(read_only=True))
+        config = {key: self.get_parameter(key).value for key in DEFAULTS}
+
+        self.initial_geometry = Geometry(
+            config['width'], config['height'], config['resolution'],
+            config['origin_x'], config['origin_y'],
+        )
+        self.initial_geometry.validate()
+        self.limits = ScanLimits(
+            config['min_height'], config['max_height'], config['min_range'],
+            config['marking_range'], config['clearing_range'],
+            config['max_points_per_scan'], config['max_rays_per_scan'],
+        )
+        self.limits.validate()
+        self.map_frame, self.sensor_frame = config['map_frame'], config['sensor_frame']
+        if not self.map_frame or not self.sensor_frame or self.map_frame == self.sensor_frame:
+            raise ValueError('map_frame and sensor_frame must be different, non-empty TF frames')
+        self.root = Path(config['map_root']).expanduser()
+        if not self.root.is_absolute():
+            raise ValueError('map_root must be an absolute path shared with MOLA')
+        self.root = self.root.resolve()
+        for key, minimum, maximum in (
+            ('max_cloud_bytes', 12, 67108864), ('publish_hz', 0.1, 20),
+            ('scan_processing_hz', 1, 100), ('tf_wait_s', 0, 2), ('mola_timeout_s', 0.1, 300),
+        ):
+            if not math.isfinite(config[key]) or not minimum <= config[key] <= maximum:
+                raise ValueError(f'{key} must be in [{minimum}, {maximum}]')
+        self.max_cloud_bytes = config['max_cloud_bytes']
+        self.tf_wait_s = config['tf_wait_s']
+        self.mola_timeout_s = config['mola_timeout_s']
+
+        self.lock = Lock()
+        self.epoch = 0
+        self.stamp_floor = 0
+        self.last_stamp = 0
+        self.pending_scan = None
+        self.frozen = False
+        self.switching = False
+        self.pending_call = None
+        self.load_unconfirmed = False
+        self.geometry = self.initial_geometry
+        self.cells = np.full((self.geometry.height, self.geometry.width), UNKNOWN, dtype=np.int8)
+        self.map_time = self.get_clock().now().to_msg()
+        self.dirty = True
+
+        map_qos = QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        scan_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.publisher = self.create_publisher(OccupancyGrid, config['map_topic'], map_qos)
+        self.tf_buffer = Buffer(node=self)
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.worker = MutuallyExclusiveCallbackGroup()
+        self.operations = MutuallyExclusiveCallbackGroup()
+        self.replies = MutuallyExclusiveCallbackGroup()
+        self.create_subscription(PointCloud2, config['scan_topic'], self.on_scan, scan_qos)
+        self.create_timer(1 / config['scan_processing_hz'], self.process_scan,
+                          callback_group=self.worker)
+        self.create_timer(1 / config['publish_hz'], self.publish_map, callback_group=self.worker)
+        self.save_client = self.create_client(MapSave, config['mola_save_service'],
+                                              callback_group=self.replies)
+        self.load_client = self.create_client(MapLoad, config['mola_load_service'],
+                                              callback_group=self.replies)
+        self.create_service(MapVersion, '~/save_map', self.save_map, callback_group=self.operations)
+        self.create_service(MapVersion, '~/load_map', self.load_map, callback_group=self.operations)
+        self.create_service(Trigger, '~/new_map', self.new_map, callback_group=self.operations)
+        self.publish_map()
+
+    def on_scan(self, message):
+        if message.header.stamp.sec < 0 or message.header.stamp.nanosec >= 1_000_000_000:
+            return
+        stamp = Time.from_msg(message.header.stamp).nanoseconds
+        if stamp <= 0 or not message.header.frame_id or len(message.data) > self.max_cloud_bytes:
+            return
+        with self.lock:
+            if self.frozen or self.switching or stamp <= max(self.stamp_floor, self.last_stamp):
+                return
+            if self.pending_scan and stamp <= self.pending_scan[0]:
+                return
+            self.pending_scan = (stamp, time.monotonic() + self.tf_wait_s, message, self.epoch)
+
+    def process_scan(self):
+        with self.lock:
+            pending = self.pending_scan
+            geometry = self.geometry
+        if pending is None:
+            return
+        stamp, expiry, message, epoch = pending
+        when = Time.from_msg(message.header.stamp)
+        try:
+            sensor = self.tf_buffer.lookup_transform(self.map_frame, self.sensor_frame, when)
+            source = message.header.frame_id
+            transform = None
+            if source != self.map_frame:
+                transform = (sensor if source == self.sensor_frame else
+                             self.tf_buffer.lookup_transform(self.map_frame, source, when))
+        except TransformException as error:
+            if time.monotonic() >= expiry:
+                with self.lock:
+                    if self.pending_scan is pending:
+                        self.pending_scan = None
+                self.get_logger().warning(f'Skipped scan without stamped TF: {error}',
+                                          throttle_duration_sec=5.0)
+            return
+
+        with self.lock:
+            if self.pending_scan is pending:
+                self.pending_scan = None
+        try:
+            points = read_xyz(message, self.limits.max_points)
+            if transform is not None:
+                points = transform_points(points, transform.transform)
+            origin = sensor.transform.translation
+            free, occupied = scan_evidence(geometry, self.limits, (origin.x, origin.y, origin.z),
+                                           points)
+        except (ValueError, OverflowError) as error:
+            self.get_logger().warning(f'Skipped invalid scan: {error}', throttle_duration_sec=5.0)
+            return
+
+        with self.lock:
+            if epoch != self.epoch or self.frozen or self.switching:
+                return
+            self.last_stamp = stamp
+            cells = self.cells.ravel()
+            changed = np.any(cells[free] != FREE) or np.any(cells[occupied] != OCCUPIED)
+            cells[free] = FREE
+            cells[occupied] = OCCUPIED
+            self.dirty |= changed
+
+    def publish_map(self):
+        with self.lock:
+            if self.dirty and not self.switching:
+                self.publish_locked()
+
+    def publish_locked(self):
+        message = OccupancyGrid()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.header.frame_id = self.map_frame
+        message.info.map_load_time = self.map_time
+        message.info.resolution = self.geometry.resolution
+        message.info.width = self.geometry.width
+        message.info.height = self.geometry.height
+        message.info.origin.position.x = self.geometry.origin_x
+        message.info.origin.position.y = self.geometry.origin_y
+        message.info.origin.orientation.w = 1.0
+        message.data = array('b', self.cells.tobytes())
+        self.publisher.publish(message)
+        self.dirty = False
+
+    def discard_scans_locked(self):
+        self.epoch += 1
+        self.pending_scan = None
+
+    def replace_grid_locked(self, geometry, cells, frozen):
+        self.discard_scans_locked()
+        self.geometry = geometry
+        self.cells = cells
+        self.frozen = frozen
+        now = self.get_clock().now()
+        self.stamp_floor = now.nanoseconds
+        self.last_stamp = 0
+        self.map_time = now.to_msg()
+        self.publish_locked()
+
+    def require_idle_mola(self):
+        if self.pending_call is not None and not self.pending_call.done():
+            raise RuntimeError('Previous MOLA request has not finished. Keep navigation paused.')
+        self.pending_call = None
+
+    def call_mola(self, client, request):
+        if not client.service_is_ready():
+            raise RuntimeError(f'MOLA service is unavailable: {client.srv_name}')
+        finished = Event()
+        future = client.call_async(request)
+        self.pending_call = future
+        future.add_done_callback(lambda _: finished.set())
+        if not finished.wait(self.mola_timeout_s):
+            raise RuntimeError('MOLA response timed out and may still be running')
+        self.pending_call = None
+        response = future.result()
+        if not response.success:
+            raise RuntimeError(response.error_message or 'MOLA rejected the request')
+
+    def save_map(self, request, response):
+        staging = None
+        try:
+            self.require_idle_mola()
+            if self.load_unconfirmed:
+                raise RuntimeError('MOLA load failed. Recover a paired map before saving.')
+            destination = version_path(self.root, request.map_id, request.version)
+            if destination.exists():
+                raise FileExistsError('This map version already exists')
+            with self.lock:
+                if not np.any(self.cells != UNKNOWN):
+                    raise ValueError('No observed cells to save')
+                self.switching = True
+                self.discard_scans_locked()
+                geometry, cells = self.geometry, self.cells.copy()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            staging = Path(tempfile.mkdtemp(prefix='.saving-', dir=destination.parent))
+            write_grid(staging, geometry, cells)
+            self.call_mola(self.save_client, MapSave.Request(map_path=str(staging / 'mola')))
+            commit_bundle(staging, destination, self.map_frame)
+            response.success = True
+        except MAP_ERRORS as error:
+            response.error_message = str(error)
+        finally:
+            with self.lock:
+                self.switching = False
+            if staging is not None:
+                if self.pending_call is not None and not self.pending_call.done():
+                    self.pending_call.add_done_callback(
+                        lambda _, path=staging: shutil.rmtree(path, ignore_errors=True))
+                else:
+                    shutil.rmtree(staging, ignore_errors=True)
+        return response
+
+    def load_map(self, request, response):
+        sent = False
+        try:
+            self.require_idle_mola()
+            destination = version_path(self.root, request.map_id, request.version)
+            geometry, cells = read_bundle(destination, self.map_frame)
+            if not self.load_client.service_is_ready():
+                raise RuntimeError(f'MOLA service is unavailable: {self.load_client.srv_name}')
+            with self.lock:
+                self.switching = True
+                self.frozen = True
+                self.load_unconfirmed = True
+                self.dirty = False
+                self.discard_scans_locked()
+            sent = True
+            self.call_mola(self.load_client, MapLoad.Request(map_path=str(destination / 'mola')))
+            with self.lock:
+                self.replace_grid_locked(geometry, cells, frozen=True)
+                self.load_unconfirmed = False
+            response.success = True
+        except MAP_ERRORS as error:
+            response.error_message = str(error)
+            if sent:
+                response.error_message += ' The previous grid is frozen. Keep navigation paused and recover MOLA.'
+        finally:
+            with self.lock:
+                self.switching = False
+        return response
+
+    def new_map(self, _request, response):
+        try:
+            self.require_idle_mola()
+            geometry = self.initial_geometry
+            cells = np.full((geometry.height, geometry.width), UNKNOWN, dtype=np.int8)
+            with self.lock:
+                self.replace_grid_locked(geometry, cells, frozen=False)
+                self.load_unconfirmed = False
+            response.success = True
+            response.message = 'Empty live grid started. MOLA mode is managed separately.'
+        except MAP_ERRORS as error:
+            response.message = str(error)
+        return response
+
+
+def main():
+    rclpy.init()
+    node = MolaGrid()
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        executor.shutdown()
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

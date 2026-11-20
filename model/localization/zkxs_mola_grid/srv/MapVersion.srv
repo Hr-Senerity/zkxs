@@ -1,0 +1,6 @@
+# A version is immutable once saved. Both identifiers are required.
+string map_id
+string version
+---
+bool success
+string error_message

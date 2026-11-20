@@ -1,0 +1,31 @@
+zkxs_mola_grid:
+  ros__parameters:
+    scan_topic: /lidar_odometry/deskewed_scan_points
+    map_topic: /map
+    map_frame: map
+    sensor_frame: rslidar
+    map_root: /workspace/zkxs/maps/mola_grid
+    mola_save_service: /map_save
+    mola_load_service: /map_load
+
+    # Dimensions in cells, origin and resolution in meters.
+    width: 500
+    height: 500
+    origin_x: -25.0
+    origin_y: -25.0
+    resolution: 0.10
+
+    # Height in the map frame, distances in the horizontal plane.
+    min_height: 0.15
+    max_height: 1.60
+    min_range: 0.25
+    marking_range: 15.0
+    clearing_range: 15.0
+
+    max_points_per_scan: 30000
+    max_rays_per_scan: 2048
+    max_cloud_bytes: 33554432
+    scan_processing_hz: 20.0
+    publish_hz: 2.0
+    tf_wait_s: 0.20
+    mola_timeout_s: 30.0
