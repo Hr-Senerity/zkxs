@@ -206,12 +206,16 @@ TEST_F(ArbiterTest, EstopRequiresFreshReleasedStandstillExplicitResetAndNewAutho
   auth(2, Source::navigation);
   zero();
   EXPECT_TRUE(out().estop_latched);
+  const auto before_reset = time.ros;
   EXPECT_TRUE(arbiter.reset_estop(time));
   advance(1);
   auth(2, Source::navigation);
   zero();
   EXPECT_EQ(out().state, State::locked);
   advance(1);
+  arbiter.authorize(time, before_reset, 3, Source::navigation, true);
+  EXPECT_EQ(out().state, State::locked);
+  EXPECT_EQ(out().epoch, 2u);
   arm(Source::navigation, 3);
   arbiter.command(time, Source::navigation, cmd());
   zero();
@@ -235,4 +239,5 @@ TEST_F(ArbiterTest, ClockRewindAndDriveFaultFailClosed)
   time.ros -= 50 * ms;
   zero();
   EXPECT_EQ(out().state, State::locked);
+}
 }

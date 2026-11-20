@@ -69,6 +69,7 @@ void Arbiter::check(Time now)
   if (latest_ros_ && now.ros < *latest_ros_) {
     health_.reset();
     guard_.reset();
+    authorization_floor_ = now.ros;
     revoke("ROS_TIME_RESET");
   }
   latest_ros_ = now.ros;
@@ -133,7 +134,7 @@ void Arbiter::authorize(Time now, Nanoseconds stamp, uint64_t epoch, Source sour
 {
   check(now);
   const Sample sample{stamp, now.steady};
-  if (source > Source::teleop || epoch == 0 || epoch < epoch_ ||
+  if (source > Source::teleop || epoch == 0 || epoch < epoch_ || stamp <= authorization_floor_ ||
     !fresh(sample, now, limits_.authorization_timeout))
   {
     return;
@@ -223,6 +224,7 @@ bool Arbiter::reset_estop(Time now)
     return false;
   }
   estop_latched_ = false;
+  authorization_floor_ = now.ros;
   revoke("ESTOP_RESET_WAITING_FOR_NEW_AUTHORIZATION");
   return true;
 }

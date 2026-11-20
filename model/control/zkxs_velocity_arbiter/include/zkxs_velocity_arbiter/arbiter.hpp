@@ -85,6 +85,7 @@ private:
   const char * reason_{"NO_AUTHORIZATION"};
   std::optional<Sample> health_, guard_, authorization_, command_, zero_, stopped_since_, armed_;
   std::optional<Nanoseconds> latest_ros_;
+  Nanoseconds authorization_floor_{0};
   Velocity velocity_;
 };
 }
