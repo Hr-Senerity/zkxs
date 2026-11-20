@@ -1,7 +1,7 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, OrSubstitution, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
@@ -30,7 +30,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'start_pointcloud_filter', default_value='true', choices=boolean_choices,
-            description='Start the shared filter node so its filters can be changed at runtime.',
+            description='Keep the point cloud node running with deskew off, for runtime filter changes.',
         ),
         DeclareLaunchArgument(
             'enable_box_filter', default_value='false', choices=boolean_choices,
@@ -42,7 +42,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'enable_deskew', default_value='false', choices=boolean_choices,
-            description='Start lidar deskew with its configured raw cloud and motion inputs.',
+            description='Enable deskew in the point cloud node and start it if needed.',
         ),
         Node(
             package='date_adapter', executable='airy_imu_adapter_buffered',
@@ -55,16 +55,12 @@ def generate_launch_description():
             parameters=[
                 params_file,
                 {
+                    'deskew.enabled': ParameterValue(enable_deskew, value_type=bool),
                     'box_filter.enabled': ParameterValue(enable_box, value_type=bool),
                     'voxel_filter.enabled': ParameterValue(enable_voxel, value_type=bool),
                 },
             ],
-            condition=IfCondition(start_filter),
+            condition=IfCondition(OrSubstitution(start_filter, enable_deskew)),
             output='screen',
-        ),
-        Node(
-            package='date_adapter', executable='nav_cloud_deskew',
-            name='nav_cloud_deskew', parameters=[params_file],
-            condition=IfCondition(enable_deskew), output='screen',
         ),
     ])

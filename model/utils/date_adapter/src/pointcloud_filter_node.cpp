@@ -1,4 +1,5 @@
 #include "pointcloud_filter.hpp"
+#include "cloud_deskew.hpp"
 
 #include <memory>
 #include <stdexcept>
@@ -60,21 +61,39 @@ public:
       filter_ = proposed_filter(changes);
     });
 
-    // The standard parameter services and this subscription use the default callback group.
+    // The standard parameter services and pipeline processing use the default callback group.
     const auto qos = rclcpp::SensorDataQoS();
+    auto input_qos = qos;
     publisher_ = create_publisher<sensor_msgs::msg::PointCloud2>(output, qos);
+    if (declare_parameter("deskew.enabled", false, startup_only)) {
+      deskew_ = std::make_unique<CloudDeskew>(*this, [this](PointCloud2::UniquePtr cloud) {
+        return filter_and_publish(std::move(cloud));
+      });
+      input_qos.keep_last(1);
+    }
     subscription_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-      input, qos, [this](sensor_msgs::msg::PointCloud2::UniquePtr cloud) {
-        try {
-          filter_.apply_in_place(*cloud);
-          publisher_->publish(std::move(cloud));
-        } catch (const std::invalid_argument & error) {
-          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s", error.what());
+      input, input_qos, [this](PointCloud2::UniquePtr cloud) {
+        if (deskew_) {
+          deskew_->enqueue(std::move(cloud));
+        } else {
+          filter_and_publish(std::move(cloud));
         }
       });
   }
 
 private:
+  bool filter_and_publish(PointCloud2::UniquePtr cloud)
+  {
+    try {
+      filter_.apply_in_place(*cloud);
+      publisher_->publish(std::move(cloud));
+      return true;
+    } catch (const std::invalid_argument & error) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s", error.what());
+      return false;
+    }
+  }
+
   PointCloudFilterOptions declare_options()
   {
     PointCloudFilterOptions options;
@@ -117,6 +136,7 @@ private:
   }
 
   PointCloudFilter filter_;
+  std::unique_ptr<CloudDeskew> deskew_;
   OnSetParametersCallbackHandle::SharedPtr validate_parameters_;
   PostSetParametersCallbackHandle::SharedPtr commit_parameters_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher_;

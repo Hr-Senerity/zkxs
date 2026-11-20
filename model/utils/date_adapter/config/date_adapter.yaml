@@ -15,33 +15,29 @@ airy_imu_adapter:
     timestamp_checks:
       drop_non_increasing: false
 
-nav_cloud_deskew:
-  ros__parameters:
-    topics:
-      input_cloud: /rslidar_points
-      input_imu: /rslidar_imu_data_corrected
-      input_odometry: /lidar_odometry/pose
-      output_cloud: /navigation/deskewed_points
-      output_status: /navigation/deskew_status
-    frames:
-      map: map
-      base: base_link
-      lidar: rslidar
-    motion:
-      source: imu  # imu uses IMU and odometry, tf uses historical TF.
-      tf_wait_timeout_sec: 0.30
-    timestamp_checks:
-      max_scan_duration_sec: 0.20
-      max_cloud_age_sec: 0.50  # 0.0 disables the age check.
-      drop_non_increasing: true
-    compatibility:
-      robot_id: ""  # Used to derive defaults when topics and frames are omitted.
-
 pointcloud_filter:
   ros__parameters:
     topics:
       input_cloud: /rslidar_points
       output_cloud: /rslidar_points_filtered
+    deskew:
+      enabled: false
+      topics:
+        input_imu: /rslidar_imu_data_corrected
+        input_odometry: /lidar_odometry/pose
+        output_status: /navigation/deskew_status
+      frames:
+        map: map
+        base: base_link
+        lidar: rslidar
+      motion:
+        source: imu  # imu uses IMU and odometry, tf uses historical TF.
+        tf_wait_timeout_sec: 0.30
+        imu_wait_timeout_sec: 0.50
+      timestamp_checks:
+        max_scan_duration_sec: 0.20
+        max_cloud_age_sec: 0.50  # 0.0 disables the age check.
+        drop_non_increasing: true
     # Inclusive bounds, in meters and in the input cloud frame.
     box_filter:
       enabled: false
