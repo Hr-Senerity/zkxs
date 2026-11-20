@@ -1,6 +1,7 @@
 /build/
 /install/
 /log/
+/docs/
 /maps/mola_grid/
 __pycache__/
 *.pyc
