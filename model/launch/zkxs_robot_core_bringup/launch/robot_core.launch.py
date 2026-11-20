@@ -28,7 +28,7 @@ def start_core(context):
         ]
 
     camera_parameters = {
-        "uvc_backend": "libuvc",
+        "uvc_backend": "v4l2",
         "enable_color": True,
         "color_width": 640,
         "color_height": 480,
@@ -40,6 +40,7 @@ def start_core(context):
         "depth_fps": 15,
         "depth_format": "Y16",
         "depth_registration": True,
+        "enable_frame_sync": True,
         "enable_point_cloud": True,
     }
     serial = LaunchConfiguration("orbbec_serial").perform(context)
