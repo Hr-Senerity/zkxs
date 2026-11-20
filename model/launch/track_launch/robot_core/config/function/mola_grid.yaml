@@ -16,11 +16,11 @@ zkxs_mola_grid:
     resolution: 0.10
 
     # Height in the map frame, distances in the horizontal plane.
-    min_height: 0.15
-    max_height: 1.60
+    min_height: 0.05
+    max_height: 0.50
     min_range: 0.25
-    marking_range: 15.0
-    clearing_range: 15.0
+    marking_range: 6.0
+    clearing_range: 8.0
 
     max_points_per_scan: 30000
     max_rays_per_scan: 2048
