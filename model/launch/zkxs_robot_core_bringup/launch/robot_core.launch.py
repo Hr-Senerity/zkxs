@@ -2,7 +2,7 @@ import asyncio
 
 from launch import LaunchDescription
 from launch.actions import (
-    DeclareLaunchArgument, ExecuteProcess, LogError, LogInfo, OpaqueFunction,
+    DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction,
     RegisterEventHandler, TimerAction,
 )
 from launch.event_handlers import OnProcessExit, OnShutdown
@@ -45,7 +45,7 @@ def start_core(context):
                     f"Orbbec launch exited (code {event.returncode}); all 2 retries exhausted"
                 )
             return [
-                LogError(msg=f"Orbbec launch exited (code {event.returncode}); retry {attempt}/2"),
+                LogInfo(msg=f"Orbbec launch exited (code {event.returncode}); retry {attempt}/2"),
                 TimerAction(period=2.0, actions=start_camera(attempt + 1)),
             ]
 
