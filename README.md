@@ -35,13 +35,16 @@ COLCON_DEFAULTS_FILE="$PWD/docker/vision/colcon-defaults.yaml" colcon build
 
 ## Jetson 双容器部署
 
-在已安装 Docker Engine、Compose v2 和 NVIDIA Container Toolkit 的 ARM64 Jetson 上，将完整仓库放在由 root 管理的 `/opt/zkxs`。已有镜像时执行：
+在已安装 Docker Engine、Compose v2 和 NVIDIA Container Toolkit 的 ARM64 Jetson 上，先在两个开发工作树分别构建并安装各自主 launch。用同一 Compose 项目管理两个原有服务。将项目与检出目录配置到 root 管理的 `/etc/zkxs/robot-core.env`：
 
-```bash
-cd /opt/zkxs
-sudo ./docker/deploy.sh
+```ini
+ROBOT_COMPOSE_PROJECT=zkxs-dev
+ZKXS_CORE_WORKTREE=/home/nvidia/zkxs-dev/robot_core
+ZKXS_VISION_WORKTREE=/home/nvidia/zkxs-dev/vision
+ROBOT_USB_DEV_DIR=/dev/zkxs-robot-core-dev-worktree
+ZKXS_ORBBEC_ENABLED=false
 ```
 
-缺少镜像时，先在 Jetson 验证构建源，再执行 `sudo ./docker/deploy.sh --build`。可在 `/etc/zkxs/robot-core.env` 设置部署参数和基础镜像来源，参见 [robot_core](docker/robot_core/README.md) 和 [vision](docker/vision/README.md)。使用简单的 `KEY=value` 格式。已有旧版实例时，在维护窗口停用旧串口和相机映射定时器，再按原 Compose 项目名部署。
+从 `dev/robot_core` 检出执行 `sudo bash docker/deploy.sh install`。脚本将宿主部署文件安装到 `/opt/zkxs` 并启用 `zkxs.service`。切换前检查并停止旧的独立开发实例和旧启动单元。保留两份源码和安装产物。`ZKXS_ORBBEC_ENABLED=true` 时启用真实相机启动；设备必须已接入且允许容器用户访问。基础镜像与 Jetson 运行时参见 [robot_core](docker/robot_core/README.md) 和 [vision](docker/vision/README.md)。
 
-脚本复用 USB 设备同步服务，将两个容器以宿主网络启动，并显示运行状态。当前两个容器以等待进程保持运行，业务节点随开发接入。脚本会启用 USB 同步定时器，双容器在重启宿主后可再次用同一命令启动。
+日常启停用 `sudo systemctl start zkxs.service` 和 `sudo systemctl stop zkxs.service`。单元依赖 Docker 和现有 USB 投影服务，启动先 core 后 vision，停止顺序相反。容器内以各自的 `ros2 launch` 为前台入口。Docker 对非零退出最多重启三次。用 `journalctl -b -u zkxs.service`、`docker inspect` 和 `docker logs` 检查单元、容器重启计数和 launch 状态。vision 无 AI 节点时由自己的 launch 待命。两服务继续共享宿主网络和 Fast DDS 配置。
