@@ -5,6 +5,8 @@ shopt -s nullglob
 
 directory=${ROBOT_USB_DEV_DIR:-/dev/zkxs-robot-core-dev}
 base_link=${ROBOT_STM32_BY_ID:-}
+orbbec_serial=${ROBOT_ORBBEC_SERIAL:-}
+usb_user_gid=${ROBOT_USB_USER_GID:-46}
 
 if [[ ! "$directory" =~ ^/dev/zkxs-robot-core-dev(-[A-Za-z0-9_.]+)?$ || -L "$directory" ]]; then
     echo 'ROBOT_USB_DEV_DIR must be a dedicated directory on the host devtmpfs' >&2
@@ -12,6 +14,12 @@ if [[ ! "$directory" =~ ^/dev/zkxs-robot-core-dev(-[A-Za-z0-9_.]+)?$ || -L "$dir
 fi
 if [[ -n "$base_link" && ! "$base_link" =~ ^/dev/serial/by-(id|path)/[A-Za-z0-9_.:+-]+$ ]]; then
     echo 'ROBOT_STM32_BY_ID must be one exact /dev/serial/by-id or by-path link' >&2
+    exit 2
+fi
+if [[ -n "$orbbec_serial" ]] &&
+   { [[ ! "$orbbec_serial" =~ ^[A-Za-z0-9_.:-]+$ || ! "$usb_user_gid" =~ ^[1-9][0-9]*$ ]] ||
+     ! getent group "$usb_user_gid" >/dev/null; }; then
+    echo 'Set a valid ROBOT_ORBBEC_SERIAL and an existing non-root ROBOT_USB_USER_GID' >&2
     exit 2
 fi
 
@@ -54,6 +62,18 @@ for source in /dev/ttyUSB[0-9]* /dev/ttyACM[0-9]* /dev/video[0-9]* /dev/bus/usb/
     if [[ "$major" != 189 ]]; then
         hardware=$(readlink -e -- "/sys/dev/char/$major:$minor/device") || continue
         [[ "$hardware" =~ /usb[0-9]+/ ]] || continue
+    elif [[ -n "$orbbec_serial" ]]; then
+        usb_sysfs="/sys/dev/char/$major:$minor"
+        if [[ "$(cat "$usb_sysfs/idVendor" 2>/dev/null)" == 2bc5 &&
+              "$(cat "$usb_sysfs/idProduct" 2>/dev/null)" == 0813 &&
+              "$(cat "$usb_sysfs/serial" 2>/dev/null)" == "$orbbec_serial" ]]; then
+            current=$(stat -c '%g:%a' -- "$source") || continue
+            if [[ "$current" != "$usb_user_gid:660" ]]; then
+                # Change only the selected camera's usbfs character node, before projecting it.
+                chgrp -- "$usb_user_gid" "$source" && chmod 0660 -- "$source" || continue
+                printf 'Orbbec USB group access: %s gid=%s mode=0660\n' "$source" "$usb_user_gid"
+            fi
+        fi
     fi
 
     target="$directory/$path"

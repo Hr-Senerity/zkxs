@@ -2,9 +2,56 @@
 
 目标为 Jetson Orin NX，容器使用 ARM64 Ubuntu 24.04 和 ROS 2 Jazzy。镜像包含 Nav2 定位、规划和控制组件、SLAM Toolbox、`robot_localization`、Fast DDS、Python 串口库及 `v4l-utils`。Compose 默认运行等待进程，可用 `exec robot_core bash` 进入容器。
 
+## Jetson 开发容器
+
+以下独立等待容器供首次构建使用。各自主 launch 安装后，日常常驻由 [双容器 systemd 单元](../../README.md#jetson-双容器部署)统一管理。这两种启动入口使用同一工作树和构建产物，切换时先停止独立实例。
+
+在 NX 以开发用户分别检出 `dev/robot_core` 和 `dev/vision`。本分支使用 `/home/nvidia/zkxs-dev/robot_core`，要求工作树可由容器的 UID/GID `1000:1000` 写入。开发覆盖将整个检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 colcon 模板。DDS 和设备映射沿用基础配置。
+
+使用独立的 USB 投影目录和 Compose 项目，便于同时保留其他实例。以下命令假定已有 Jetson 本地镜像，并使用独立的 USB 投影定时器。
+
+```bash
+cd /home/nvidia/zkxs-dev/robot_core
+export ROBOT_USB_DEV_DIR=/dev/zkxs-robot-core-dev-worktree
+export ROBOT_CORE_IMAGE=zkxs/robot_core:jazzy-arm64-usb-check
+sudo install -D -m 0644 docker/robot_core/deploy/project-usb-devices.sh \
+  /run/zkxs-dev-robot-core/project-usb-devices.sh
+sudo env ROBOT_USB_DEV_DIR="$ROBOT_USB_DEV_DIR" \
+  bash /run/zkxs-dev-robot-core/project-usb-devices.sh
+sudo systemd-run --unit=zkxs-dev-robot-core-usb --property=StartLimitIntervalSec=0 \
+  --on-active=1s --on-unit-inactive=1s --timer-property=AccuracySec=250ms \
+  --setenv=ROBOT_USB_DEV_DIR="$ROBOT_USB_DEV_DIR" \
+  /bin/bash /run/zkxs-dev-robot-core/project-usb-devices.sh
+docker compose --project-directory "$PWD" -p zkxs-dev-robot-core \
+  -f docker/robot_core/compose.yaml -f docker/robot_core/compose.dev.yaml \
+  up -d --no-build --pull never robot_core
+```
+
+开发实例为 `zkxs-dev-robot-core-robot_core-1`。已存在且运行的开发 USB 定时器可继续使用。独立投影目录和临时定时器在 Jetson 重启后需要重新建立。
+
+### Orbbec 源码
+
+`model/drivers/OrbbecSDK_ROS2` 使用官方 Git 子模块，跟踪 `v2-main`，实际检出由父仓库的 gitlink 固定。每次切换或拉取分支后，在 Jetson 的检出目录执行：
+
+```bash
+git submodule update --init --recursive
+```
+
+容器内从 `/workspace/zkxs` 使用现有 colcon 模板。当前模板发现并按依赖顺序构建 `model/` 下的全部 ROS 包，保留 `symlink-install` 及 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。
+
+```bash
+COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
+```
+
 ## 网络
 
 `robot_core` 默认使用 `network_mode: host`。应用直接通过 NX 的接口、地址和路由通信。网关由应用选择监听地址和端口，端口与宿主进程共用。LAN 访问范围由应用监听配置和 NX 防火墙决定。ROS 默认使用域 `42` 和 Fast DDS UDPv4。开发电脑上的 RViz2 使用相同域，并需要局域网允许 DDS 发现和流量。
+
+## Orbbec 设备权限与恢复
+
+在 `/etc/zkxs/robot-core.env` 设置 `ROBOT_ORBBEC_SERIAL` 为实际 Gemini 345Lg 的 USB 序列号，`ROBOT_USB_USER_GID` 为宿主设备组的数字 GID（NX 上核对 `getent group plugdev`，默认 46）。既有 USB 投影服务仅对 `2bc5:0813` 且序列匹配的 USB 总线字符设备更新设备组和 `0660` 权限，重新枚举后亦如此。V4L2 节点和其他 USB 设备沿用原权限。
+
+在统一 Compose 中设 `ZKXS_ORBBEC_ENABLED=true` 启动相机。主 launch 直接运行上游 `orbbec_camera_node`，保留 `/camera` 命名空间。意外退出会按两秒间隔重拉，最多两次，耗尽后由主 launch 非零退出交给 Docker。正常停止不重拉。检查进程恢复时，还需订阅彩色和深度图确认收到故障后的新帧。
 
 Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加载配置。两个容器从同一工作树启动时共用这份文件。若从不同检出目录启动，用同一个绝对目录设置 `ZKXS_FASTDDS_CONFIG_DIR`，该目录须包含 `profiles.xml`。已有容器首次接入挂载需重建一次。之后在宿主编辑 XML，重启相关 ROS 2 进程即可，无需重建容器或镜像。
 
