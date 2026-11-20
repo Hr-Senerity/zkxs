@@ -18,7 +18,7 @@
   <depend>tf2_ros</depend>
   <depend>mola_msgs</depend>
   <depend>yaml_cpp_vendor</depend>
-  <depend>openssl</depend>
+  <depend>libssl-dev</depend>
   <build_depend>nlohmann-json-dev</build_depend>
   <member_of_group>rosidl_interface_packages</member_of_group>
   <export><build_type>ament_cmake</build_type></export>
