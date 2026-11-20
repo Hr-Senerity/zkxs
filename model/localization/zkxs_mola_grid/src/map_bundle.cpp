@@ -1,7 +1,7 @@
 #include "zkxs_mola_grid/map_bundle.hpp"
 
 #include <cerrno>
-#include <charconv>
+#include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
 #include <fstream>
@@ -233,4 +233,5 @@ std::pair<Geometry, Cells> read_bundle(const fs::path & directory, const std::st
     throw std::runtime_error("PGM data length does not match its dimensions");
   }
   return {geometry, std::move(cells)};
+}
 }

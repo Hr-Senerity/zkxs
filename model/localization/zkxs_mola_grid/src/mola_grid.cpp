@@ -19,7 +19,7 @@ MolaGrid::MolaGrid()
   worker_(create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)),
   operations_(create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)),
   replies_(create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)),
-  tf_buffer_(get_clock()), tf_listener_(tf_buffer_, *this, false)
+  tf_buffer_(get_clock()), tf_listener_(tf_buffer_, this, false)
 {
   rcl_interfaces::msg::ParameterDescriptor readonly;
   readonly.read_only = true;
