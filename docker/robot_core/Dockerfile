@@ -32,8 +32,11 @@ RUN apt-get update \
         ros-jazzy-statistics-msgs ros-jazzy-tf2-sensor-msgs ros-jazzy-xacro \
     && rm -rf /var/lib/apt/lists/*
 
+# Ubuntu's OMPL CMake config links the unversioned Boost libraries.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libpcap-dev python3-opencv \
+    && apt-get install -y --no-install-recommends \
+        libboost-filesystem-dev libboost-serialization-dev libboost-system-dev \
+        libpcap-dev python3-opencv \
     && rm -rf /var/lib/apt/lists/*
 
 ENV HOME=/workspace
