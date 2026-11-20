@@ -29,6 +29,8 @@ export UBUNTU_BASE_IMAGE=docker.m.daocloud.io/library/ubuntu:24.04@sha256:73b999
 
 ## Jetson 开发容器
 
+以下独立等待容器供首次构建使用。各自主 launch 安装后，日常常驻由 [双容器 systemd 单元](../../README.md#jetson-双容器部署)统一管理。这两种启动入口使用同一工作树和构建产物，切换时先停止独立实例。
+
 在 NX 以开发用户将 `dev/vision` 独立检出到 `/home/nvidia/zkxs-dev/vision`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖保留基础配置的 GPU、DDS 和 host 网络，挂载此工作树到 `/workspace/zkxs`，并以等待进程常驻。以下命令复用已有本地镜像。
 
 ```bash
