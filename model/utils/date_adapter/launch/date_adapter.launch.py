@@ -40,7 +40,7 @@ def generate_launch_description():
             description='Start lidar deskew with its configured raw cloud and motion inputs.',
         ),
         Node(
-            package='date_adapter', executable='airy_imu_adapter_node',
+            package='date_adapter', executable='airy_imu_adapter_buffered',
             name='airy_imu_adapter', parameters=[params_file],
             condition=IfCondition(enable_imu), output='screen',
         ),

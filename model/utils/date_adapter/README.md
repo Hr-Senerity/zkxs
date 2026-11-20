@@ -17,7 +17,7 @@ ros2 launch date_adapter date_adapter.launch.py enable_box_filter:=true enable_v
 
 | Argument | Default | Effect |
 | --- | --- | --- |
-| `enable_imu` | `true` | Starts one `airy_imu_adapter_node`. Set it to `false` if another process already supplies the corrected IMU topic. |
+| `enable_imu` | `true` | Starts one `airy_imu_adapter_buffered`, which transforms the measurement covariance along with the readings. Set it to `false` if another process already supplies the corrected IMU topic. |
 | `enable_box_filter` | `false` | Starts the shared filter node if needed and enables its Box pass. |
 | `enable_voxel_filter` | `false` | Starts the shared filter node if needed and enables its Voxel pass. |
 | `enable_deskew` | `false` | Starts the independent `nav_cloud_deskew` node. |
