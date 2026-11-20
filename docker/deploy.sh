@@ -1,69 +1,86 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-build=false
-case "${1:-}" in
-    '') ;;
-    --build) build=true ;;
-    -h|--help)
-        printf 'Usage: sudo docker/deploy.sh [--build]\n'
-        exit 0
-        ;;
-    *) printf 'Usage: sudo docker/deploy.sh [--build]\n' >&2; exit 2 ;;
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+runtime_dir=/opt/zkxs
+env_file=/etc/zkxs/robot-core.env
+mode=${1:-install}
+
+case "$mode" in
+    -h|--help) echo 'Usage: sudo bash docker/deploy.sh [install|--build|start|stop]'; exit ;;
+    install|--build|start|stop) ;;
+    *) echo "Unknown deployment operation: $mode" >&2; exit 2 ;;
 esac
-if (( $# > 1 )); then
-    printf 'Usage: sudo docker/deploy.sh [--build]\n' >&2
+if (( $# > 1 )) || [[ "$EUID" != 0 || "$(uname -m)" != aarch64 || ! -r /etc/nv_tegra_release ]]; then
+    echo 'Run on the ARM64 Jetson as root.' >&2
+    exit 2
+fi
+if [[ ! -r "$env_file" ]]; then
+    echo "Set the deployment paths and project in $env_file before starting." >&2
     exit 2
 fi
 
-repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-if [[ "$EUID" != 0 || "$repo_dir" != /opt/zkxs ]]; then
-    printf 'Run this script with sudo from the root-managed Jetson checkout /opt/zkxs.\n' >&2
-    exit 1
-fi
-if [[ "$(uname -m)" != aarch64 || ! -r /etc/nv_tegra_release ]]; then
-    printf 'This deployment requires an ARM64 Jetson host.\n' >&2
-    exit 1
-fi
+compose_at() {
+    local dir=$1
+    shift
+    docker compose --project-directory "$dir" --env-file "$env_file" \
+        -f "$dir/docker/robot_core/compose.yaml" -f "$dir/docker/vision/compose.yaml" \
+        -f "$dir/docker/compose.deploy.yaml" "$@"
+}
 
-docker compose version >/dev/null
-if [[ "$(docker info --format '{{if index .Runtimes "nvidia"}}yes{{end}}')" != yes ]]; then
-    printf 'Register the NVIDIA container runtime before deploying.\n' >&2
-    exit 1
-fi
+stop_services() {
+    local failed=0
+    compose_at "$runtime_dir" stop vision || failed=1
+    compose_at "$runtime_dir" stop robot_core || failed=1
+    return "$failed"
+}
 
-env_file=/etc/zkxs/robot-core.env
-[[ -f "$env_file" ]] || env_file=/dev/null
-compose=(docker compose --project-directory "$repo_dir" --env-file "$env_file"
-    -f "$repo_dir/docker/robot_core/compose.yaml"
-    -f "$repo_dir/docker/vision/compose.yaml"
-    -f "$repo_dir/docker/compose.deploy.yaml")
-"${compose[@]}" config --quiet
+case "$mode" in
+    start)
+        compose_at "$runtime_dir" config --quiet
+        if ! compose_at "$runtime_dir" up -d --no-build --pull never --wait --wait-timeout 60 robot_core vision; then
+            stop_services || true
+            exit 1
+        fi
+        compose_at "$runtime_dir" ps
+        exit
+        ;;
+    stop)
+        stop_services
+        exit
+        ;;
+esac
 
-for legacy_timer in zkxs-robot-core-serial.timer zkxs-robot-core-usb-camera.timer; do
-    if systemctl is-active --quiet "$legacy_timer"; then
-        printf 'Stop the old %s during the deployment window before continuing.\n' "$legacy_timer" >&2
+for legacy in zkxs-robot-core.service zkxs-robot-core-serial.timer \
+    zkxs-robot-core-usb-camera.timer zkxs-dev-robot-core-usb.timer; do
+    if systemctl is-active --quiet "$legacy" || systemctl is-enabled --quiet "$legacy" 2>/dev/null; then
+        echo "Stop and disable the old $legacy before installing the joint service." >&2
         exit 1
     fi
 done
-
-if [[ "$build" == true ]]; then
-    "${compose[@]}" build robot_core vision
-else
-    image_list=$("${compose[@]}" config --images)
-    while IFS= read -r image; do
-        if ! docker image inspect "$image" >/dev/null 2>&1; then
-            printf 'Local image %s is missing. Set the NX build sources and rerun with --build.\n' "$image" >&2
-            exit 1
-        fi
-    done <<< "$image_list"
+if [[ -n "$(docker ps -q --filter label=com.docker.compose.project=zkxs-dev-robot-core)" ||
+      -n "$(docker ps -q --filter label=com.docker.compose.project=zkxs-dev-vision)" ]]; then
+    echo 'Stop the previous standalone development projects before installing the joint service.' >&2
+    exit 1
 fi
 
-units="$repo_dir/docker/robot_core/deploy"
-install -m 0644 "$units/zkxs-robot-core-usb.service" "$units/zkxs-robot-core-usb.timer" /etc/systemd/system/
-systemctl daemon-reload
-systemctl start zkxs-robot-core-usb.service
-systemctl enable --now zkxs-robot-core-usb.timer
+compose_at "$source_dir" config --quiet
+if [[ "$mode" == --build ]]; then
+    compose_at "$source_dir" build robot_core vision
+else
+    images=$(compose_at "$source_dir" config --images)
+    while IFS= read -r image; do docker image inspect "$image" >/dev/null; done <<< "$images"
+fi
 
-"${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 60 robot_core vision
-"${compose[@]}" ps
+if [[ "$source_dir" != "$runtime_dir" ]]; then
+    for asset in config/fastdds/profiles.xml docker/deploy.sh docker/compose.deploy.yaml \
+        docker/{robot_core,vision}/compose.yaml docker/robot_core/deploy/project-usb-devices.sh; do
+        install -D -o root -g root -m 0644 "$source_dir/$asset" "$runtime_dir/$asset"
+    done
+fi
+units="$source_dir/docker/robot_core/deploy"
+install -m 0644 "$units/zkxs-robot-core-usb.service" "$units/zkxs-robot-core-usb.timer" /etc/systemd/system/
+install -m 0644 "$source_dir/docker/zkxs.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable zkxs.service
+systemctl restart zkxs.service
