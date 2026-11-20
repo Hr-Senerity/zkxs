@@ -1,0 +1,7 @@
+<library path="zkxs_cost_aware_smac">
+  <class name="zkxs_cost_aware_smac::CostAwareSmac2D"
+         type="zkxs_cost_aware_smac::CostAwareSmac2D"
+         base_class_type="nav2_core::GlobalPlanner">
+    <description>Official Smac 2D search with cost-checked smoothing.</description>
+  </class>
+</library>

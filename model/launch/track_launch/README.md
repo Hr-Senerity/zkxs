@@ -11,7 +11,7 @@ ros2 launch track_launch sensor_kit.launch.py
 ros2 launch track_launch navigation.launch.py map_topic:=/map
 ```
 
-The navigation entry consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (default `/map`). Pass `map_file:=/absolute/path/to/map.yaml` to start the optional map server using a YAML file inside the core container. Supply `map → odom → base_link`, sensor transforms and `/odom`. The local costmap consumes `/rslidar_points`. SmacPlanner2D and DWB are the planner and controller. Velocity commands publish on `/navigation/cmd_vel`. The sample footprint and speed limits require hardware validation.
+The navigation entry consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (default `/map`). Pass `map_file:=/absolute/path/to/map.yaml` to start the optional map server using a YAML file inside the core container. Supply `map → odom → base_link`, sensor transforms and `/odom`. The local costmap consumes `/rslidar_points`. The default planner is SmacPlanner2D. Pass `planner:=cost_aware_smac_2d` to select cost-checked smoothing under the same `GridBased` planner ID. DWB publishes velocity commands on `/navigation/cmd_vel`. The sample footprint and speed limits require hardware validation. [Cost-checked smoothing](../../planning/zkxs_cost_aware_smac/README.md)
 
 The standalone vision entry is `ros2 launch track_launch inference.launch.py` after sourcing `/workspace/zkxs/install/vision/setup.bash` in the vision container. It waits for shutdown until an inference node is configured.
 

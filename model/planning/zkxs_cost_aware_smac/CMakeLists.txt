@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.8)
+project(zkxs_cost_aware_smac)
+
+find_package(ament_cmake REQUIRED)
+set(dependencies
+  geometry_msgs nav_msgs nav2_core nav2_costmap_2d nav2_smac_planner nav2_util
+  pluginlib rclcpp rclcpp_lifecycle tf2_ros)
+foreach(dependency IN LISTS dependencies)
+  find_package(${dependency} REQUIRED)
+endforeach()
+
+add_library(${PROJECT_NAME} SHARED src/cost_aware_smac.cpp)
+target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
+ament_target_dependencies(${PROJECT_NAME} ${dependencies})
+pluginlib_export_plugin_description_file(nav2_core plugins.xml)
+install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION lib)
+install(FILES README.md DESTINATION share/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_path_cost test/test_path_cost.cpp)
+  if(TARGET test_path_cost)
+    target_compile_features(test_path_cost PRIVATE cxx_std_17)
+    ament_target_dependencies(test_path_cost nav_msgs nav2_core nav2_costmap_2d)
+  endif()
+endif()
+
+ament_package()
