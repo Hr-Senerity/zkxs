@@ -2,11 +2,12 @@ import asyncio
 
 from launch import LaunchDescription
 from launch.actions import (
-    DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction,
+    DeclareLaunchArgument, LogInfo, OpaqueFunction,
     RegisterEventHandler, TimerAction,
 )
 from launch.event_handlers import OnProcessExit, OnShutdown
 from launch.substitutions import EnvironmentVariable, LaunchConfiguration
+from launch_ros.actions import Node
 
 
 def start_core(context):
@@ -26,14 +27,32 @@ def start_core(context):
             LogInfo(msg="robot_core standby: Orbbec disabled"),
         ]
 
+    camera_parameters = {
+        "uvc_backend": "libuvc",
+        "enable_color": True,
+        "color_width": 640,
+        "color_height": 480,
+        "color_fps": 15,
+        "color_format": "MJPG",
+        "enable_depth": True,
+        "depth_width": 640,
+        "depth_height": 480,
+        "depth_fps": 15,
+        "depth_format": "Y16",
+        "depth_registration": True,
+        "enable_point_cloud": True,
+    }
+    serial = LaunchConfiguration("orbbec_serial").perform(context)
+    if serial:
+        camera_parameters["serial_number"] = serial
+
     def start_camera(attempt):
-        camera = ExecuteProcess(
-            cmd=[
-                "ros2", "launch", "orbbec_camera", "gemini345_lg.launch.py",
-                "color_width:=640", "color_height:=480", "color_fps:=15", "color_format:=MJPG",
-                "depth_width:=640", "depth_height:=480", "depth_fps:=15", "depth_format:=Y16",
-            ],
-            name="orbbec_launch",
+        camera = Node(
+            package="orbbec_camera",
+            executable="orbbec_camera_node",
+            name="camera",
+            namespace="/camera",
+            parameters=[camera_parameters],
             output="screen",
         )
 
@@ -42,10 +61,14 @@ def start_core(context):
                 return []
             if attempt == 3:
                 raise RuntimeError(
-                    f"Orbbec launch exited (code {event.returncode}); all 2 retries exhausted"
+                    f"Orbbec driver PID {event.pid} exited (code {event.returncode}); "
+                    "both retries exhausted"
                 )
             return [
-                LogInfo(msg=f"Orbbec launch exited (code {event.returncode}); retry {attempt}/2"),
+                LogInfo(
+                    msg=f"Orbbec driver PID {event.pid} exited (code {event.returncode}); "
+                    f"retry {attempt}/2 in 2 seconds"
+                ),
                 TimerAction(period=2.0, actions=start_camera(attempt + 1)),
             ]
 
@@ -59,6 +82,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "enable_orbbec",
             default_value=EnvironmentVariable("ZKXS_ORBBEC_ENABLED", default_value="false"),
+        ),
+        DeclareLaunchArgument(
+            "orbbec_serial",
+            default_value=EnvironmentVariable("ZKXS_ORBBEC_SERIAL", default_value=""),
         ),
         OpaqueFunction(function=start_core),
     ])
