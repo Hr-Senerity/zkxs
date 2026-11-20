@@ -1,9 +1,18 @@
 # track_launch
 
-The two container entry points are `robot_core/robot_core.launch.py` and `vision/vision.launch.py` in the installed package share. Run `ros2 launch track_launch track.launch.py` in a workspace containing both stacks, or use `start_robot_core:=false` or `start_vision:=false` to select a side.
+The two container entry points, `robot_core/robot_core.launch.py` and `vision/vision.launch.py`, stay in standby and respond to SIGINT. Both wait without starting drivers, navigation or inference. Run `ros2 launch track_launch track.launch.py` for both standby entries, or use `start_robot_core:=false` or `start_vision:=false` to select one.
 
-Core keeps the existing Orbbec settings and retries. Vision stays in standby until an inference consumer is added. `enable_sensor_kit:=true` starts the existing static transform publisher.
+For manual testing, open a shell in the existing core container and source `/workspace/zkxs/install/robot_core/setup.bash`. Run one camera entry for the device. The project entry uses the existing V4L2 settings and retry behavior. Append `orbbec_serial:=<USB-serial>` to select a specific camera. The official Gemini entry accepts `uvc_backend:=v4l2`.
 
-Navigation is initially disabled. When explicitly enabled, provide the `nav_msgs/msg/OccupancyGrid` using `map_topic` (default `/map`), or use `map_file:=/absolute/path/to/map.yaml` to start the optional map server. Supply `map → odom → base_link`, sensor transforms, and `/odom`. The local costmap consumes `/rslidar_points`. Planner and controller output are SmacPlanner2D and DWB. The deployment environment can set `ZKXS_NAVIGATION_ENABLED`, `ZKXS_NAVIGATION_MAP_TOPIC`, `ZKXS_NAVIGATION_MAP_FILE`, and `ZKXS_SENSOR_KIT_ENABLED`. A configured map file path is inside the core container. Commands publish on `/navigation/cmd_vel` for future arbitration. The footprint and speed limits in the sample are commissioning values and require hardware validation.
+```bash
+ros2 launch track_launch orbbec.launch.py
+ros2 launch orbbec_camera gemini345_lg.launch.py uvc_backend:=v4l2
+ros2 launch track_launch sensor_kit.launch.py
+ros2 launch track_launch navigation.launch.py map_topic:=/map
+```
+
+The navigation entry consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (default `/map`). Pass `map_file:=/absolute/path/to/map.yaml` to start the optional map server using a YAML file inside the core container. Supply `map → odom → base_link`, sensor transforms and `/odom`. The local costmap consumes `/rslidar_points`. SmacPlanner2D and DWB are the planner and controller. Velocity commands publish on `/navigation/cmd_vel`. The sample footprint and speed limits require hardware validation.
+
+The standalone vision entry is `ros2 launch track_launch inference.launch.py` after sourcing `/workspace/zkxs/install/vision/setup.bash` in the vision container. It waits for shutdown until an inference node is configured.
 
 For batch weight changes, call the controller node's standard `set_parameters_atomically` service with keys such as `FollowPath.PathDist.scale` and `FollowPath.GoalDist.scale`. All changed weights take effect at the next scoring cycle. Scales must be finite nonnegative doubles.

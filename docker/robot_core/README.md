@@ -51,7 +51,7 @@ COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
 
 在 `/etc/zkxs/robot-core.env` 设置 `ROBOT_ORBBEC_SERIAL` 为实际 Gemini 345Lg 的 USB 序列号，`ROBOT_USB_USER_GID` 为宿主设备组的数字 GID（NX 上核对 `getent group plugdev`，默认 46）。既有 USB 投影服务仅对 `2bc5:0813` 且序列匹配的 USB 总线字符设备更新设备组和 `0660` 权限，重新枚举后亦如此。V4L2 节点和其他 USB 设备沿用原权限。
 
-在统一 Compose 中设 `ZKXS_ORBBEC_ENABLED=true` 启动相机。主 launch 直接运行上游 `orbbec_camera_node`，保留 `/camera` 命名空间。意外退出会按两秒间隔重拉，最多两次，耗尽后由主 launch 非零退出交给 Docker。正常停止不重拉。检查进程恢复时，还需订阅彩色和深度图确认收到故障后的新帧。
+core 主 launch 只待命。调试相机时，在 core 容器内加载 `/workspace/zkxs/install/robot_core/setup.bash` 后，运行 `ros2 launch track_launch orbbec.launch.py`。独立入口使用 V4L2，保留 `/camera` 命名空间。子进程退出时独立入口最多重试两次，每次间隔两秒。用 Ctrl+C 停止独立入口。验证恢复时，订阅彩色和深度话题确认收到新帧。 [相机启动参数](../../model/launch/track_launch/README.md)
 
 Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加载配置。两个容器从同一工作树启动时共用这份文件。若从不同检出目录启动，用同一个绝对目录设置 `ZKXS_FASTDDS_CONFIG_DIR`，该目录须包含 `profiles.xml`。已有容器首次接入挂载需重建一次。之后在宿主编辑 XML，重启相关 ROS 2 进程即可，无需重建容器或镜像。
 

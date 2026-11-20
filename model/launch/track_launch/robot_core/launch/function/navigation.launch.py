@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from launch import LaunchDescription
-from launch.actions import OpaqueFunction
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterFile
@@ -11,8 +11,8 @@ def start_navigation(context):
     from nav2_common.launch import RewrittenYaml
 
     config = Path(__file__).resolve().parents[2] / 'config/function/nav2.yaml'
-    map_file = LaunchConfiguration('map_file', default='').perform(context)
-    map_topic = LaunchConfiguration('map_topic', default='/map').perform(context)
+    map_file = LaunchConfiguration('map_file').perform(context)
+    map_topic = LaunchConfiguration('map_topic').perform(context)
     if not map_topic or (map_file and not Path(map_file).is_file()):
         raise ValueError('Navigation requires a valid map_topic and, if provided, a readable map_file')
     params = ParameterFile(
@@ -49,4 +49,14 @@ def start_navigation(context):
 
 
 def generate_launch_description():
-    return LaunchDescription([OpaqueFunction(function=start_navigation)])
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'map_file', default_value='',
+            description='Optional map YAML path inside the core container.',
+        ),
+        DeclareLaunchArgument(
+            'map_topic', default_value='/map',
+            description='OccupancyGrid topic for the static costmap layer.',
+        ),
+        OpaqueFunction(function=start_navigation),
+    ])

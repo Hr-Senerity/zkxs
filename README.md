@@ -42,7 +42,6 @@ ROBOT_COMPOSE_PROJECT=zkxs-dev
 ZKXS_CORE_WORKTREE=/home/nvidia/zkxs-dev/robot_core
 ZKXS_VISION_WORKTREE=/home/nvidia/zkxs-dev/vision
 ROBOT_USB_DEV_DIR=/dev/zkxs-robot-core-dev-worktree
-ZKXS_ORBBEC_ENABLED=false
 ```
 
 首次部署或改动镜像定义后，在 Jetson 的 core 检出中执行。先按部署环境文件配置两份实际挂载工作树。首次只需构建缺失镜像，已存在的旧 core 镜像用以下命令显式迁移。
@@ -62,4 +61,4 @@ sudo bash scripts/start.sh --reload all
 
 部署脚本从 Jetson 宿主机运行，准备阶段保存旧配置和镜像回退标签到 `/var/backups/zkxs/`，由容器构建各自工作区。仅更新复用运行容器。常规 `start.sh` 重复调用保持同一批进程，源码更新后显式 `--reload` 才重启选定服务。运行入口仍由 `zkxs.service` 管理开机自启。回退时按备份的 `images.txt` 恢复旧镜像标签，恢复 `runtime.tar` 中的配置，使用旧源码及对应构建产物再启动。
 
-日常启停用 `sudo systemctl start zkxs.service` 和 `sudo systemctl stop zkxs.service`。单元依赖 Docker 和现有 USB 投影服务，启动先 core 后 vision，停止顺序相反。容器内以各自的 `ros2 launch` 为前台入口。Docker 对非零退出最多重启三次。用 `journalctl -b -u zkxs.service`、`docker inspect` 和 `docker logs` 检查单元、容器重启计数和 launch 状态。vision 无 AI 节点时由自己的 launch 待命。两服务继续共享宿主网络和 Fast DDS 配置。
+日常启停用 `sudo systemctl start zkxs.service` 和 `sudo systemctl stop zkxs.service`。单元依赖 Docker 和现有 USB 投影服务，启动先 core 后 vision，停止顺序相反。两个容器各自由前台 `ros2 launch` 保持待命，设备和功能通过独立入口手动启动。Docker 对非零退出最多重启三次。用 `journalctl -b -u zkxs.service`、`docker inspect` 和 `docker logs` 检查单元、容器重启计数和 launch 状态。两服务继续共享宿主网络和 Fast DDS 配置。 [独立启动命令](model/launch/track_launch/README.md)
