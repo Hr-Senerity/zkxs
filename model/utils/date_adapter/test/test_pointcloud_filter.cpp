@@ -88,7 +88,11 @@ void expect_records(
 TEST(PointCloudFilter, DisabledPassesThroughOrganizedCloud)
 {
   const auto input = make_cloud();
-  EXPECT_EQ(PointCloudFilter(PointCloudFilterOptions{}).apply(input), input);
+  auto cloud = input;
+  const auto * original_buffer = cloud.data.data();
+  PointCloudFilter(PointCloudFilterOptions{}).apply_in_place(cloud);
+  EXPECT_EQ(cloud, input);
+  EXPECT_EQ(cloud.data.data(), original_buffer);
 }
 
 TEST(PointCloudFilter, KeepsOrExcludesInclusiveBoxAndDropsNan)
@@ -98,9 +102,13 @@ TEST(PointCloudFilter, KeepsOrExcludesInclusiveBoxAndDropsNan)
   options.box_enabled = true;
   options.box_min = {0.0, 0.0, 0.0};
   options.box_max = {0.25, 0.0, 0.0};
-  expect_records(PointCloudFilter(options).apply(input), input, {0, 1, 3});
+  auto cloud = input;
+  PointCloudFilter(options).apply_in_place(cloud);
+  expect_records(cloud, input, {0, 1, 3});
   options.keep_inside = false;
-  expect_records(PointCloudFilter(options).apply(input), input, {2, 4});
+  cloud = input;
+  PointCloudFilter(options).apply_in_place(cloud);
+  expect_records(cloud, input, {2, 4});
 }
 
 TEST(PointCloudFilter, VoxelKeepsFirstRecordAndUsesFloorForNegativeCoordinates)
@@ -112,7 +120,9 @@ TEST(PointCloudFilter, VoxelKeepsFirstRecordAndUsesFloorForNegativeCoordinates)
   PointCloudFilterOptions options;
   options.voxel_enabled = true;
   options.leaf_size_m = 1.0;
-  expect_records(PointCloudFilter(options).apply(input), input, {0, 2});
+  auto cloud = input;
+  PointCloudFilter(options).apply_in_place(cloud);
+  expect_records(cloud, input, {0, 2});
 }
 
 TEST(PointCloudFilter, RunsBoxBeforeVoxelAndPreservesCompleteRecords)
@@ -123,7 +133,32 @@ TEST(PointCloudFilter, RunsBoxBeforeVoxelAndPreservesCompleteRecords)
   options.box_min[0] = 0.15;
   options.voxel_enabled = true;
   options.leaf_size_m = 1.0;
-  expect_records(PointCloudFilter(options).apply(input), input, {1});
+  auto cloud = input;
+  PointCloudFilter(options).apply_in_place(cloud);
+  expect_records(cloud, input, {1});
+}
+
+TEST(PointCloudFilter, PacksOverlappingRecordsAcrossPaddedRowsInPlace)
+{
+  const auto input = make_cloud();
+  auto cloud = input;
+  const auto * original_buffer = cloud.data.data();
+  PointCloudFilterOptions options;
+  options.box_enabled = true;
+  options.box_max[0] = 3.0;
+  PointCloudFilter(options).apply_in_place(cloud);
+  expect_records(cloud, input, {0, 1, 2, 3, 4});
+  EXPECT_EQ(cloud.data.data(), original_buffer);
+}
+
+TEST(PointCloudFilter, DisabledDoesNotParseMalformedCloud)
+{
+  auto cloud = make_cloud();
+  cloud.fields.clear();
+  --cloud.row_step;
+  const auto input = cloud;
+  PointCloudFilter(PointCloudFilterOptions{}).apply_in_place(cloud);
+  EXPECT_EQ(cloud, input);
 }
 
 TEST(PointCloudFilter, RejectsInvalidParametersAndMalformedCloud)
@@ -138,7 +173,7 @@ TEST(PointCloudFilter, RejectsInvalidParametersAndMalformedCloud)
   options.box_enabled = true;
   auto input = make_cloud();
   --input.row_step;
-  EXPECT_THROW(PointCloudFilter(options).apply(input), std::invalid_argument);
+  EXPECT_THROW(PointCloudFilter(options).apply_in_place(input), std::invalid_argument);
 }
 
 }  // namespace

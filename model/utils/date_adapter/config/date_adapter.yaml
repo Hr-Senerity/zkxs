@@ -7,6 +7,7 @@ airy_imu_adapter:
     frames:
       output_imu: rslidar
     calibration:
+      enabled: true
       # Identity rotation, unit acceleration scale and zero bias until vehicle calibration.
       rotation_xyzw: [0.0, 0.0, 0.0, 1.0]
       linear_acceleration_scale: 1.0

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -71,16 +72,16 @@ PointCloudFilter::PointCloudFilter(PointCloudFilterOptions options)
   }
 }
 
-PointCloud2 PointCloudFilter::apply(const PointCloud2 & input) const
+void PointCloudFilter::apply_in_place(PointCloud2 & cloud) const
 {
   if (!options_.box_enabled && !options_.voxel_enabled) {
-    return input;
+    return;
   }
 
-  const auto packed_row_size = std::uint64_t{input.width} * input.point_step;
-  const auto input_size = std::uint64_t{input.height} * input.row_step;
-  if (input.point_step == 0 || packed_row_size > input.row_step ||
-    input_size != input.data.size())
+  const auto packed_row_size = std::uint64_t{cloud.width} * cloud.point_step;
+  const auto input_size = std::uint64_t{cloud.height} * cloud.row_step;
+  if (cloud.point_step == 0 || packed_row_size > cloud.row_step ||
+    input_size != cloud.data.size())
   {
     throw std::invalid_argument("Invalid PointCloud2 point_step, row_step or data size");
   }
@@ -88,14 +89,14 @@ PointCloud2 PointCloudFilter::apply(const PointCloud2 & input) const
   std::array<const PointField *, 3> fields{};
   const std::array<const char *, 3> names{"x", "y", "z"};
   for (std::size_t axis = 0; axis < names.size(); ++axis) {
-    for (const auto & field : input.fields) {
+    for (const auto & field : cloud.fields) {
       if (field.name != names[axis]) {
         continue;
       }
       const auto size = field.datatype == PointField::FLOAT32 ? sizeof(float) : sizeof(double);
       if (fields[axis] || field.count != 1 ||
         (field.datatype != PointField::FLOAT32 && field.datatype != PointField::FLOAT64) ||
-        std::uint64_t{field.offset} + size > input.point_step)
+        std::uint64_t{field.offset} + size > cloud.point_step)
       {
         throw std::invalid_argument("Invalid or duplicate XYZ field in PointCloud2");
       }
@@ -108,20 +109,18 @@ PointCloud2 PointCloudFilter::apply(const PointCloud2 & input) const
 
   const std::uint16_t one = 1;
   const bool host_big_endian = *reinterpret_cast<const std::uint8_t *>(&one) == 0;
-  const bool swap_bytes = input.is_bigendian != host_big_endian;
-  PointCloud2 output;
-  output.header = input.header;
-  output.height = 1;
-  output.fields = input.fields;
-  output.is_bigendian = input.is_bigendian;
-  output.point_step = input.point_step;
-  output.is_dense = input.is_dense;
-  std::unordered_set<Voxel, VoxelHash> occupied;
+  const bool swap_bytes = cloud.is_bigendian != host_big_endian;
+  std::optional<std::unordered_set<Voxel, VoxelHash>> occupied;
+  if (options_.voxel_enabled) {
+    occupied.emplace();
+  }
+  std::size_t write_offset = 0;
 
-  for (std::uint32_t row = 0; row < input.height; ++row) {
-    for (std::uint32_t col = 0; col < input.width; ++col) {
-      const auto * record = input.data.data() + std::size_t{row} * input.row_step +
-        std::size_t{col} * input.point_step;
+  for (std::uint32_t row = 0; row < cloud.height; ++row) {
+    for (std::uint32_t col = 0; col < cloud.width; ++col) {
+      const auto read_offset = std::size_t{row} * cloud.row_step +
+        std::size_t{col} * cloud.point_step;
+      const auto * record = cloud.data.data() + read_offset;
       std::array<double, 3> xyz;
       for (std::size_t axis = 0; axis < xyz.size(); ++axis) {
         const auto & field = *fields[axis];
@@ -142,25 +141,30 @@ PointCloud2 PointCloudFilter::apply(const PointCloud2 & input) const
           continue;
         }
       }
-      if (options_.voxel_enabled) {
+      if (occupied) {
         const Voxel voxel{
           voxel_coordinate(xyz[0], options_.leaf_size_m),
           voxel_coordinate(xyz[1], options_.leaf_size_m),
           voxel_coordinate(xyz[2], options_.leaf_size_m)};
-        if (!occupied.insert(voxel).second) {
+        if (!occupied->insert(voxel).second) {
           continue;
         }
       }
-      if (output.data.size() > std::numeric_limits<std::uint32_t>::max() - input.point_step) {
+      if (write_offset > std::numeric_limits<std::uint32_t>::max() - cloud.point_step) {
         throw std::invalid_argument("Filtered PointCloud2 exceeds the row_step limit");
       }
-      output.data.insert(output.data.end(), record, record + input.point_step);
-      ++output.width;
+      // Packed output never overtakes unread input, even when rows are padded.
+      if (write_offset != read_offset) {
+        std::memmove(cloud.data.data() + write_offset, record, cloud.point_step);
+      }
+      write_offset += cloud.point_step;
     }
   }
 
-  output.row_step = static_cast<std::uint32_t>(output.data.size());
-  return output;
+  cloud.data.resize(write_offset);
+  cloud.height = 1;
+  cloud.row_step = static_cast<std::uint32_t>(write_offset);
+  cloud.width = cloud.row_step / cloud.point_step;
 }
 
 }  // namespace date_adapter

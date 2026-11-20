@@ -21,7 +21,8 @@ class PointCloudFilter
 {
 public:
   explicit PointCloudFilter(PointCloudFilterOptions options);
-  sensor_msgs::msg::PointCloud2 apply(const sensor_msgs::msg::PointCloud2 & input) const;
+  const PointCloudFilterOptions & options() const {return options_;}
+  void apply_in_place(sensor_msgs::msg::PointCloud2 & cloud) const;
 
 private:
   PointCloudFilterOptions options_;
