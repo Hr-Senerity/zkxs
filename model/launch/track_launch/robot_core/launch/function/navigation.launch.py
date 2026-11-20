@@ -16,9 +16,9 @@ def start_navigation(context):
     if not map_topic or (map_file and not Path(map_file).is_file()):
         raise ValueError('Navigation requires a valid map_topic and, if provided, a readable map_file')
     rewrites = {'map_topic': map_topic}
-    if LaunchConfiguration('planner').perform(context) == 'cost_aware_smac_2d':
+    if LaunchConfiguration('planner').perform(context) == 'smac_2d':
         rewrites['planner_server.ros__parameters.GridBased.plugin'] = (
-            'zkxs_cost_aware_smac::CostAwareSmac2D'
+            'nav2_smac_planner::SmacPlanner2D'
         )
     params = ParameterFile(
         RewrittenYaml(
@@ -64,7 +64,7 @@ def generate_launch_description():
             description='OccupancyGrid topic for the static costmap layer.',
         ),
         DeclareLaunchArgument(
-            'planner', default_value='smac_2d', choices=['smac_2d', 'cost_aware_smac_2d'],
+            'planner', default_value='cost_aware_smac_2d', choices=['cost_aware_smac_2d', 'smac_2d'],
             description='Planner implementation registered as GridBased.',
         ),
         OpaqueFunction(function=start_navigation),

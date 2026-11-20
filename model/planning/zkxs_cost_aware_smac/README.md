@@ -1,8 +1,8 @@
 # CostAwareSmac2D
 
-> `ros2 launch track_launch navigation.launch.py planner:=cost_aware_smac_2d`
+> `ros2 launch track_launch navigation.launch.py`
 
-The optional plugin keeps the `GridBased` ID and delegates path search to the pinned Jazzy SmacPlanner2D. Nav2's costmaps and the planner's goal tolerance and final orientation rules apply.
+The default `GridBased` plugin delegates path search to the pinned Jazzy SmacPlanner2D. Pass `planner:=smac_2d` to select the official planner under the same ID. Nav2's costmaps and the planner's goal tolerance and final orientation rules apply.
 
 The plugin uses the remaining `GridBased.max_planning_time` for one smoothing pass and checks the resulting path against a copy of the official global costmap. It measures the highest cost and integrates cost-weighted length over the grid cells traversed by each segment. It keeps the original path if either measure increases, the proposal crosses a blocked or out-of-bounds cell, or the time budget expires. Unknown cells follow `GridBased.allow_unknown`. The optional comparison uses `GridBased.cost_travel_multiplier` as its cost weight.
 
