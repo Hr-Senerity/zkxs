@@ -1,6 +1,6 @@
 planner_server:
   ros__parameters:
-    expected_planner_frequency: 5.0
+    expected_planner_frequency: 2.0
     planner_plugins: [GridBased]
     GridBased:
       plugin: zkxs_cost_aware_smac::CostAwareSmac2D
@@ -29,12 +29,12 @@ controller_server:
     FollowPath:
       plugin: zkxs_dwb_hot::HotDwbLocalPlanner
       min_vel_x: 0.0
-      max_vel_x: 0.25
+      max_vel_x: 0.50
       min_vel_y: 0.0
       max_vel_y: 0.0
-      max_vel_theta: 0.60
+      max_vel_theta: 1.0
       min_speed_xy: 0.0
-      max_speed_xy: 0.25
+      max_speed_xy: 0.50
       min_speed_theta: 0.0
       acc_lim_x: 0.50
       acc_lim_y: 0.0
@@ -42,10 +42,10 @@ controller_server:
       decel_lim_x: -0.50
       decel_lim_y: 0.0
       decel_lim_theta: -0.80
-      vx_samples: 15
+      vx_samples: 20
       vy_samples: 1
-      vtheta_samples: 15
-      sim_time: 1.5
+      vtheta_samples: 30
+      sim_time: 1.7
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 0.2
@@ -67,7 +67,7 @@ controller_server:
 local_costmap:
   local_costmap:
     ros__parameters:
-      global_frame: odom
+      global_frame: map
       robot_base_frame: base_link
       rolling_window: true
       width: 4
@@ -81,12 +81,16 @@ local_costmap:
         plugin: nav2_costmap_2d::ObstacleLayer
         observation_sources: airy
         airy:
-          topic: /rslidar_points
+          topic: /lidar_odometry/deskewed_scan_points
+          # The cloud is in map; clearing rays start at the physical LiDAR.
+          sensor_frame: rslidar
           data_type: PointCloud2
           marking: true
           clearing: true
-          min_obstacle_height: 0.08
-          max_obstacle_height: 1.8
+          obstacle_max_range: 6.0
+          raytrace_max_range: 8.0
+          min_obstacle_height: 0.05
+          max_obstacle_height: 0.50
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
         inflation_radius: 0.45
@@ -115,7 +119,7 @@ global_costmap:
 behavior_server:
   ros__parameters:
     global_frame: map
-    local_frame: odom
+    local_frame: map
     robot_base_frame: base_link
     enable_stamped_cmd_vel: true
     behavior_plugins: [spin, backup, wait]
