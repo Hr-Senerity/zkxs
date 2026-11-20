@@ -2,24 +2,19 @@
 <package format="3">
   <name>date_adapter</name>
   <version>0.1.0</version>
-  <description>Camera, point-cloud, deskew and Airy IMU processing.</description>
+  <description>Airy IMU conversion, lidar deskew and PointCloud2 filtering.</description>
   <maintainer email="iecme@example.com">iecme</maintainer>
   <license>MIT</license>
   <license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
-  <buildtool_depend>ament_cmake_python</buildtool_depend>
   <depend>eigen</depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
-  <depend>python3-numpy</depend>
+  <depend>rcl_interfaces</depend>
   <depend>rclcpp</depend>
-  <depend>rclpy</depend>
   <depend>sensor_msgs</depend>
-  <depend>sensor_msgs_py</depend>
   <depend>std_msgs</depend>
-  <exec_depend>std_srvs</exec_depend>
   <depend>tf2_ros</depend>
-  <exec_depend>python3-opencv</exec_depend>
   <test_depend>ament_cmake_gtest</test_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>

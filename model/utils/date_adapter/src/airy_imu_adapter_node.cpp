@@ -48,8 +48,7 @@ public:
       angular_velocity_bias_.begin());
     const auto rotation = declare_parameter<std::vector<double>>(
       "rotation_xyzw",
-      {-0.7068467736244202, 0.7073657512664795,
-        -0.0005705897347070277, 0.000999057781882584});
+      {0.0, 0.0, 0.0, 1.0});
     if (rotation.size() != rotation_xyzw_.size()) {
       throw std::invalid_argument("rotation_xyzw must contain exactly four values");
     }
