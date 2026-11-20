@@ -1,20 +1,42 @@
 # date_adapter
 
-C++ nodes for the RoboSense Airy IMU, lidar deskew and generic ROS 2 point cloud filtering. The YAML files in `config/` install under `share/date_adapter/config`.
+The package provides Airy IMU correction, Box filtering, Voxel filtering and lidar deskew. All three nodes use the installed [date_adapter.yaml](config/date_adapter.yaml). ROS 2 selects the matching node section and flattens nested keys under `ros__parameters` into dotted parameters, such as `voxel_filter.leaf_size_m`.
 
-| File | Exact ROS node name | Executable | Parameter groups |
-| --- | --- | --- | --- |
-| `airy_imu_adapter.yaml` | `airy_imu_adapter` | `airy_imu_adapter_node` or `airy_imu_adapter_buffered` | `topics`, `frames`, `calibration`, `timestamp_checks` |
-| `nav_cloud_deskew.yaml` | `nav_cloud_deskew` | `nav_cloud_deskew` | `topics`, `frames`, `motion`, `timestamp_checks`, `compatibility` |
-| `pointcloud_filter.yaml` | `pointcloud_filter` | `pointcloud_filter_node` | `topics`, `box_filter`, `voxel_filter` |
+| ROS node name | Executable | Parameter groups |
+| --- | --- | --- |
+| `airy_imu_adapter` | `airy_imu_adapter_node` or `airy_imu_adapter_buffered` | `topics`, `frames`, `calibration`, `timestamp_checks` |
+| `nav_cloud_deskew` | `nav_cloud_deskew` | `topics`, `frames`, `motion`, `timestamp_checks`, `compatibility` |
+| `pointcloud_filter` | `pointcloud_filter_node` | `topics`, `box_filter`, `voxel_filter` |
 
-ROS 2 loads the section matching the node name. Nested keys under `ros__parameters` flatten to dotted parameters. For example, `voxel_filter` â†’ `leaf_size_m` is `voxel_filter.leaf_size_m` in the CLI.
+### Launch
+
+```bash
+ros2 launch date_adapter date_adapter.launch.py
+ros2 launch date_adapter date_adapter.launch.py enable_box_filter:=true enable_voxel_filter:=true enable_deskew:=true
+```
+
+| Argument | Default | Effect |
+| --- | --- | --- |
+| `enable_imu` | `true` | Starts one `airy_imu_adapter_node`. Set it to `false` if another process already supplies the corrected IMU topic. |
+| `enable_box_filter` | `false` | Starts the shared filter node if needed and enables its Box pass. |
+| `enable_voxel_filter` | `false` | Starts the shared filter node if needed and enables its Voxel pass. |
+| `enable_deskew` | `false` | Starts the independent `nav_cloud_deskew` node. |
+| `params_file` | installed `config/date_adapter.yaml` | Sets the node configuration. The launch arguments supply the two filter enable flags when the filter starts. |
+
+The package launch is standalone and can be included by a parent launch. When Box and Voxel are both enabled, one node runs Box first and Voxel second. If deskew is also enabled, the filter and deskew subscribe to the raw cloud in parallel. Deskew uses the original point timestamps and scan span, which can change if filtering removes samples at the scan boundaries. Its output has its own topic for consumers that choose to subscribe.
+
+```text
+/rslidar_imu_data -> airy_imu_adapter -> /rslidar_imu_data_corrected
+/rslidar_points   -> pointcloud_filter -> /rslidar_points_filtered
+                  -> nav_cloud_deskew -> /navigation/deskewed_points
+                                      -> /navigation/deskew_status
+```
 
 ### Airy IMU
 
 `topics.input_imu` defaults to `/rslidar_imu_data` and `topics.output_imu` to `/rslidar_imu_data_corrected`, both `sensor_msgs/msg/Imu`. Use one executable for a given output topic. The buffered executable also accepts `topics.legacy_output_imu` for an optional second output.
 
-`frames.output_imu` defaults to `rslidar`. The defaults are identity XYZW rotation, acceleration scale `1.0`, and zero XYZ gyro bias in rad/s. The input timestamp is preserved, with `timestamp_checks.drop_non_increasing` off by default. [The historical OmniFleet 104 calibration](config/reference/omnifleet_104_airy_imu.yaml) is supplied as a reference. Confirm calibration on this vehicle before applying it.
+`frames.output_imu` defaults to `rslidar`. The defaults are identity XYZW rotation, acceleration scale `1.0`, and zero XYZ gyro bias in rad/s. The input timestamp is preserved, with `timestamp_checks.drop_non_increasing` off by default. [The historical OmniFleet 104 calibration](config/reference/omnifleet_104_airy_imu.yaml) is installed as a separate reference file. The default launch loads only `config/date_adapter.yaml`. Confirm calibration on this vehicle before applying it.
 
 ### Lidar deskew
 
@@ -34,13 +56,13 @@ Use the raw cloud to filter in sensor coordinates and preserve raw fields. To fi
 
 ```bash
 ros2 run date_adapter pointcloud_filter_node --ros-args --params-file \
-  "$(ros2 pkg prefix --share date_adapter)/config/pointcloud_filter.yaml" \
+  "$(ros2 pkg prefix --share date_adapter)/config/date_adapter.yaml" \
   -p box_filter.enabled:=true -p voxel_filter.enabled:=true
 ```
 
 ### Migrating parameter files
 
-Update custom YAML and `-p` arguments together with the executables. The grouping changes the parameter names while retaining the topic and frame values in the shipped defaults.
+The three former per-node YAML files are now combined in `config/date_adapter.yaml`. Update paths in custom launch commands. Grouped keys and their defaults are unchanged. For older flat-key configurations, use the following mapping when updating custom YAML and `-p` arguments.
 
 | Previous keys | Grouped keys |
 | --- | --- |

@@ -1,0 +1,56 @@
+airy_imu_adapter:
+  ros__parameters:
+    topics:
+      input_imu: /rslidar_imu_data
+      output_imu: /rslidar_imu_data_corrected
+      # legacy_output_imu: ""  # Optional, only for airy_imu_adapter_buffered.
+    frames:
+      output_imu: rslidar
+    calibration:
+      # Identity rotation, unit acceleration scale and zero bias until vehicle calibration.
+      rotation_xyzw: [0.0, 0.0, 0.0, 1.0]
+      linear_acceleration_scale: 1.0
+      angular_velocity_bias_rad_s: [0.0, 0.0, 0.0]
+    timestamp_checks:
+      drop_non_increasing: false
+
+nav_cloud_deskew:
+  ros__parameters:
+    topics:
+      input_cloud: /rslidar_points
+      input_imu: /rslidar_imu_data_corrected
+      input_odometry: /lidar_odometry/pose
+      output_cloud: /navigation/deskewed_points
+      output_status: /navigation/deskew_status
+    frames:
+      map: map
+      base: base_link
+      lidar: rslidar
+    motion:
+      source: imu  # imu uses IMU and odometry, tf uses historical TF.
+      tf_wait_timeout_sec: 0.30
+    timestamp_checks:
+      max_scan_duration_sec: 0.20
+      max_cloud_age_sec: 0.50  # 0.0 disables the age check.
+      drop_non_increasing: true
+    compatibility:
+      robot_id: ""  # Used to derive defaults when topics and frames are omitted.
+
+pointcloud_filter:
+  ros__parameters:
+    topics:
+      input_cloud: /rslidar_points
+      output_cloud: /rslidar_points_filtered
+    # Inclusive bounds, in meters and in the input cloud frame.
+    box_filter:
+      enabled: false
+      mode: keep_inside  # keep_inside or exclude_inside.
+      min_x_m: -1.0
+      max_x_m: 1.0
+      min_y_m: -1.0
+      max_y_m: 1.0
+      min_z_m: -1.0
+      max_z_m: 1.0
+    voxel_filter:
+      enabled: false
+      leaf_size_m: 0.10
