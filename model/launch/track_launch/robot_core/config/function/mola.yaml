@@ -26,6 +26,8 @@ environment:
   MOLA_DECIMATED_POINTS_ICP: 3000
   MOLA_MAX_ICP_ITERATIONS: 16
   MOLA_LO_PUBLISH_DESKEWED_SCANS: true
+  # Save keyframes through the paired map service, without a loose shutdown export.
+  MOLA_SIMPLEMAP_OUTPUT: '""'
   MOLA_ODOM_AS_ROBOT_POSE_OBS: false
   MOLA_PUBLISH_MAP_TO_ODOM_TF: true
   MOLA_MAP_TO_ODOM_FRAME: odom_wheels
