@@ -1,0 +1,401 @@
+"""Run inside the existing core container in an isolated ROS domain."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import signal
+import sqlite3
+import ssl
+import subprocess
+import time
+import uuid
+
+from client import Client, EventStream
+
+import rclpy
+from rclpy.action import ActionServer, CancelResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from geometry_msgs.msg import TwistStamped
+from nav2_msgs.action import NavigateToPose
+from nav_msgs.msg import Odometry
+from zkxs_task_executor.msg import MapBinding, Readiness
+from zkxs_velocity_arbiter.msg import DriveSafety
+
+
+def eventually(callback, timeout=8.0):
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        value = callback()
+        if value:
+            return value
+        time.sleep(.05)
+    raise AssertionError('Expected condition did not arrive')
+
+
+def stop(process):
+    if process.poll() is None:
+        os.killpg(process.pid, signal.SIGINT)
+        try:
+            process.wait(timeout=6)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=3)
+
+
+def provision(root, terminal, role, port):
+    fd, tty = pty.openpty()
+    command = ['ros2', 'run', 'zkxs_vehicle_gateway', 'gateway_identity.py',
+               '--directory', str(root), 'pair', '--terminal', terminal, '--role', role,
+               '--address', f'https://127.0.0.1:{port}']
+    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=tty, stderr=tty)
+    os.close(tty)
+    try:
+        data = b''
+        while True:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError as error:
+                if error.errno == errno.EIO:
+                    break
+                raise
+            if not chunk:
+                break
+            data += chunk
+        assert proc.wait(timeout=5) == 0, 'Local pairing command failed'
+        return json.loads(data)
+    finally:
+        os.close(fd)
+
+
+def setup_identity(directory, bind):
+    directory.mkdir(mode=0o700)
+    os.umask(0o077)
+    names = ','.join('IP:' + host for host in dict.fromkeys(['127.0.0.1', bind]))
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt',
+                    'ec_paramgen_curve:P-256', '-nodes', '-days', '1',
+                    '-subj', '/CN=ZKXS isolated integration', '-addext', 'subjectAltName=' + names,
+                    '-keyout', str(directory / 'private-key.pem'),
+                    '-out', str(directory / 'certificate.pem')],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    leaf = ssl.PEM_cert_to_DER_cert((directory / 'certificate.pem').read_text())
+    return hashlib.sha256(leaf).hexdigest()
+
+
+class Simulation:
+    def __init__(self, node):
+        self.node = node
+        self.binding = MapBinding(kind=1, map_id='yard-v1', version='9', coordinate_epoch=1)
+        self.standstill = True
+        self.cancel_can_finish = False
+        self.odom_enabled = True
+        self.goals = []
+        self.completed = []
+        self.speeds = []
+        self.pubs = {
+            'readiness':node.create_publisher(Readiness, '/task_executor/readiness', 10),
+            'safety':node.create_publisher(DriveSafety, '/control/drive_safety', 10),
+            'odom':node.create_publisher(Odometry, '/odom', 10),
+            'pose':node.create_publisher(Odometry, '/state_estimation/pose', 10),
+            'nav':node.create_publisher(TwistStamped, '/navigation/cmd_vel', 10),
+        }
+        self.subscription = node.create_subscription(TwistStamped, '/control/cmd_vel',
+            lambda msg: self.speeds.append(msg.twist.linear.x), 30)
+        self.action = ActionServer(node, NavigateToPose, '/navigate_to_pose', self.execute,
+            cancel_callback=lambda _: CancelResponse.ACCEPT,
+            callback_group=ReentrantCallbackGroup())
+        self.timer = node.create_timer(.04, self.publish)
+
+    def publish(self):
+        stamp = self.node.get_clock().now().to_msg()
+        self.pubs['readiness'].publish(Readiness(stamp=stamp, binding=self.binding,
+            localization_ready=True, tf_ready=True, costmap_ready=True, navigation_ready=True))
+        self.pubs['safety'].publish(DriveSafety(stamp=stamp, healthy=True, standstill=self.standstill))
+        odom = Odometry()
+        odom.header.stamp = stamp
+        odom.header.frame_id = 'odom'
+        odom.child_frame_id = 'base_link'
+        odom.twist.twist.linear.x = .11 if self.standstill is False else 0.
+        if self.odom_enabled:
+            self.pubs['odom'].publish(odom)
+        odom.header.frame_id = 'map'
+        odom.pose.pose.orientation.w = 1.
+        self.pubs['pose'].publish(odom)
+        if self.goals and self.goals[-1].is_active:
+            cmd = TwistStamped()
+            cmd.header.stamp = stamp
+            cmd.twist.linear.x = .2
+            self.pubs['nav'].publish(cmd)
+
+    def execute(self, goal):
+        self.goals.append(goal)
+        ticks = 0
+        while rclpy.ok() and goal.is_active:
+            if goal.is_cancel_requested and self.cancel_can_finish:
+                goal.canceled()
+                self.completed.append(goal)
+                break
+            ticks += 1
+            feedback = NavigateToPose.Feedback()
+            feedback.navigation_time.nanosec = ticks * 50000000 % 1000000000
+            feedback.navigation_time.sec = ticks // 20
+            feedback.distance_remaining = 1.7
+            feedback.estimated_time_remaining.sec = 3
+            goal.publish_feedback(feedback)
+            time.sleep(.05)
+        return NavigateToPose.Result()
+
+    def locked(self):
+        return self.speeds and self.speeds[-1] == 0.
+
+    def moving(self):
+        return self.speeds and abs(self.speeds[-1] - .2) < 1e-8
+
+
+def test(client, identity, args, sim, gateway):
+    vehicle = args.vehicle
+    port = args.port
+    def credential(terminal, role):
+        ticket = provision(identity, terminal, role, port)
+        assert ticket['tls_fingerprint'] == client.fingerprint and ticket['vehicle_id'] == vehicle
+        body = {'vehicle_id': vehicle, 'terminal_id': ticket['terminal_id'],
+                'pairing_code': ticket['pairing_code']}
+        result = client.request('POST', '/pair', 200, body)
+        client.request('POST', '/pair', 401, body)
+        assert result['role'] == role and result['tls_fingerprint'] == client.fingerprint
+        return result
+
+    def write(revision, **fields):
+        return {'vehicle_id': vehicle, 'request_id': str(uuid.uuid4()),
+                'expected_revision': revision, **fields}
+
+    def get_state(token):
+        return client.request('GET', '/state', 200, token=token)
+
+    a_session = credential('operator-a', 'operator')
+    b = credential('operator-b', 'operator')['access_token']
+    observer = credential('observer', 'observer')['access_token']
+    client.request('GET', '/state', 401)
+    denied = get_state(observer)
+    assert client.request('POST', '/control/leases', 403,
+        write(denied['control']['revision']), observer)['error']['code'] == 'FORBIDDEN'
+    assert denied['capabilities'] == {'navigate_to_pose': True, 'map_preview': False,
+                                      'media_profiles': []}
+    refresh = {'vehicle_id': vehicle, 'refresh_token': a_session['refresh_token']}
+    a = client.request('POST', '/session/refresh', 200, refresh)['access_token']
+    client.request('POST', '/session/refresh', 401, refresh)
+    client.request('GET', '/state', 401, token=a_session['access_token'])
+    try:
+        Client(port, '0' * 64).request('GET', '/state', 200, token=observer)
+    except ssl.SSLError:
+        pass
+    else:
+        raise AssertionError('Incorrect TLS fingerprint did not fail')
+    print('PASS TLS pin, one-use pairing, roles and token rotation', flush=True)
+
+    state = eventually(lambda: (s if s['pose'] and s['speed'] and
+        s['health']['navigation'] == 'READY' and s['safety']['standstill_confirmed'] else None)
+        if (s := get_state(observer)) else None)
+    with ThreadPoolExecutor(2) as contenders:
+        futures = [(token, contenders.submit(client.request, 'POST', '/control/leases',
+            (201, 409), write(state['control']['revision']), token)) for token in (a, b)]
+        outcomes = [(token, f.result()) for token, f in futures]
+    assert sum('lease_id' in result for _, result in outcomes) == 1
+    winner, initial = next((token, result) for token, result in outcomes if 'lease_id' in result)
+    assert [result['error']['code'] for _, result in outcomes if 'error' in result] == ['LEASE_BUSY']
+    client.request('POST', '/control/leases/' + initial['lease_id'] + '/release', 200,
+        write(initial['control_revision'], lease_id=initial['lease_id'],
+              lease_epoch=initial['lease_epoch']), winner)
+    state = get_state(observer)
+    start_cursor = state['cursor']
+    acquire = write(state['control']['revision'])
+    lease = client.request('POST', '/control/leases', 201, acquire, a)
+    contender = write(lease['control_revision'])
+    assert client.request('POST', '/control/leases', 409, contender, b)['error']['code'] == 'LEASE_BUSY'
+    assert client.request('POST', '/control/leases', 201, acquire, a) == lease
+    fields = {key: lease[key] for key in ('lease_id', 'lease_epoch')}
+    base = '/control/leases/' + lease['lease_id']
+    rev = lease['control_revision']
+    with EventStream(client, observer, vehicle, start_cursor) as stream:
+        record = stream.until(lambda e: e.get('replace', {}).get('control', {}).get(
+            'holder_terminal_id') == 'operator-a')
+        assert int(record['revision']) > int(start_cursor['revision'])
+        stream.until(lambda e: e.get('type') == 'heartbeat')
+        reconnect = {'epoch': record['epoch'], 'revision': record['revision']}
+    renewed = client.request('POST', base + '/renew', 200, write(rev, **fields), a)
+    assert renewed['control_revision'] == rev
+    with EventStream(client, observer, vehicle, reconnect) as stream:
+        record = stream.until(lambda e: e.get('replace', {}).get('control', {}).get(
+            'expires_at') == renewed['expires_at'])
+        assert int(record['revision']) > int(reconnect['revision'])
+    with EventStream(client, observer, vehicle,
+                     {'epoch': start_cursor['epoch'], 'revision': '99999999'}, 'resync_required'):
+        pass
+    release = write(rev, **fields)
+    after_release = client.request('POST', base + '/release', 200, release, a)
+    assert after_release['control']['holder_terminal_id'] is None
+    assert client.request('POST', base + '/release', 200, release, a) == after_release
+    state = get_state(observer)
+    lease_b = client.request('POST', '/control/leases', 201, write(state['control']['revision']), b)
+    assert int(lease_b['lease_epoch']) > int(lease['lease_epoch'])
+    print('PASS snapshot, WSS heartbeat and replay/resync, lease competition and release', flush=True)
+
+    old_fields = fields
+    fields = {key: lease_b[key] for key in ('lease_id', 'lease_epoch')}
+    rev = lease_b['control_revision']
+    base = '/control/leases/' + lease_b['lease_id']
+    state = get_state(observer)
+    correct = state['localization']['binding']
+    goal = {'x_m': 1.25, 'y_m': -.4, 'yaw_rad': .3}
+    def navigation(revision, binding, fields):
+        return write(revision, type='navigate_to_pose', binding=binding, goal=goal, **fields)
+    assert client.request('POST', '/tasks', 409, navigation(rev, correct, old_fields),
+                          a)['error']['code'] == 'LEASE_EXPIRED'
+    wrong = dict(correct, version='wrong')
+    denied = client.request('POST', '/tasks', 409, navigation(rev, wrong, fields), b)
+    assert denied['error']['code'] == 'MAP_BINDING_MISMATCH'
+    assert denied['error']['details']['current_binding'] == correct
+
+    sim.binding = MapBinding(kind=1, map_id='yard-v1', version='9', coordinate_epoch=2)
+    state = eventually(lambda: s if (s := get_state(observer))['control']['revision'] != rev else None)
+    assert client.request('POST', '/tasks', 409, navigation(rev, correct, fields),
+                          b)['error']['code'] == 'STALE_REVISION'
+    rev = state['control']['revision']
+    client.request('POST', base + '/renew', 200, write(rev, **fields), b)
+    submit = navigation(rev, correct, fields)
+    accepted = client.request('POST', '/tasks', 202, submit, b)
+    task = accepted['task']['task_id']
+    task_uri = '/tasks/' + task
+    assert client.request('POST', '/tasks', 202, submit, b) == accepted
+    conflict = dict(submit, goal=dict(goal, x_m=5.))
+    assert client.request('POST', '/tasks', 409, conflict, b)['error']['code'] == 'ID_CONFLICT'
+    eventually(sim.moving)
+    sim.standstill = False
+    assert len(sim.goals) == 1 and sim.goals[0].request.pose.header.frame_id == 'map'
+    assert sim.goals[0].request.pose.pose.position.x == 1.25
+    with EventStream(client, observer, vehicle, state['cursor']) as stream:
+        run = stream.until(lambda event: event.get('task_update', {}).get('task_id') == task
+                           and event['task_update'].get('feedback'))
+        assert run['task_update']['status'] == 'RUNNING'
+        assert run['replace']['active_task']['task_id'] == task
+        assert run['task_update']['feedback']['distance_remaining_m'] > 0
+        running = client.request('GET', task_uri, 200, token=observer)['task']
+        client.request('POST', base + '/renew', 200, write(rev, **fields), b)
+        cancel = write(running['revision'], **fields)
+        out = client.request('POST', task_uri + '/cancel', 202, cancel, b)
+        assert out['task']['status'] == 'CANCELING'
+        assert client.request('POST', task_uri + '/cancel', 202, cancel, b) == out
+        eventually(sim.locked)
+        eventually(lambda: sim.goals[0].is_cancel_requested)
+        assert client.request('GET', task_uri, 200, token=observer)['task']['status'] == 'CANCELING'
+        sim.cancel_can_finish = True
+        eventually(lambda: len(sim.completed) == 1)
+        assert client.request('GET', task_uri, 200, token=observer)['task']['status'] == 'CANCELING'
+        sim.standstill = True
+        end = stream.until(lambda e: e.get('task_update', {}).get('status') == 'CANCELED')
+        assert end['replace']['active_task'] is None
+    print('PASS wrong map/stale coordinate revision, idempotent single Goal, feedback and cancel-to-standstill',
+          flush=True)
+
+    sim.odom_enabled = False
+    eventually(lambda: get_state(observer)['speed'] is None)
+    eventually(lambda: get_state(observer)['control']['holder_terminal_id'] is None)
+    assert client.request('POST', '/tasks', 409, navigation(rev, correct, fields),
+                          b)['error']['code'] == 'LEASE_EXPIRED'
+    assert client.request('POST', '/tasks', 202, submit, b) == accepted
+    # Reproduce the crash window after executor accepted but before gateway committed its response.
+    stop(gateway[0])
+    with sqlite3.connect(identity / 'gateway.sqlite3') as db:
+        db.execute("UPDATE requests SET status=0, response='' WHERE id=?", (submit['request_id'],))
+    gateway[0] = gateway[1]()
+    wait_https(client)
+    assert client.request('POST', '/tasks', 202, submit, b) == accepted
+    assert len(sim.goals) == 1
+    assert get_state(observer)['cursor']['epoch'] != start_cursor['epoch']
+    revoke = ['ros2', 'run', 'zkxs_vehicle_gateway', 'gateway_identity.py', '--directory',
+              str(identity), 'revoke', '--terminal', 'observer']
+    subprocess.run(revoke, check=True, stdout=subprocess.DEVNULL)
+    client.request('GET', '/state', 401, token=observer)
+    print('PASS feedback expiration, lease expiry, crash-window read-only replay and local revocation', flush=True)
+
+
+def wait_https(client):
+    def connected():
+        try:
+            return client.request('GET', '/state', 401)
+        except OSError:
+            return None
+    eventually(connected, 12)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--directory', type=Path, required=True)
+    parser.add_argument('--bind', default='127.0.0.1')
+    parser.add_argument('--port', type=int, required=True)
+    parser.add_argument('--vehicle', default='zkxs-gw-check')
+    parser.add_argument('--hold-after-s', type=int, default=0)
+    args = parser.parse_args()
+    assert os.environ.get('ROS_DOMAIN_ID') == '189'
+    assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
+    identity = args.directory / 'identity'
+    assert args.directory.is_absolute()
+    args.directory.mkdir(mode=0o700)
+    fingerprint = setup_identity(identity, args.bind)
+    client = Client(args.port, fingerprint)
+
+    log = (args.directory / 'process.log').open('w')
+    def launch(*arguments):
+        name = arguments[0]
+        env = dict(os.environ, ROS_LOG_DIR=str(args.directory / ('ros-' + name)))
+        return subprocess.Popen(['ros2', 'launch', *arguments], stdout=log,
+                                stderr=subprocess.STDOUT, env=env, start_new_session=True)
+    def config(name, data):
+        path = args.directory / (name + '.yaml')
+        path.write_text(json.dumps({name: {'ros__parameters': data}}))
+        return 'params_file:=' + str(path)
+
+    rclpy.init()
+    node = rclpy.create_node('gateway_v1_sim')
+    sim = Simulation(node)
+    executor = MultiThreadedExecutor(num_threads=6)
+    executor.add_node(node)
+    worker = ThreadPoolExecutor(1)
+    worker.submit(executor.spin)
+    processes = []
+    gateway = None
+    try:
+        processes.append(launch('zkxs_velocity_arbiter', 'velocity_arbiter.launch.py'))
+        processes.append(launch('zkxs_task_executor', 'task_executor.launch.py',
+            config('zkxs_task_executor', {'vehicle_id': args.vehicle,
+                'state_file': str(args.directory / 'task.cbor')})))
+        gateway_config = config('zkxs_vehicle_gateway', {'vehicle_id': args.vehicle,
+            'vehicle_name': 'Gateway validation', 'bind_addresses': list(dict.fromkeys(
+                ['127.0.0.1', args.bind])), 'port': args.port, 'identity_directory': str(identity)})
+        def start_gateway():
+            return launch('zkxs_vehicle_gateway', 'gateway.launch.py', gateway_config)
+        gateway = [start_gateway(), start_gateway]
+        wait_https(client)
+        print('READY for independent LAN discovery', flush=True)
+        test(client, identity, args, sim, gateway)
+        if args.hold_after_s:
+            time.sleep(args.hold_after_s)
+    finally:
+        if gateway:
+            stop(gateway[0])
+        for process in reversed(processes):
+            stop(process)
+        rclpy.shutdown()
+        executor.shutdown(timeout_sec=3.)
+        worker.shutdown()
+        node.destroy_node()
+        log.close()
+
+
+if __name__ == '__main__':
+    main()

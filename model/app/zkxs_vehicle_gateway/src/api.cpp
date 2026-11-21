@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <zkxs_velocity_arbiter/msg/speed_authorization.hpp>
 
 namespace zkxs_vehicle_gateway
 {
@@ -176,6 +177,18 @@ bool terminal(const Task & task)
 {
   return task.status == Task::SUCCEEDED || task.status == Task::CANCELED ||
          task.status == Task::FAILED;
+}
+
+Json velocity_source(std::uint8_t source)
+{
+  using Speed = zkxs_velocity_arbiter::msg::SpeedAuthorization;
+  switch (source) {
+    case Speed::NONE: return "NONE";
+    case Speed::NAVIGATION: return "NAVIGATION";
+    case Speed::VISION: return "VISION";
+    case Speed::TELEOP: return "TELEOP";
+    default: return nullptr;
+  }
 }
 
 Json task_json(const Task & task)
@@ -686,6 +699,7 @@ void Api::read_binding(const RosAdapter::State & sample)
     set_counter("control_revision", control_revision_ + 1);
     ++control_revision_;
     binding_ = sample.ready->binding;
+    binding_changed_ = true;
     publish_lease();
     // The state reconciliation publishes the new binding and control revision together.
   }
@@ -744,8 +758,7 @@ void Api::reconcile()
   const bool drive_fresh = fresh(sample.drive, 250);
   const bool arbiter_fresh = fresh(sample.arbiter, 250);
   const bool safe_fresh = drive_fresh && arbiter_fresh && sample.arbiter->health_fresh;
-  const auto source = !arbiter_fresh ? Json(nullptr) : Json(
-    sample.arbiter->source == 1 ? "NAVIGATION" : sample.arbiter->source == 2 ? "FORMATION" : "NONE");
+  const auto source = arbiter_fresh ? velocity_source(sample.arbiter->source) : Json(nullptr);
   Json safety = {{"estop_active", safe_fresh ? Json(sample.drive->emergency_stop) : Json(nullptr)},
     {"estop_latched", safe_fresh ? Json(sample.arbiter->estop_latched) : Json(nullptr)},
     {"standstill_confirmed", safe_fresh ? Json(sample.arbiter->standstill_confirmed) : Json(nullptr)},
@@ -772,13 +785,14 @@ void Api::reconcile()
       replace[key] = value;
     }
   }
-  if (replace.contains("localization") && !pose_.is_null() &&
-    (!ready || pose_.at("binding") != localization.at("binding")))
+  if (!pose_.is_null() && (binding_changed_ ||
+    (replace.contains("localization") && !ready)))
   {
     pose_ = nullptr;
     ++pose_seq_;
     replace["pose"] = nullptr;
   }
+  binding_changed_ = false;
   delta(std::move(replace));
   if (sample.events_lost && sample.task) {
     sample.updates = {*sample.task};
@@ -790,7 +804,8 @@ void Api::reconcile()
     auto detail = task_json(item);
     if (latest_task_ != detail) {
       latest_task_ = detail;
-      delta({{"active_task", terminal(item) ? Json(nullptr) : detail}}, std::move(detail));
+      Json active = {{"active_task", terminal(item) ? Json(nullptr) : detail}};
+      delta(std::move(active), std::move(detail));
     }
   }
 

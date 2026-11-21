@@ -108,5 +108,6 @@ private:
   Json pose_, speed_;
   Clock::time_point next_lease_{}, next_samples_{};
   bool fault_{false};
+  bool binding_changed_{false};
 };
 }
