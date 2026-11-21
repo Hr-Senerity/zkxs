@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>zkxs_vehicle_gateway</name>
+  <version>0.1.0</version>
+  <description>Vehicle discovery deployment and authenticated V1 task gateway.</description>
+  <maintainer email="dev@zkxs.local">zkxs developers</maintainer>
+  <license>LicenseRef-zkxs</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>nav_msgs</depend>
+  <depend>zkxs_task_executor</depend>
+  <depend>zkxs_velocity_arbiter</depend>
+  <depend>boost</depend>
+  <depend>libssl-dev</depend>
+  <depend>sqlite3</depend>
+  <depend>nlohmann-json-dev</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

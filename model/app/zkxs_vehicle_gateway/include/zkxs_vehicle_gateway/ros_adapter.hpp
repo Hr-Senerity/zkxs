@@ -1,0 +1,64 @@
+#pragma once
+
+#include <deque>
+#include <mutex>
+#include <optional>
+
+#include <nav_msgs/msg/odometry.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <zkxs_task_executor/msg/control_lease.hpp>
+#include <zkxs_task_executor/msg/readiness.hpp>
+#include <zkxs_task_executor/srv/get_task.hpp>
+#include <zkxs_task_executor/srv/mutate_task.hpp>
+#include <zkxs_velocity_arbiter/msg/arbiter_status.hpp>
+#include <zkxs_velocity_arbiter/msg/drive_safety.hpp>
+
+namespace zkxs_vehicle_gateway
+{
+class RosAdapter : public rclcpp::Node
+{
+public:
+  using Ready = zkxs_task_executor::msg::Readiness;
+  using Binding = zkxs_task_executor::msg::MapBinding;
+  using Task = zkxs_task_executor::msg::TaskStatus;
+  using Lease = zkxs_task_executor::msg::ControlLease;
+  using Mutate = zkxs_task_executor::srv::MutateTask;
+  using Get = zkxs_task_executor::srv::GetTask;
+  using Arbiter = zkxs_velocity_arbiter::msg::ArbiterStatus;
+  using Drive = zkxs_velocity_arbiter::msg::DriveSafety;
+  using Odom = nav_msgs::msg::Odometry;
+
+  struct State
+  {
+    std::optional<Ready> ready;
+    std::optional<Arbiter> arbiter;
+    std::optional<Drive> drive;
+    std::optional<Odom> odom;
+    std::optional<Odom> pose;
+    std::optional<Task> task;
+    std::deque<Task> updates;
+    std::int64_t binding_since_ns{};
+    bool events_lost{};
+  };
+
+  RosAdapter();
+  State sample(bool drain_updates = false);
+  std::optional<std::int64_t> age_ms(const builtin_interfaces::msg::Time & stamp);
+  void publish_lease(Lease lease);
+  std::shared_ptr<Mutate::Response> mutate(const Mutate::Request & request);
+  std::shared_ptr<Get::Response> get(const std::string & vehicle_id, const std::string & task_id);
+  bool mutate_ready() const;
+
+private:
+  std::mutex mutex_;
+  State state_;
+  rclcpp::Subscription<Ready>::SharedPtr readiness_;
+  rclcpp::Subscription<Arbiter>::SharedPtr arbiter_;
+  rclcpp::Subscription<Drive>::SharedPtr drive_;
+  rclcpp::Subscription<Odom>::SharedPtr odom_, pose_;
+  rclcpp::Subscription<Task>::SharedPtr task_;
+  rclcpp::Publisher<Lease>::SharedPtr leases_;
+  rclcpp::Client<Mutate>::SharedPtr mutate_;
+  rclcpp::Client<Get>::SharedPtr get_;
+};
+}

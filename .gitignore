@@ -4,6 +4,7 @@
 /docs/
 /maps/mola_grid/
 /maps/task_executor/
+/maps/vehicle_gateway/
 __pycache__/
 *.pyc
 .env

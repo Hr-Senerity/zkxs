@@ -1,0 +1,152 @@
+#include "zkxs_vehicle_gateway/ros_adapter.hpp"
+
+#include <chrono>
+#include <utility>
+
+namespace zkxs_vehicle_gateway
+{
+namespace
+{
+using namespace std::chrono_literals;
+
+template<class Service>
+std::shared_ptr<typename Service::Response> call(
+  rclcpp::Client<Service> & client, const typename Service::Request & request)
+{
+  auto promise = client.async_send_request(std::make_shared<typename Service::Request>(request));
+  if (promise.wait_for(1200ms) != std::future_status::ready) {
+    client.remove_pending_request(promise);
+    return {};
+  }
+  return promise.get();
+}
+
+std::int64_t nanoseconds(const builtin_interfaces::msg::Time & stamp)
+{
+  return static_cast<std::int64_t>(stamp.sec) * 1000000000 + stamp.nanosec;
+}
+
+template<class T>
+void update(std::optional<T> & current, const T & incoming)
+{
+  if (!current || nanoseconds(incoming.stamp) > nanoseconds(current->stamp)) {
+    current = incoming;
+  }
+}
+
+void update_odom(std::optional<nav_msgs::msg::Odometry> & current,
+  const nav_msgs::msg::Odometry & incoming)
+{
+  if (!current || nanoseconds(incoming.header.stamp) > nanoseconds(current->header.stamp)) {
+    current = incoming;
+  }
+}
+}
+
+RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
+{
+  const auto reliable = rclcpp::QoS(10).reliable();
+  readiness_ = create_subscription<Ready>("/task_executor/readiness", reliable,
+    [this](Ready::ConstSharedPtr incoming) {
+      std::lock_guard lock(mutex_);
+      if (state_.ready &&
+        (incoming->binding.coordinate_epoch < state_.ready->binding.coordinate_epoch ||
+        nanoseconds(incoming->stamp) <= nanoseconds(state_.ready->stamp)))
+      {
+        return;
+      }
+      if (!state_.ready || state_.ready->binding != incoming->binding) {
+        state_.binding_since_ns = nanoseconds(incoming->stamp);
+        state_.pose.reset();
+      }
+      state_.ready = *incoming;
+    });
+  arbiter_ = create_subscription<Arbiter>("/control/arbiter_status", reliable,
+    [this](Arbiter::ConstSharedPtr incoming) {
+      std::lock_guard lock(mutex_);
+      update(state_.arbiter, *incoming);
+    });
+  drive_ = create_subscription<Drive>("/control/drive_safety", reliable,
+    [this](Drive::ConstSharedPtr incoming) {
+      std::lock_guard lock(mutex_);
+      update(state_.drive, *incoming);
+    });
+  odom_ = create_subscription<Odom>("/odom", rclcpp::SensorDataQoS(),
+    [this](Odom::ConstSharedPtr incoming) {
+      std::lock_guard lock(mutex_);
+      update_odom(state_.odom, *incoming);
+    });
+  pose_ = create_subscription<Odom>("/state_estimation/pose", rclcpp::SensorDataQoS(),
+    [this](Odom::ConstSharedPtr incoming) {
+      std::lock_guard lock(mutex_);
+      if (nanoseconds(incoming->header.stamp) > state_.binding_since_ns) {
+        update_odom(state_.pose, *incoming);
+      }
+    });
+  task_ = create_subscription<Task>("/task_executor/status",
+    rclcpp::QoS(64).reliable().transient_local(), [this](Task::ConstSharedPtr incoming) {
+      std::lock_guard lock(mutex_);
+      state_.task = *incoming;
+      if (state_.updates.size() == 256) {
+        state_.updates.pop_front();
+        state_.events_lost = true;
+      }
+      state_.updates.push_back(*incoming);
+    });
+  leases_ = create_publisher<Lease>("/task_executor/control_lease", rclcpp::QoS(1).reliable());
+  mutate_ = create_client<Mutate>("/zkxs_task_executor/mutate");
+  get_ = create_client<Get>("/zkxs_task_executor/get");
+}
+
+RosAdapter::State RosAdapter::sample(bool drain_updates)
+{
+  std::lock_guard lock(mutex_);
+  State result;
+  result.ready = state_.ready;
+  result.arbiter = state_.arbiter;
+  result.drive = state_.drive;
+  result.odom = state_.odom;
+  result.pose = state_.pose;
+  result.task = state_.task;
+  result.binding_since_ns = state_.binding_since_ns;
+  if (drain_updates) {
+    result.updates.swap(state_.updates);
+    result.events_lost = std::exchange(state_.events_lost, false);
+  }
+  return result;
+}
+
+std::optional<std::int64_t> RosAdapter::age_ms(const builtin_interfaces::msg::Time & stamp)
+{
+  const auto sampled = nanoseconds(stamp);
+  const auto age = now().nanoseconds() - sampled;
+  if (sampled <= 0 || age < 0) {
+    return std::nullopt;
+  }
+  return age / 1000000;
+}
+
+void RosAdapter::publish_lease(Lease lease)
+{
+  lease.stamp = now();
+  if (rclcpp::ok()) {
+    leases_->publish(lease);
+  }
+}
+
+std::shared_ptr<RosAdapter::Mutate::Response> RosAdapter::mutate(const Mutate::Request & request)
+{
+  return mutate_->service_is_ready() ? call<Mutate>(*mutate_, request) : nullptr;
+}
+
+std::shared_ptr<RosAdapter::Get::Response> RosAdapter::get(
+  const std::string & vehicle_id, const std::string & task_id)
+{
+  Get::Request request;
+  request.vehicle_id = vehicle_id;
+  request.task_id = task_id;
+  return get_->service_is_ready() ? call<Get>(*get_, request) : nullptr;
+}
+
+bool RosAdapter::mutate_ready() const {return mutate_->service_is_ready();}
+}

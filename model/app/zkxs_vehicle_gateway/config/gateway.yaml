@@ -1,0 +1,7 @@
+zkxs_vehicle_gateway:
+  ros__parameters:
+    vehicle_id: zkxs-001
+    vehicle_name: 一号车
+    bind_addresses: ['127.0.0.1']
+    port: 8443
+    identity_directory: /workspace/zkxs/maps/vehicle_gateway

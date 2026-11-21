@@ -13,6 +13,8 @@ zkxs_task_executor/MapBinding binding
 float64 x_m
 float64 y_m
 float64 yaw_rad
+# Return an existing identical acceptance without creating a new mutation.
+bool lookup_only
 ---
 bool accepted
 string error_code

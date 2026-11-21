@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.16)
+project(zkxs_vehicle_gateway)
+
+find_package(ament_cmake REQUIRED)
+find_package(Boost REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_package(SQLite3 REQUIRED)
+find_package(Threads REQUIRED)
+find_package(nlohmann_json REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(zkxs_task_executor REQUIRED)
+find_package(zkxs_velocity_arbiter REQUIRED)
+
+add_executable(vehicle_gateway_node
+  src/main.cpp src/server.cpp src/api.cpp src/store.cpp src/ros_adapter.cpp)
+target_compile_features(vehicle_gateway_node PRIVATE cxx_std_20)
+target_compile_options(vehicle_gateway_node PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(vehicle_gateway_node PRIVATE include)
+ament_target_dependencies(vehicle_gateway_node rclcpp nav_msgs zkxs_task_executor zkxs_velocity_arbiter)
+target_link_libraries(vehicle_gateway_node Boost::boost OpenSSL::SSL OpenSSL::Crypto
+  SQLite::SQLite3 Threads::Threads nlohmann_json::nlohmann_json)
+install(TARGETS vehicle_gateway_node DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS scripts/gateway_identity.py DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
+ament_package()

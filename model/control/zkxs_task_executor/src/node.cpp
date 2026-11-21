@@ -550,6 +550,10 @@ void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
     }
     return;
   }
+  if (req.lookup_only) {
+    out.error_code = "NOT_FOUND";
+    return;
+  }
   if (recovery_required_) {
     out.error_code = "RECOVERY_REQUIRED";
     return;
