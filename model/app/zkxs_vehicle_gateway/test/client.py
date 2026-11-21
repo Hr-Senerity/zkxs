@@ -1,6 +1,7 @@
 """TLS-pinned protocol client for the isolated V1 integration test."""
 
 import base64
+from contextlib import closing
 import hashlib
 import http.client
 import json
@@ -33,7 +34,7 @@ class Client:
         headers = {'Content-Type': 'application/json'}
         if token:
             headers['Authorization'] = 'Bearer ' + token
-        with Connection(self.host, self.port, self.fingerprint) as conn:
+        with closing(Connection(self.host, self.port, self.fingerprint)) as conn:
             conn.request(method, '/api/v1' + path, json.dumps(body) if body is not None else None,
                          headers)
             reply = conn.getresponse()

@@ -182,6 +182,8 @@ def test(client, identity, args, sim, gateway):
     observer = credential('observer', 'observer')['access_token']
     client.request('GET', '/state', 401)
     denied = get_state(observer)
+    lan_client = Client(port, client.fingerprint, args.bind)
+    assert lan_client.request('GET', '/state', 200, token=observer)['vehicle_id'] == vehicle
     assert client.request('POST', '/control/leases', 403,
         write(denied['control']['revision']), observer)['error']['code'] == 'FORBIDDEN'
     assert denied['capabilities'] == {'navigate_to_pose': True, 'map_preview': False,
