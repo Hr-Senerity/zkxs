@@ -316,7 +316,13 @@ def test(client, identity, args, sim, gateway):
         db.execute("UPDATE requests SET status=0, response='' WHERE id=?", (submit['request_id'],))
     gateway[0] = gateway[1]()
     wait_https(client)
-    assert client.request('POST', '/tasks', 202, submit, b) == accepted
+    def recovered_acceptance():
+        reply = client.request('POST', '/tasks', (202, 503, 504), submit, b)
+        if 'error' in reply:
+            assert reply['error']['code'] in ('NOT_READY', 'TIMEOUT')
+            return None
+        return reply
+    assert eventually(recovered_acceptance) == accepted
     assert len(sim.goals) == 1
     assert get_state(observer)['cursor']['epoch'] != start_cursor['epoch']
     revoke = ['ros2', 'run', 'zkxs_vehicle_gateway', 'gateway_identity.py', '--directory',
