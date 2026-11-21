@@ -1,6 +1,6 @@
 # V1 车端网关
 
-`model/app/zkxs_vehicle_gateway` 在 `robot_core` 内提供 Android、PC 和本机界面共用的车辆身份、任务租约和状态。独立 HTTPS/WSS 进程按配置监听一个或多个车端地址。车内 ROS adapter 发布 `/task_executor/control_lease`，调用 `/zkxs_task_executor/mutate`、`/zkxs_task_executor/get`，订阅任务和就绪状态、仲裁、安全和里程计。现有任务执行器负责 Nav2 Goal，现有仲裁器决定速度输出。
+`model/Connect/zkxs_vehicle_gateway` 在 `robot_core` 内提供 Android、PC 和本机界面共用的车辆身份、任务租约和状态。独立 HTTPS/WSS 进程按配置监听一个或多个车端地址。车内 ROS adapter 发布 `/task_executor/control_lease`，调用 `/zkxs_task_executor/mutate`、`/zkxs_task_executor/get`，订阅任务和就绪状态、仲裁、安全和里程计。现有任务执行器负责 Nav2 Goal，现有仲裁器决定速度输出。
 
 | 外部入口 | 用途 |
 | --- | --- |
@@ -16,7 +16,7 @@
 
 1. 为容器用户准备 owner-only 身份目录，放置车辆 `certificate.pem` 和 `private-key.pem`，私钥权限 `0600`。正式证书、私钥、配对凭据和 SQLite 状态留在车端。默认 `/workspace/zkxs/maps/vehicle_gateway` 已被 Git 忽略。证书或车号变化会拒绝复用原数据库，需要现场重新建立信任。
 2. 在已有 core 环境加载 `install/robot_core/local_setup.bash`。启动 `ros2 launch zkxs_vehicle_gateway gateway.launch.py params_file:=/path/to/gateway.yaml`。默认只监听回环。部署 LAN 时在 `bind_addresses` 明确填写同一台 NX 的各个入口，保证 Avahi 广播接口与 HTTPS 可达入口一致。
-3. 在 NX **宿主**启用 Avahi 后，单独运行 `bash model/app/zkxs_vehicle_gateway/scripts/publish_discovery.sh <vehicle_id> <port> <name>`。部署时先启动 HTTPS，再启动发现发布；关闭顺序相反。在哪些接口发现由宿主 Avahi 配置决定，应用容器无需访问 D-Bus。
+3. 在 NX **宿主**启用 Avahi 后，单独运行 `bash model/Connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh <vehicle_id> <port> <name>`。部署时先启动 HTTPS，再启动发现发布；关闭顺序相反。在哪些接口发现由宿主 Avahi 配置决定，应用容器无需访问 D-Bus。
 4. 操作者在本地安全终端运行 `ros2 run zkxs_vehicle_gateway gateway_identity.py --directory /absolute/identity pair --terminal <id> --address https://<host>:<port>`。默认签发只读配对票，现场授予任务写权限时加 `--role operator`。本地命令输出二维码所需的车号、地址、叶证书 SHA-256 指纹和一次性票据。终端先验证 TLS 身份，再发送票据。撤销用 `revoke --terminal <id>`，会使该终端凭据和租约失效。
 
 网关将票据和令牌以散列形式存储。SQLite 持久记录资源计数、已受理写入和发送给执行器前的任务意图。重启会清除活动租约、产生新 WSS 事件代次，同时保留终端会话和幂等记录。重试会用执行器的只读 `lookup_only` 确认上次是否受理，失效租约不能凭旧意图启动新任务。修改了内部 `MutateTask.srv`，执行器、网关与内部 ROS 测试客户端须由同一提交重新构建。外部 JSON 接口未引入该字段。
@@ -33,20 +33,20 @@ install -d -m 700 "$root"
 printf '{}\n' > "$root/defaults.yaml"
 export COLCON_DEFAULTS_FILE="$root/defaults.yaml" CMAKE_BUILD_PARALLEL_LEVEL=2
 colcon --log-base "$root/log" build --executor sequential \
-  --base-paths model/app/zkxs_vehicle_gateway model/control/zkxs_velocity_arbiter model/control/zkxs_task_executor \
+  --base-paths model/Connect/zkxs_vehicle_gateway model/control/zkxs_velocity_arbiter model/Connect/zkxs_task_executor \
   --build-base "$root/build" --install-base "$root/install" \
   --packages-select zkxs_velocity_arbiter zkxs_task_executor zkxs_vehicle_gateway \
   --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 source "$root/install/local_setup.bash"
 export ROS_DOMAIN_ID=189 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST PYTHONDONTWRITEBYTECODE=1
-python3 model/app/zkxs_vehicle_gateway/test/live_gateway.py \
+python3 model/Connect/zkxs_vehicle_gateway/test/live_gateway.py \
   --directory "$root/run-$(date +%s)" --bind <NX_LAN_IP> --port 18443 --hold-after-s 60
 ```
 
-脚本生成私有测试证书和临时状态，启动测试实例和模拟 Nav2、里程计、就绪及安全数据。另在 Jetson 宿主执行 `bash model/app/zkxs_vehicle_gateway/scripts/publish_discovery.sh zkxs-gw-check 18443 'Gateway validation'`。在**同网段另一台机器**单独验证 mDNS 解析与监听端口可达性。
+脚本生成私有测试证书和临时状态，启动测试实例和模拟 Nav2、里程计、就绪及安全数据。另在 Jetson 宿主执行 `bash model/Connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh zkxs-gw-check 18443 'Gateway validation'`。在**同网段另一台机器**单独验证 mDNS 解析与监听端口可达性。
 
 ```bash
-python3 model/app/zkxs_vehicle_gateway/test/discover.py \
+python3 model/Connect/zkxs_vehicle_gateway/test/discover.py \
   --interface-ip <CLIENT_LAN_IP> --vehicle zkxs-gw-check \
   --expect-address <NX_LAN_IP> --expect-port 18443
 ```
