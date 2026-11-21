@@ -1,0 +1,6 @@
+builtin_interfaces/Time stamp
+zkxs_task_executor/MapBinding binding
+bool localization_ready
+bool tf_ready
+bool costmap_ready
+bool navigation_ready

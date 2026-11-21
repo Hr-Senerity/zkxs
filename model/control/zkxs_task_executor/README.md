@@ -1,0 +1,26 @@
+# V1 车端任务执行器
+
+ROS 2 Jazzy C++20 独立节点。负责单点导航、查询与反馈、取消、遥控器急停等待及显式恢复。接收可信车内请求，未来网关负责终端认证和 HTTPS/WSS。ROS 调试入口限车内或隔离测试域。部署须限制各写入端的发布及 Service 调用权限。
+
+| 接口 | 类型与约定 |
+| --- | --- |
+| `/zkxs_task_executor/mutate` | `MutateTask`。提交、取消和恢复。提交校验租约 revision，后两者校验任务 revision。业务失败以 `error_code` 返回。 |
+| `/zkxs_task_executor/get` | `GetTask`。按车号和任务 ID 查询，空任务 ID 取当前或最近任务。 |
+| `/task_executor/status` | `TaskStatus`。可靠、transient local，历史详情用查询接口。反馈用独立 `feedback_seq`，任务 revision 不随反馈更新。 |
+| `/task_executor/readiness` | `Readiness`。由未来车内定位/导航管理方持续发布，提供已保存地图版本或无图定位会话，以及定位、TF、代价地图与导航就绪。切图或重置时标为未就绪，分配更大的 `coordinate_epoch`。即使重载同一版本也推进此代次。仅刷新栅格时沿用绑定。当前由隔离测试发布。 |
+| `/task_executor/control_lease` | `ControlLease`。由未来车内控制租约持有方发布现有授权快照，带车端时间、主体、租约 ID、代次及 revision。执行器验证快照，租约签发、续期和终端鉴权由上游负责。 |
+| `/control/drive_safety`、`/control/arbiter_status` | 使用已有仲裁包消息。实车停稳应来自实际履带轮速，测试由隔离发布者模拟。 |
+| `/control/speed_authorization` | 现有 `SpeedAuthorization`。本执行器是首版单点模式的唯一授权发布者。10 Hz 续期，仅在 Nav2 接受当前 Goal 后授予 `NAVIGATION`。撤销发送更高代次的 `NONE`。 |
+| `/navigate_to_pose` | 官方 `nav2_msgs/action/NavigateToPose`。车内 `map`，单位米与弧度，使用 Nav2 默认行为树。 |
+
+请求 `request_id` 为 UUID。以主体、车辆和请求 ID 持久保存受理结果，同键同负载返回原结果，同键异负载返回 `ID_CONFLICT`。任务 ID 随受理生成，恢复保持原 ID 并增加执行代次。尝试再次下发旧 Goal 的回调按任务 ID 与执行代次隔离。已受理的任务在终端租约失效后可继续，本车安全与就绪失效立即撤销速度授权。
+
+取消时进入 `CANCELING`，并等待 Nav2 Goal 终态（包括迟到受理后再取消）、仲裁确认更高代次已锁零，以及锁零确认之后的新鲜停稳反馈。超时仍保持锁零并报告 `STOP_UNCONFIRMED`。遥控器急停由仲裁器独立锁零，执行器保留业务任务并进入 `WAIT_ESTOP`。通过受控入口调用已有 `/control/reset_estop`，随后显式恢复任务。恢复会重新校验地图绑定、旧 Goal 结束、新鲜停稳和本地就绪，再提交下一代 Goal。执行器不发布速度消息。
+
+任务及幂等受理记录存于 `state_file`，保留窗口 24 小时，最多 4096 条。未结束的任务在执行器重启后进入 `RECOVERY_REQUIRED`。现有 ROS Action 客户端无法确认上个进程的 Goal 已结束，因此保持无运动授权。工程恢复需要先确认旧导航 Goal 和所有恢复行为结束、仲裁已锁零、车辆实际停稳，然后离线归档该日志并以新日志恢复接入。在途任务的自动接管留待后续实现。
+
+```bash
+ros2 launch zkxs_task_executor task_executor.launch.py
+```
+
+配置和 launch 为独立入口。主 launch 继续待命。初始超时为设计值，详见配置。真车验收仍需接入真实的地图就绪、控制租约和轮速停稳发布者，并验证最坏停车延迟。

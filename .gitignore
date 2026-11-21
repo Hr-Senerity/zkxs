@@ -3,6 +3,7 @@
 /log/
 /docs/
 /maps/mola_grid/
+/maps/task_executor/
 __pycache__/
 *.pyc
 .env

@@ -1,0 +1,11 @@
+zkxs_task_executor:
+  ros__parameters:
+    vehicle_id: zkxs-001
+    state_file: /workspace/zkxs/maps/task_executor/state.cbor
+    readiness_timeout_ms: 800
+    control_lease_timeout_ms: 3000
+    drive_timeout_ms: 250
+    action_response_timeout_ms: 2000
+    stop_confirmation_timeout_ms: 3000
+    arbiter_ack_timeout_ms: 1000
+    task_timeout_ms: 1800000

@@ -1,0 +1,7 @@
+string vehicle_id
+# Empty selects the current or most recently accepted task.
+string task_id
+---
+bool found
+string error_code
+zkxs_task_executor/TaskStatus task

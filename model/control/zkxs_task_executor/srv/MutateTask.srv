@@ -1,0 +1,19 @@
+uint8 NAVIGATE_TO_POSE=1
+uint8 CANCEL=2
+uint8 RESUME=3
+uint8 operation
+string vehicle_id
+string principal
+string request_id
+uint64 expected_revision
+string lease_id
+uint64 lease_epoch
+string task_id
+zkxs_task_executor/MapBinding binding
+float64 x_m
+float64 y_m
+float64 yaw_rad
+---
+bool accepted
+string error_code
+zkxs_task_executor/TaskStatus task
