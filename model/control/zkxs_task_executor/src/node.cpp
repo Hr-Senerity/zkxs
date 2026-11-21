@@ -1,6 +1,7 @@
 #include "zkxs_task_executor/node.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <iomanip>
 #include <limits>
@@ -534,7 +535,11 @@ void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
     out.error_code = "STORAGE_FAILED";
     return;
   }
-  const auto key = req.principal + "/" + req.request_id;
+  auto request_id = req.request_id;
+  std::ranges::transform(request_id, request_id.begin(), [](unsigned char c) {
+      return static_cast<char>(std::tolower(c));
+    });
+  const auto key = req.principal + "/" + request_id;
   const auto hash = fingerprint(req);
   journal_.prune();
   if (auto prior = journal_.requests.find(key); prior != journal_.requests.end()) {

@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 #include "rclcpp/serialization.hpp"
+#include "rclcpp/serialized_message.hpp"
 
 namespace zkxs_task_executor
 {
