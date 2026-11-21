@@ -1,0 +1,9 @@
+# name archive-url sha256
+# mola_common 0.7.0 (1a3c10b4fc27c97ef95d0fe5321846e56ce98c1a)
+mola_common https://codeload.github.com/MOLAorg/mola_common/tar.gz/refs/tags/0.7.0 f57c0fd99c5734361754bdcb5e6d7aa9fe51f66ec941f5f374a59e4e0b8dbc56
+# mola_imu_preintegration 3.1.0 (06fbb1719f253a2f59da1d4687fcd15f038dd315)
+mola_imu_preintegration https://codeload.github.com/MOLAorg/mola_imu_preintegration/tar.gz/refs/tags/3.1.0 baab6e95f59249a93155a02290ae2244f3a9834a89fac1b4e476e66568fee88a
+# mp2p_icp 3.2.0 (e021f56be4ab32f64d0629391e11fec2c4d369e73)
+mp2p_icp https://codeload.github.com/MOLAorg/mp2p_icp/tar.gz/refs/tags/3.2.0 1f7ca785d65f22f5385e0e81e63ec30478f327ba6d0215e7928175ec3aaead1d
+# mp2p_icp's exact robin-map submodule
+robin https://codeload.github.com/Tessil/robin-map/tar.gz/bd14e6830a1474fed9d2d03f5c3b0683d818d540 71d621a23943d625ba9f872a64878782df0136f70709a685c5ecd3d90939effd
