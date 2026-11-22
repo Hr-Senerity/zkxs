@@ -16,7 +16,7 @@ ros2 launch track_launch navigation.launch.py map_topic:=/map
 
 The navigation entry uses Nav2 packages, including `nav2_common`, from the core overlay. It consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (default `/map`). Choose one publisher for that topic. Use `mola_grid.launch.py` with the default empty `map_file`, or choose the optional Nav2 map server with `map_file:=/absolute/path/to/map.yaml` inside the core container. Supply `map → odom → base_link`, sensor transforms and `/odom`. The local costmap consumes `/lidar_odometry/deskewed_scan_points` and uses `rslidar` as the clearing ray origin. The default `GridBased` planner is CostAwareSmac2D. Pass `planner:=smac_2d` to use the official SmacPlanner2D under the same ID. [Cost-checked smoothing](../../planning/zkxs_cost_aware_smac/README.md)
 
-DWB publishes velocity commands on `/navigation/cmd_vel`. The official PoseProgressChecker counts translation over 0.25 m or heading change over 0.5 rad as progress within the 10 s window. The sample footprint and speed limits require hardware validation.
+DWB publishes velocity commands on `/navigation/cmd_vel`. The official PoseProgressChecker counts translation over 0.10 m or heading change over 0.5 rad as progress within the 25 s window. Its timer is independent of the task executor's three-second emergency-stop window. The sample footprint and speed limits require hardware validation.
 
 The standalone vision entry is `ros2 launch track_launch inference.launch.py` after sourcing `/workspace/zkxs/install/vision/setup.bash` in the vision container. It waits for shutdown until an inference node is configured.
 

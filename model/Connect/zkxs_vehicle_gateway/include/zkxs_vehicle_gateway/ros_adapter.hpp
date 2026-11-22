@@ -17,6 +17,7 @@
 #include <zkxs_velocity_arbiter/msg/arbiter_status.hpp>
 #include <zkxs_velocity_arbiter/msg/drive_safety.hpp>
 #include <zkxs_velocity_arbiter/srv/reset_estop.hpp>
+#include <zkxs_velocity_arbiter/srv/set_soft_estop.hpp>
 
 namespace zkxs_vehicle_gateway
 {
@@ -33,6 +34,7 @@ public:
   using Arbiter = zkxs_velocity_arbiter::msg::ArbiterStatus;
   using Drive = zkxs_velocity_arbiter::msg::DriveSafety;
   using Reset = zkxs_velocity_arbiter::srv::ResetEstop;
+  using SoftEstop = zkxs_velocity_arbiter::srv::SetSoftEstop;
   using Teleop = zkxs_task_executor::srv::Teleop;
   using FleetFollow = zkxs_task_executor::srv::FleetFollow;
   using Odom = nav_msgs::msg::Odometry;
@@ -59,6 +61,8 @@ public:
   bool mutate_ready() const;
   std::shared_ptr<Reset::Response> reset_estop(std::uint64_t generation);
   bool reset_ready() const;
+  std::shared_ptr<SoftEstop::Response> set_soft_estop(std::uint64_t generation, bool active);
+  bool soft_estop_ready() const;
   std::shared_ptr<Teleop::Response> teleop(Teleop::Request request);
   bool teleop_ready() const;
   bool follow_path_enabled() const;
@@ -77,6 +81,7 @@ private:
   rclcpp::Client<Mutate>::SharedPtr mutate_;
   rclcpp::Client<Get>::SharedPtr get_;
   rclcpp::Client<Reset>::SharedPtr reset_;
+  rclcpp::Client<SoftEstop>::SharedPtr soft_estop_;
   rclcpp::Client<Teleop>::SharedPtr teleop_;
   rclcpp::Client<FleetFollow>::SharedPtr fleet_follow_;
   bool follow_path_enabled_{};

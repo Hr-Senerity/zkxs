@@ -3,7 +3,7 @@
 
 build:
   base-paths: [model]
-  packages-up-to: [track_launch, orbbec_camera, rslidar_sdk, date_adapter, track_sensor_kit, nav2_controller, nav2_planner, nav2_smac_planner, zkxs_cost_aware_smac, nav2_bt_navigator, nav2_behaviors, nav2_lifecycle_manager, nav2_map_server, dwb_plugins, dwb_critics, zkxs_dwb_hot, zkxs_mola_grid, mola_msgs, zkxs_velocity_arbiter, zkxs_task_executor, zkxs_vehicle_gateway]
+  packages-up-to: [track_launch, track_sdk, orbbec_camera, rslidar_sdk, date_adapter, track_sensor_kit, nav2_controller, nav2_planner, nav2_smac_planner, zkxs_cost_aware_smac, nav2_bt_navigator, nav2_behaviors, nav2_lifecycle_manager, nav2_map_server, dwb_plugins, dwb_critics, zkxs_dwb_hot, zkxs_mola_grid, mola_msgs, zkxs_velocity_arbiter, zkxs_task_executor, zkxs_vehicle_gateway]
   packages-skip: []
   symlink-install: true
   build-base: build/robot_core

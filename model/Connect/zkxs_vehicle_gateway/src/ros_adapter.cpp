@@ -98,6 +98,7 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
   mutate_ = create_client<Mutate>("/zkxs_task_executor/mutate");
   get_ = create_client<Get>("/zkxs_task_executor/get");
   reset_ = create_client<Reset>("/control/reset_estop_checked");
+  soft_estop_ = create_client<SoftEstop>("/control/set_soft_estop");
   teleop_ = create_client<Teleop>("/zkxs_task_executor/teleop");
   follow_path_enabled_ = declare_parameter("enable_follow_path", false);
   if (declare_parameter("enable_fleet_follow", false)) {
@@ -168,6 +169,22 @@ std::shared_ptr<RosAdapter::Get::Response> RosAdapter::get(
 bool RosAdapter::mutate_ready() const {return mutate_->service_is_ready();}
 
 bool RosAdapter::reset_ready() const {return reset_->service_is_ready();}
+
+bool RosAdapter::soft_estop_ready() const {return soft_estop_->service_is_ready();}
+
+std::shared_ptr<RosAdapter::SoftEstop::Response> RosAdapter::set_soft_estop(
+  std::uint64_t generation, bool active)
+{
+  SoftEstop::Request request;
+  request.expected_estop_generation = generation;
+  request.active = active;
+  auto response = call<SoftEstop>(*soft_estop_, request);
+  if (response) {
+    std::lock_guard lock(mutex_);
+    update(state_.arbiter, response->status);
+  }
+  return response;
+}
 
 bool RosAdapter::teleop_ready() const {return teleop_->service_is_ready();}
 bool RosAdapter::follow_path_enabled() const {return follow_path_enabled_;}

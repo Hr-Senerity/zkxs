@@ -1,0 +1,14 @@
+track_sdk:
+  ros__parameters:
+    serial_device: ""
+    baud_rate: 115200
+    model_code: 0
+    wheel_radius_m: 0.0
+    wheel_track_m: 0.0
+    body_estop_configured: -1
+    accel_lsb_per_g: 0.0
+    gyro_lsb_per_deg_s: 0.0
+    imu_frame: ""
+    standstill_wheel_rad_s: 0.02
+    odom_frame: odom
+    base_frame: base_link

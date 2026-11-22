@@ -91,14 +91,18 @@ void Arbiter::check(Time now)
   }
 }
 
-void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool standstill)
+void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool standstill,
+  uint8_t chassis_sources)
 {
   check(now);
+  const auto asserted = chassis_sources != 0 ? chassis_sources : estop ? 1 : 0;
+  estop = estop || soft_estop_;
   // An assertion is fail-safe even if its timestamp is stale. Clearing requires a fresh sample.
   if (estop) {
-    if (!estop_active_) {
+    if (asserted & ~chassis_sources_) {
       estop_generation_ = std::max(estop_generation_ + 1, static_cast<uint64_t>(now.steady));
     }
+    chassis_sources_ |= asserted;
     estop_active_ = true;
     estop_latched_ = true;
     revoke("ESTOP_LATCHED");
@@ -112,6 +116,7 @@ void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool
   }
 
   health_ = sample;
+  chassis_sources_ = asserted;
   healthy_ = healthy;
   estop_active_ = estop;
   standstill_ = standstill;
@@ -120,6 +125,28 @@ void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool
   } else if (!stopped_since_) {
     stopped_since_ = sample;
   }
+}
+
+const char * Arbiter::set_soft_estop(Time now, bool active, uint64_t expected_generation)
+{
+  check(now);
+  if (expected_generation != estop_generation_) {
+    return "STALE_REVISION";
+  }
+  if (soft_estop_ == active) {
+    return nullptr;
+  }
+  if (!active && !health_fresh(now)) {
+    return "DRIVE_FEEDBACK_STALE";
+  }
+  soft_estop_ = active;
+  estop_generation_ = std::max(estop_generation_ + 1, static_cast<uint64_t>(now.steady));
+  estop_active_ = active || chassis_sources_ != 0;
+  if (active) {
+    estop_latched_ = true;
+    revoke("ESTOP_LATCHED");
+  }
+  return nullptr;
 }
 
 void Arbiter::guard(Time now, Nanoseconds stamp, bool vision_clear, bool teleop_clear)

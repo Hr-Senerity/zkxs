@@ -57,7 +57,10 @@ class Arbiter
 {
 public:
   explicit Arbiter(Limits limits);
-  void health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool standstill);
+  void health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool standstill,
+    uint8_t chassis_sources = 0);
+  const char * set_soft_estop(Time now, bool active, uint64_t expected_generation);
+  bool soft_estop() const {return soft_estop_;}
   void guard(Time now, Nanoseconds stamp, bool vision_clear, bool teleop_clear);
   void authorize(Time now, Nanoseconds stamp, uint64_t epoch, Source source, bool handoff_complete);
   void command(Time now, Source source, const Command & command);
@@ -85,6 +88,8 @@ private:
   uint64_t epoch_{0}, last_sequence_{0};
   uint64_t estop_generation_{0};
   bool seen_sequence_{false}, healthy_{false}, estop_active_{false}, estop_latched_{false};
+  bool soft_estop_{false};
+  uint8_t chassis_sources_{0};
   bool standstill_{false}, handoff_complete_{false}, vision_clear_{false}, teleop_clear_{false};
   const char * reason_{"NO_AUTHORIZATION"};
   std::optional<Sample> health_, guard_, authorization_, command_, zero_, stopped_since_, armed_;

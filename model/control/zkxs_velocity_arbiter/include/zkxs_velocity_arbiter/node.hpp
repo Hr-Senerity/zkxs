@@ -12,6 +12,7 @@
 #include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
 #include "zkxs_velocity_arbiter/msg/speed_authorization.hpp"
 #include "zkxs_velocity_arbiter/srv/reset_estop.hpp"
+#include "zkxs_velocity_arbiter/srv/set_soft_estop.hpp"
 
 namespace zkxs_velocity_arbiter
 {
@@ -41,6 +42,7 @@ private:
   rclcpp::Subscription<msg::SpeedAuthorization>::SharedPtr auth_;
   rclcpp::Service<Reset>::SharedPtr reset_;
   rclcpp::Service<srv::ResetEstop>::SharedPtr checked_reset_;
+  rclcpp::Service<srv::SetSoftEstop>::SharedPtr soft_estop_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
 }

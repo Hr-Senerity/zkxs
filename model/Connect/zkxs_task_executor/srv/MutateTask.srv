@@ -3,6 +3,7 @@ uint8 CANCEL=2
 uint8 RESUME=3
 uint8 NAVIGATE_THROUGH_POSES=4
 uint8 FOLLOW_PATH=5
+uint8 CONTINUE=6
 uint8 operation
 string vehicle_id
 string principal

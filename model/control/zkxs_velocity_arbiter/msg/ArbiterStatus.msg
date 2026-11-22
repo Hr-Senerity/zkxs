@@ -11,6 +11,7 @@ uint8 source
 bool estop_latched
 uint64 estop_generation
 bool estop_active
+bool app_soft_estop_active
 bool drive_healthy
 bool health_fresh
 bool standstill_confirmed

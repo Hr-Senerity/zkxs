@@ -1,0 +1,72 @@
+#pragma once
+
+#include <optional>
+#include <unordered_set>
+
+#include "diagnostic_msgs/msg/diagnostic_array.hpp"
+#include "geometry_msgs/msg/twist_stamped.hpp"
+#include "nav_msgs/msg/odometry.hpp"
+#include "odom_all_model/differential_drive.hpp"
+#include "rclcpp/rclcpp.hpp"
+#include "sensor_msgs/msg/imu.hpp"
+#include "tf2_ros/transform_broadcaster.h"
+#include "track_sdk/protocol.hpp"
+#include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
+#include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
+
+namespace track_sdk
+{
+class Driver final : public rclcpp::Node
+{
+public:
+  Driver();
+  ~Driver() override;
+
+private:
+  using Safety = zkxs_velocity_arbiter::msg::DriveSafety;
+  using Status = zkxs_velocity_arbiter::msg::ArbiterStatus;
+  using Twist = geometry_msgs::msg::TwistStamped;
+
+  void poll();
+  void open_serial(Clock::time_point time);
+  void disconnect();
+  void reset_samples();
+  void handle_heartbeat(const Frame & frame, Clock::time_point time);
+  void handle_state(const Frame & frame, Clock::time_point time);
+  void publish_motion(Clock::time_point time, const rclcpp::Time & stamp);
+  Safety safety(Clock::time_point time, const rclcpp::Time & stamp) const;
+  void publish_diagnostics(const Safety & feedback);
+  void update_command(const Safety & feedback, const rclcpp::Time & stamp);
+  bool send(float forward, float yaw);
+
+  std::string device_, odom_frame_, base_frame_, imu_frame_;
+  int baud_, physical_config_;
+  uint32_t model_;
+  double acceleration_scale_, angular_scale_, standstill_limit_;
+  int fd_{-1};
+  Parser parser_;
+  Clock::time_point retry_at_{}, heartbeat_at_{}, state_at_{}, diagnostics_at_{};
+  std::optional<Clock::time_point> odometry_at_;
+  std::optional<uint64_t> generation_;
+  std::unordered_set<uint64_t> retired_;
+  std::optional<uint16_t> heartbeat_sequence_, state_sequence_;
+  uint16_t command_sequence_{};
+  State state_;
+  bool transmitting_{}, was_permitted_{};
+  uint64_t epoch_floor_{};
+  int64_t permit_stamp_{}, sent_stamp_{};
+
+  std::optional<odom_all_model::DifferentialDrive> drive_;
+  odom_all_model::Pose2D pose_;
+  Status::ConstSharedPtr status_;
+  Twist::ConstSharedPtr command_;
+  rclcpp::Subscription<Status>::SharedPtr status_sub_;
+  rclcpp::Subscription<Twist>::SharedPtr command_sub_;
+  rclcpp::Publisher<Safety>::SharedPtr safety_pub_;
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odometry_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_pub_;
+  rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostic_pub_;
+  std::unique_ptr<tf2_ros::TransformBroadcaster> tf_;
+  rclcpp::TimerBase::SharedPtr timer_;
+};
+}

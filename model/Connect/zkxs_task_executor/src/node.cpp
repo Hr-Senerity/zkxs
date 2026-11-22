@@ -122,9 +122,7 @@ TaskExecutor::TaskExecutor()
     "/control/drive_safety", rclcpp::QoS(10).reliable().durability_volatile(),
     [this](Drive::ConstSharedPtr data) {
       update(drive_, *data, drive_timeout_);
-      if (data->emergency_stop && attempt_ && !attempt_->stop_result) {
-        start_stop(Task::WAIT_ESTOP, "ESTOP_ACTIVE");
-      }
+      observe_estop();
     });
   arbiter_sub_ = create_subscription<Arbiter>(
     "/control/arbiter_status", reliable, [this](Arbiter::ConstSharedPtr data) {
@@ -132,6 +130,7 @@ TaskExecutor::TaskExecutor()
       if (arbiter_) {
         highest_epoch_ = std::max(highest_epoch_, arbiter_->message.lease_epoch);
       }
+      observe_estop();
     });
   mutate_server_ = create_service<Mutate>(
     "~/mutate", [this](Mutate::Request::SharedPtr req, Mutate::Response::SharedPtr out) {
@@ -325,7 +324,7 @@ void TaskExecutor::confirm_path_progress()
   }
 }
 
-void TaskExecutor::authorize(uint64_t epoch, uint8_t source)
+void TaskExecutor::authorize(uint64_t epoch, uint8_t source, uint64_t continue_generation)
 {
   if (epoch == 0) {
     return;
@@ -335,6 +334,7 @@ void TaskExecutor::authorize(uint64_t epoch, uint8_t source)
   message.lease_epoch = epoch;
   message.source = source;
   message.handoff_complete = true;
+  message.continue_estop_generation = continue_generation;
   authorization_->publish(message);
 }
 
@@ -531,6 +531,8 @@ void TaskExecutor::result(
 void TaskExecutor::start_stop(uint8_t outcome, const char * reason, bool record)
 {
   auto & execution = *attempt_;
+  execution.short_stop = false;
+  execution.continue_generation = 0;
   if (!execution.stop_result) {
     execution.stopped_at = Clock::now();
     execution.revoke = allocate_epoch();
@@ -545,6 +547,92 @@ void TaskExecutor::start_stop(uint8_t outcome, const char * reason, bool record)
   const auto state = outcome == Task::WAIT_ESTOP ? Task::WAIT_ESTOP :
     outcome == Task::CANCELED ? Task::CANCELING : task().status;
   transition(state, reason, record);
+}
+
+uint8_t TaskExecutor::direct_estop_sources() const
+{
+  uint8_t sources = 0;
+  if (drive_ && drive_->message.emergency_stop) {
+    const auto & board = drive_->message;
+    sources |= !board.board_feedback || (board.remote_estop_valid && board.remote_estop) ? 1 : 0;
+    sources |= board.body_estop_valid && board.body_estop ? 2 : 0;
+  }
+  if (arbiter_ && arbiter_->message.app_soft_estop_active) {
+    sources |= 4;
+  }
+  return sources;
+}
+
+bool TaskExecutor::active_navigation_goal() const
+{
+  if (!attempt_ || attempt_->settled) {
+    return false;
+  }
+  const auto active = [](const auto & goal) {
+      if (!goal) {
+        return false;
+      }
+      const auto status = goal->get_status();
+      using GoalStatus = action_msgs::msg::GoalStatus;
+      return status == GoalStatus::STATUS_ACCEPTED || status == GoalStatus::STATUS_EXECUTING;
+    };
+  if (const auto goal = std::get_if<GoalHandle::SharedPtr>(&attempt_->goal)) {
+    return active(*goal);
+  }
+  if (const auto goal = std::get_if<ThroughHandle::SharedPtr>(&attempt_->goal)) {
+    return active(*goal);
+  }
+  return false;
+}
+
+void TaskExecutor::observe_estop()
+{
+  if (!attempt_) {
+    return;
+  }
+  auto & execution = *attempt_;
+  const auto sources = direct_estop_sources();
+  if (execution.short_stop) {
+    if (sources & ~execution.short_sources) {
+      ++task().revision;
+      task().updated_at = now();
+      save();
+      publish();
+    }
+    execution.short_sources = sources;
+  } else if (sources && !execution.stop_result) {
+    const bool reusable = task().status == Task::RUNNING && !task().continuous_follow &&
+      task().path.empty() && active_navigation_goal();
+    start_stop(Task::WAIT_ESTOP, reusable ? "ESTOP_SHORT_STOP" : "ESTOP_ACTIVE");
+    execution.short_stop = reusable;
+    execution.short_sources = sources;
+  }
+}
+
+const char * TaskExecutor::continue_error(const Task & selected) const
+{
+  if (selected.task_id != journal_.latest_id || selected.status != Task::WAIT_ESTOP ||
+    !attempt_ || !attempt_->short_stop || Clock::now() - attempt_->stopped_at >= Millis(3000) ||
+    !active_navigation_goal())
+  {
+    return "ESTOP_CONTINUE_EXPIRED";
+  }
+  if (direct_estop_sources() || (arbiter_ && arbiter_->message.estop_active)) {
+    return "ESTOP_ACTIVE";
+  }
+  if (!fresh(drive_, drive_timeout_) || !fresh(arbiter_, drive_timeout_) ||
+    !arbiter_->message.health_fresh || !drive_->message.healthy ||
+    (drive_->message.board_feedback && (!drive_->message.mode_valid ||
+    !drive_->message.automatic_mode || !drive_->message.state_fresh)))
+  {
+    return "ESTOP_CONTINUE_UNAVAILABLE";
+  }
+  if (!stopped() || !arbiter_->message.standstill_confirmed ||
+    !accepted_arbiter(attempt_->revoke))
+  {
+    return "WAITING_FOR_STANDSTILL";
+  }
+  return readiness_error(selected.binding, !selected.goals.empty(), false);
 }
 
 bool TaskExecutor::accepted_arbiter(uint64_t epoch) const
@@ -562,6 +650,13 @@ void TaskExecutor::advance_stop()
     highest_epoch_ = std::max(highest_epoch_, execution.revoke);
   }
   authorize(execution.revoke, Authorization::NONE);
+  if (execution.short_stop) {
+    if (Clock::now() - execution.stopped_at < Millis(3000) && active_navigation_goal()) {
+      return;
+    }
+    execution.short_stop = false;
+    transition(Task::WAIT_ESTOP, "ESTOP_WAIT_EXPLICIT_RESUME");
+  }
   if (!std::holds_alternative<std::monostate>(execution.goal) && !execution.settled && Clock::now() >= execution.cancel_at) {
     execution.cancel_at = Clock::now() + Millis(500);
     try {
@@ -617,6 +712,7 @@ void TaskExecutor::tick()
     arbiter_.reset();
   }
   last_ros_ns_ = time;
+  observe_estop();
   if (!attempt_) {
     return;
   }
@@ -633,7 +729,9 @@ void TaskExecutor::tick()
   }
 
   const auto since = Clock::now();
-  if (estop()) {
+  const bool continuing = execution.continue_generation && arbiter_ &&
+    execution.continue_generation == arbiter_->message.estop_generation;
+  if (estop() && !continuing) {
     start_stop(Task::WAIT_ESTOP, "ESTOP_ACTIVE");
   } else if (const auto guard = follow_guard_error()) {
     start_stop(Task::BLOCKED, guard);
@@ -661,7 +759,10 @@ void TaskExecutor::tick()
     {
       start_stop(Task::FAILED, "ARBITER_AUTHORIZATION_LOST");
     } else {
-      authorize(execution.grant, Authorization::NAVIGATION);
+      if (reported.lease_epoch == execution.grant && !reported.estop_latched) {
+        execution.continue_generation = 0;
+      }
+      authorize(execution.grant, Authorization::NAVIGATION, execution.continue_generation);
     }
   }
 }
@@ -673,7 +774,9 @@ bool TaskExecutor::estop() const
 
 bool TaskExecutor::stopped() const
 {
-  return fresh(drive_, drive_timeout_) && drive_->message.healthy && drive_->message.standstill;
+  return fresh(drive_, drive_timeout_) && drive_->message.healthy && drive_->message.standstill &&
+         (!drive_->message.board_feedback || (drive_->message.standstill_valid &&
+         drive_->message.mode_valid && drive_->message.automatic_mode));
 }
 
 const char * TaskExecutor::readiness_error(const msg::MapBinding & binding, bool through, bool follow) const
@@ -728,6 +831,9 @@ const char * TaskExecutor::resume_error(const Task & selected) const
   if (selected.task_id != journal_.latest_id ||
     (selected.status != Task::WAIT_ESTOP && selected.status != Task::BLOCKED) || !attempt_) {
     return "TASK_NOT_WAITING_ESTOP";
+  }
+  if (attempt_->short_stop) {
+    return "ESTOP_SHORT_STOP";
   }
   if (!fresh(drive_, drive_timeout_) || !fresh(arbiter_, drive_timeout_) ||
     !arbiter_->message.health_fresh)
@@ -929,6 +1035,25 @@ void TaskExecutor::mutate(
       if (!finished(selected) && attempt_ && selected.task_id == journal_.latest_id) {
         start_stop(Task::CANCELED, "CANCEL_REQUESTED", false);
       }
+    } else if (req.operation == Request::CONTINUE) {
+      if (const auto error = continue_error(selected)) {
+        out.error_code = error;
+        return;
+      }
+      auto & execution = *attempt_;
+      const auto grant = allocate_epoch();
+      if (!grant) {
+        out.error_code = "AUTHORIZATION_EPOCH_EXHAUSTED";
+        return;
+      }
+      highest_epoch_ = grant;
+      execution.short_stop = false;
+      execution.stop_result = 0;
+      execution.zero_confirm_ns = 0;
+      execution.grant = grant;
+      execution.granted_at = Clock::now();
+      execution.continue_generation = arbiter_->message.estop_generation;
+      transition(Task::RUNNING, "ESTOP_CONTINUED", false);
     } else if (req.operation == Request::RESUME) {
       if (selected.continuous_follow != (fleet != nullptr)) {
         out.error_code = "FLEET_REFERENCE_REQUIRED";
@@ -981,6 +1106,9 @@ void TaskExecutor::mutate(
     out = Mutate::Response();
     out.error_code = "STORAGE_FAILED";
     return;
+  }
+  if (req.operation == Request::CONTINUE) {
+    authorize(attempt_->grant, Authorization::NAVIGATION, attempt_->continue_generation);
   }
   publish();
 }

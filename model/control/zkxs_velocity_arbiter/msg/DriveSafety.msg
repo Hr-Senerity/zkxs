@@ -3,3 +3,16 @@ bool healthy
 bool emergency_stop
 # Derived from fresh wheel feedback for both tracks, never from a zero command.
 bool standstill
+# True for the board driver. Legacy synthetic publishers retain their prior semantics.
+bool board_feedback
+bool board_online
+bool state_fresh
+bool standstill_valid
+bool mode_valid
+bool automatic_mode
+bool remote_estop_valid
+bool remote_estop
+bool body_estop_config_known
+bool body_estop_configured
+bool body_estop_valid
+bool body_estop

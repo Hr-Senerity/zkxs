@@ -28,6 +28,7 @@ constexpr int request_window = 24 * 3600;
 constexpr char prefix[] = "/api/v1";
 constexpr char lease_path[] = "/control/leases";
 constexpr char reset_path[] = "/safety/estop/reset";
+constexpr char soft_estop_path[] = "/safety/estop/soft";
 
 std::int64_t seconds_now()
 {
@@ -682,16 +683,21 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   const bool is_lease = path == lease_path ||
     (path.starts_with("/control/leases/") && (path.ends_with("/renew") || path.ends_with("/release")));
   const bool is_task = path == "/tasks" ||
-    (path.starts_with("/tasks/") && (path.ends_with("/cancel") || path.ends_with("/resume")));
+    (path.starts_with("/tasks/") && (path.ends_with("/cancel") || path.ends_with("/resume") ||
+    path.ends_with("/continue")));
+  const bool is_soft = path == soft_estop_path;
   const bool is_reset = path == reset_path;
   const bool is_teleop = path == "/teleop/start" || path == "/teleop/stop" || path == "/teleop/command";
   const bool is_map = maps_.enabled() &&
     (path == "/maps/load" || path == "/maps/save" || path == "/localization/initial_pose" ||
     path == "/localization/mode");
-  if (!is_lease && !is_task && !is_reset && !is_map && !is_teleop && !fleet_follow) {
+  if (!is_lease && !is_task && !is_reset && !is_soft && !is_map && !is_teleop && !fleet_follow) {
     return error("NOT_FOUND", id);
   }
-  if (is_reset && !actor->estop_reset) {
+  if (is_soft && (!body.contains("active") || !body["active"].is_boolean())) {
+    return error("INVALID_ARGUMENT", id);
+  }
+  if ((is_reset || (is_soft && !body["active"].get<bool>())) && !actor->estop_reset) {
     return error("FORBIDDEN", id);
   }
   if (path == "/teleop/command") {
@@ -766,8 +772,8 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   if (fleet_follow) {
     return fleet_follow_write(lock,path,normalized,*actor,id,digest,prior);
   }
-  if (is_reset) {
-    return reset_write(lock, body, *actor, id, digest, expected, prior);
+  if (is_reset || is_soft) {
+    return reset_write(lock, body, *actor, id, digest, expected, prior, is_soft);
   }
   if (is_map) {
     return map_write(lock, path, body, *actor, id, digest, expected, prior);
@@ -963,10 +969,10 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
       request.yaw_rad = finite(goal, "yaw_rad");
     }
   } else {
-    const bool resume = path.ends_with("/resume");
-    request.operation = resume ? RosAdapter::Mutate::Request::RESUME :
-      RosAdapter::Mutate::Request::CANCEL;
-    request.task_id = operation_id(path, "/tasks/", resume ? "/resume" : "/cancel");
+    const bool resume = path.ends_with("/resume"), continuing = path.ends_with("/continue");
+    request.operation = continuing ? RosAdapter::Mutate::Request::CONTINUE :
+      resume ? RosAdapter::Mutate::Request::RESUME : RosAdapter::Mutate::Request::CANCEL;
+    request.task_id = operation_id(path, "/tasks/", continuing ? "/continue" : resume ? "/resume" : "/cancel");
   }
   if (!ros_.mutate_ready()) {
     return error("NOT_READY", id);
@@ -1036,7 +1042,7 @@ Reply Api::get_task(const std::string & id)
 
 Reply Api::reset_write(std::unique_lock<std::mutex> & lock, const Json & body, const Actor & actor,
   const std::string & id, const std::string & digest, std::uint64_t expected,
-  const std::optional<Store::Row> & prior)
+  const std::optional<Store::Row> & prior, bool soft)
 {
   const auto sample = ros_.sample();
   auto safety = update_safety(sample);
@@ -1053,26 +1059,39 @@ Reply Api::reset_write(std::unique_lock<std::mutex> & lock, const Json & body, c
   if (expected != safety_revision_) {
     return error("STALE_REVISION", id, {{"safety", safety}});
   }
-  if (!safety.at("drive_feedback_fresh").get<bool>()) {
+  const bool asserting = soft && body["active"].get<bool>();
+  if (!asserting && (!safety.at("drive_feedback_fresh").get<bool>() ||
+    (soft && safety.at("chassis_estop_active").is_null())))
+  {
     return error("DRIVE_FEEDBACK_STALE", id, {{"safety", safety}});
   }
-  if (!ros_.reset_ready()) {
+  if (soft ? !ros_.soft_estop_ready() : !ros_.reset_ready()) {
+    return error("NOT_READY", id);
+  }
+  if (!sample.arbiter || safety.at("app_soft_estop_active").is_null()) {
     return error("NOT_READY", id);
   }
   const auto generation = sample.arbiter->estop_generation;
   store_.execute("INSERT INTO requests VALUES (?,?,?,'reset',0,'',?)",
     {actor.principal, id, digest, std::to_string(seconds_now())});
   lock.unlock();
-  auto answer = ros_.reset_estop(generation);
+  const auto result = [&]() -> std::string {
+      if (soft) {
+        const auto answer = ros_.set_soft_estop(generation, asserting);
+        return answer ? (answer->success ? "" : answer->error_code) : "RESET_UNCONFIRMED";
+      }
+      const auto answer = ros_.reset_estop(generation);
+      return answer ? (answer->success ? "" : answer->error_code) : "RESET_UNCONFIRMED";
+    }();
   lock.lock();
 
   safety = update_safety(ros_.sample());
   if (state_.at("safety") != safety) {
     delta({{"safety", safety}});
   }
-  const auto reply = answer && answer->success ?
+  const auto reply = result.empty() ?
     Reply{200, {{"vehicle_id", vehicle_id}, {"safety", safety}}} :
-    error(answer ? answer->error_code : "RESET_UNCONFIRMED", id, {{"safety", safety}});
+    error(result, id, {{"safety", safety}});
   store_.execute("UPDATE requests SET status=?, response=? WHERE principal=? AND id=?",
     {std::to_string(reply.status), reply.body.dump(), actor.principal, id});
   return reply;
@@ -1755,14 +1774,39 @@ Json Api::update_safety(const RosAdapter::State & sample)
       const auto age = ros_.age_ms(value->stamp);
       return age && *age <= threshold;
     };
-  const bool drive_fresh = fresh(sample.drive, 250);
+  const bool drive_fresh = fresh(sample.drive, 250) &&
+    (!sample.drive->board_feedback || sample.drive->state_fresh);
   const bool arbiter_fresh = fresh(sample.arbiter, 250);
   const bool safe_fresh = drive_fresh && arbiter_fresh && sample.arbiter->health_fresh;
   const auto source = arbiter_fresh ? velocity_source(sample.arbiter->source) : Json(nullptr);
-  Json safety = {{"estop_active", safe_fresh ? Json(sample.arbiter->estop_active) : Json(nullptr)},
-    {"estop_latched", safe_fresh ? Json(sample.arbiter->estop_latched) : Json(nullptr)},
-    {"standstill_confirmed", safe_fresh ? Json(sample.arbiter->standstill_confirmed) : Json(nullptr)},
-    {"drive_feedback_fresh", safe_fresh}, {"velocity_source", source}};
+  const auto tri = [](bool valid, bool value) {return valid ? Json(value) : Json(nullptr);};
+  const auto combine = [](const Json & a, const Json & b) {
+      if (a == true || b == true) {return Json(true);}
+      return a == false && b == false ? Json(false) : Json(nullptr);
+    };
+  const bool board = sample.drive && sample.drive->board_feedback;
+  const auto configured = board && fresh(sample.drive, 250) ?
+    tri(sample.drive->body_estop_config_known, sample.drive->body_estop_configured) : Json(nullptr);
+  const auto mode = board && drive_fresh && sample.drive->mode_valid ?
+    Json(sample.drive->automatic_mode ? "AUTO" : "MANUAL") : Json(nullptr);
+  const auto remote = board && drive_fresh ?
+    tri(sample.drive->remote_estop_valid, sample.drive->remote_estop) : Json(nullptr);
+  const auto physical = board && drive_fresh && configured != false ?
+    tri(sample.drive->body_estop_valid, sample.drive->body_estop) : Json(nullptr);
+  const auto expected_physical = configured == false ? Json(false) :
+    configured == true || physical == true ? physical : Json(nullptr);
+  const auto chassis = board ? combine(remote, expected_physical) :
+    (safe_fresh ? Json(sample.drive->emergency_stop) : Json(nullptr));
+  const auto soft = arbiter_fresh ? Json(sample.arbiter->app_soft_estop_active) : Json(nullptr);
+  Json safety = {{"estop_active", combine(chassis, soft)},
+    {"estop_latched", arbiter_fresh ? Json(sample.arbiter->estop_latched) : Json(nullptr)},
+    {"standstill_confirmed", board && drive_fresh ?
+      tri(sample.drive->standstill_valid, sample.drive->standstill) :
+      safe_fresh ? Json(sample.arbiter->standstill_confirmed) : Json(nullptr)},
+    {"drive_feedback_fresh", safe_fresh}, {"velocity_source", source},
+    {"drive_mode", mode}, {"remote_estop_active", remote}, {"body_estop_active", physical},
+    {"body_estop_configured", configured}, {"chassis_estop_active", chassis},
+    {"app_soft_estop_active", soft}};
   safety["revision"] = std::to_string(safety_revision_);
   const auto generation = sample.arbiter ? sample.arbiter->estop_generation : 0;
   if (!state_.contains("safety") || safety != state_.at("safety") ||
@@ -1813,6 +1857,8 @@ void Api::reconcile()
   }
   auto capabilities = state_.at("capabilities");
   capabilities["teleop"] = ros_.teleop_ready();
+  capabilities["app_soft_estop"] = ros_.soft_estop_ready();
+  capabilities["task_continue"] = ros_.mutate_ready() && ros_.soft_estop_ready();
   capabilities["fleet_continuous_follow"] = !fleet_session_.empty() && ros_.fleet_follow_ready();
   capabilities["localization_mode_control"] = maps_.mode_control();
   if (capabilities != state_.at("capabilities")) {

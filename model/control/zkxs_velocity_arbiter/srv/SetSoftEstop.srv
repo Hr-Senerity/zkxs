@@ -1,0 +1,6 @@
+uint64 expected_estop_generation
+bool active
+---
+bool success
+string error_code
+zkxs_velocity_arbiter/ArbiterStatus status

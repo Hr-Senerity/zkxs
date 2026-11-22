@@ -125,7 +125,7 @@ private:
   bool consume_media(const std::string & principal, std::size_t bytes);
   Reply reset_write(std::unique_lock<std::mutex> & lock, const Json & body, const Actor & actor,
     const std::string & id, const std::string & digest, std::uint64_t expected,
-    const std::optional<Store::Row> & prior);
+    const std::optional<Store::Row> & prior, bool soft);
 
   void read_binding(const RosAdapter::State & state);
   void expire();

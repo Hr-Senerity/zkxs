@@ -53,8 +53,12 @@ ArbiterNode::ArbiterNode()
   health_ = create_subscription<msg::DriveSafety>(
     "/control/drive_safety", rclcpp::QoS(10).reliable().durability_volatile(),
     [this](msg::DriveSafety::ConstSharedPtr message) {
-      arbiter_.health(sample_time(), timestamp(message->stamp), message->healthy,
-        message->emergency_stop, message->standstill);
+      const bool automatic = !message->board_feedback ||
+        (message->mode_valid && message->automatic_mode);
+      const auto sources = (message->remote_estop_valid && message->remote_estop ? 1 : 0) |
+        (message->body_estop_valid && message->body_estop ? 2 : 0);
+      arbiter_.health(sample_time(), timestamp(message->stamp), message->healthy && automatic,
+        message->emergency_stop, message->standstill, sources);
     });
   guard_ = create_subscription<msg::DirectMotionGuard>(
     "/control/direct_motion_guard", latest, [this](msg::DirectMotionGuard::ConstSharedPtr message) {
@@ -63,7 +67,21 @@ ArbiterNode::ArbiterNode()
     });
   auth_ = create_subscription<msg::SpeedAuthorization>(
     "/control/speed_authorization", latest, [this](msg::SpeedAuthorization::ConstSharedPtr message) {
-      arbiter_.authorize(sample_time(), timestamp(message->stamp), message->lease_epoch,
+      const auto time = sample_time();
+      if (message->continue_estop_generation != 0) {
+        const auto current = arbiter_.tick(time);
+        const auto stamp = timestamp(message->stamp);
+        if (message->source != msg::SpeedAuthorization::NAVIGATION ||
+          !message->handoff_complete || message->lease_epoch < current.epoch ||
+          message->continue_estop_generation != current.estop_generation ||
+          stamp <= 0 || stamp > time.ros || time.ros - stamp >= 100000000 ||
+          (current.estop_latched && (message->lease_epoch == current.epoch ||
+          arbiter_.reset_estop_checked(time, message->continue_estop_generation))))
+        {
+          return;
+        }
+      }
+      arbiter_.authorize(time, timestamp(message->stamp), message->lease_epoch,
         static_cast<Source>(message->source), message->handoff_complete);
     });
   reset_ = create_service<Reset>(
@@ -80,6 +98,18 @@ ArbiterNode::ArbiterNode()
       srv::ResetEstop::Response::SharedPtr response) {
       const auto stamp = sample_time();
       const auto error = arbiter_.reset_estop_checked(stamp, request->expected_estop_generation);
+      response->success = !error;
+      response->error_code = error ? error : "";
+      response->status = status_message(stamp, arbiter_.tick(stamp));
+      status_->publish(response->status);
+    });
+  soft_estop_ = create_service<srv::SetSoftEstop>(
+    "/control/set_soft_estop",
+    [this](srv::SetSoftEstop::Request::SharedPtr request,
+      srv::SetSoftEstop::Response::SharedPtr response) {
+      const auto stamp = sample_time();
+      const auto error = arbiter_.set_soft_estop(stamp, request->active,
+        request->expected_estop_generation);
       response->success = !error;
       response->error_code = error ? error : "";
       response->status = status_message(stamp, arbiter_.tick(stamp));
@@ -151,6 +181,7 @@ msg::ArbiterStatus ArbiterNode::status_message(Time stamp, const Output & result
   state.estop_latched = result.estop_latched;
   state.estop_generation = result.estop_generation;
   state.estop_active = result.estop_active;
+  state.app_soft_estop_active = arbiter_.soft_estop();
   state.drive_healthy = result.drive_healthy;
   state.health_fresh = result.health_fresh;
   state.standstill_confirmed = result.standstill;
