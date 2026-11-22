@@ -49,6 +49,7 @@ private:
     uint64_t grant{0}, revoke{0};
     bool sent{false}, settled{false};
     uint8_t stop_result{0};
+    const char * stop_reason{nullptr};
   };
 
   Millis duration(const char * name, int64_t fallback, int64_t maximum);

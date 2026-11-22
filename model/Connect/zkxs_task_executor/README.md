@@ -7,6 +7,7 @@ ROS 2 Jazzy C++20 独立节点。负责单点导航、查询与反馈、取消�
 | `/zkxs_task_executor/mutate` | `MutateTask`。提交、取消和恢复。提交校验租约 revision，后两者校验任务 revision。业务失败以 `error_code` 返回。 |
 | `/zkxs_task_executor/get` | `GetTask`。按车号和任务 ID 查询，空任务 ID 取当前或最近任务。 |
 | `/task_executor/status` | `TaskStatus`。可靠、transient local，历史详情用查询接口。反馈用独立 `feedback_seq`，任务 revision 不随反馈更新。 |
+| `/task_executor/view` | `TaskView`。现有任务状态和实时可恢复判据一并发布，`GetTask` 使用同一判据。判据随安全及就绪反馈更新，任务日志中仍保存原始 `TaskStatus`。 |
 | `/task_executor/readiness` | `Readiness`。由未来车内定位/导航管理方持续发布，提供已保存地图版本或无图定位会话，以及定位、TF、代价地图与导航就绪。切图或重置时标为未就绪，分配更大的 `coordinate_epoch`。即使重载同一版本也推进此代次。仅刷新栅格时沿用绑定。当前由隔离测试发布。 |
 | `/task_executor/control_lease` | `ControlLease`。由未来车内控制租约持有方发布现有授权快照，带车端时间、主体、租约 ID、代次及 revision。执行器验证快照，租约签发、续期和终端鉴权由上游负责。 |
 | `/control/drive_safety`、`/control/arbiter_status` | 使用已有仲裁包消息。实车停稳应来自实际履带轮速，测试由隔离发布者模拟。 |

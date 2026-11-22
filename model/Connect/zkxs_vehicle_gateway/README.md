@@ -10,7 +10,16 @@
 | `POST /api/v1/control/leases`、`/{lease_id}/renew`、`/{lease_id}/release` | 两个入口共用单租约，取得或释放变更控制 revision，正常续期保留 revision。租约过期只撤销后续远程写权限，本地任务仍受车内就绪和安全链约束。 |
 | `POST /api/v1/tasks`、`GET /api/v1/tasks/{task_id}`、`POST /api/v1/tasks/{task_id}/cancel` | 单点导航、查询和取消。拒绝旧租约或错误坐标绑定。坐标代次改变也会推进控制 revision，覆盖同一地图版本重新加载的情况。 |
 
-地图预览为 `false`，媒体档位为空。编队、其它任务、遥操作、远程急停复位和任务恢复留待后续，急停等待状态仍随任务上报。网关状态使用定位/导航就绪、底盘和实际里程计反馈，来源过期显示未知。此包暂不提供告警管理。生产 ROS 写权限仍需由车端网络或 DDS 策略限制。
+地图预览为 `false`，媒体档位为空。编队、其它任务和遥操作留待后续。网关状态使用定位/导航就绪、底盘和实际里程计反馈，来源过期显示未知。此包暂不提供告警管理。生产 ROS 写权限仍需由车端网络或 DDS 策略限制。
+
+## 急停复位与任务恢复
+
+`capabilities.estop_reset` 和 `capabilities.task_resume` 表示接口已部署。两条请求均需当前租约，正文包含 `vehicle_id`、`lease_id`、`lease_epoch`、`request_id` 和 `expected_revision`。租约及 revision 用十进制字符串。
+
+- `POST /api/v1/safety/estop/reset` 使用 `safety.revision`。本地配对须显式授予 `estop:reset`，命令在 `--role operator` 后加 `--allow-estop-reset`。已有配对和普通 operator 的权限保持原样。只有急停已释放、锁存有效、健康反馈新鲜且停稳才允许复位。200 返回当前 `safety`，仲裁器仍保持锁零。网关崩溃或下游超时导致复位结果不明时，原请求返回 `RESET_UNCONFIRMED`，先核对最新状态，该请求不会再次执行复位。
+- `POST /api/v1/tasks/{task_id}/resume` 使用 `task.revision`。快照、任务 GET 与事件均携 `resume_allowed` 及 `resume_block_reason`。租约仍由 App 独立校验。202 表示已受理，任务 ID 保留，执行代次加一。新 Goal 接受后才进入 `RUNNING`。
+
+此次增加了 `TaskView`、`GetTask` 回执字段和仲裁状态/带代次复位 Service。网关、执行器、仲裁器与使用这些车内消息的客户端应以同一提交构建。任务日志的原有消息布局保留。
 
 ## 独立启用
 
@@ -52,3 +61,19 @@ python3 model/Connect/zkxs_vehicle_gateway/test/discover.py \
 ```
 
 结束后停止测试发现进程。独立保存测试输出和代码版本，删除临时测试私钥或用 owner-only 目录保留到本轮结束。正式双网及真实底盘留待现场验收。
+
+### 2B 自动验收、2C 手动联调入口
+
+在现有 core 容器从仓库根目录执行上节构建命令，将隔离根目录改为 `/tmp/zkxs-connect-2b`。加载该安装目录后使用 `ROS_DOMAIN_ID=191` 与 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`。
+
+```bash
+export ROS_DOMAIN_ID=191 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST PYTHONDONTWRITEBYTECODE=1
+root=/tmp/zkxs-connect-2b
+source "$root/install/local_setup.bash"
+python3 model/Connect/zkxs_vehicle_gateway/test/live_gateway.py \
+  --scenario 2b --directory "$root/estop-$(date +%s)" --port 18445
+```
+
+2C 需要交互时，以新私有目录运行同一个脚本，改用 `--scenario serve --hold-after-s 900 --bind <NX_LAN_IP> --port 18446 --vehicle zkxs-2c-check`。它启动真实仲裁器、执行器和网关，以及模拟 Nav2、就绪和底盘。宿主可用发现脚本公布相同车号和端口。用 `--directory <运行目录>/identity` 运行本地配对工具，请按受控渠道把一次性票据和指纹交给使用者。测试坐标绑定是 `saved_map`、`map`、`yard-v1`、版本 `9`，单点可使用 `x_m=1.25, y_m=-0.4, yaw_rad=0.3`；这个场景没有提供地图预览。
+
+测试操作员可在该运行目录本地原子替换 `fixture-controls.json` 以模拟物理急停和停稳，如 `{"estop":true,"standstill":false}`，再设置为 `{"estop":false,"standstill":true}` 模拟释放和停稳。可选布尔值 `drive_enabled` 控制安全反馈是否更新，`cancel_can_finish` 控制模拟 Goal 是否允许完成取消握手。该文件只由测试程序使用，不通过 HTTP 暴露。手动场景到期后停止测试进程并移除测试私钥。

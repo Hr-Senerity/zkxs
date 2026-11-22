@@ -363,6 +363,7 @@ void TaskExecutor::start_stop(uint8_t outcome, const char * reason, bool record)
     highest_epoch_ = std::max(highest_epoch_, execution.revoke);
   }
   execution.stop_result = outcome;
+  execution.stop_reason = reason;
   if (!execution.sent) {
     execution.settled = true;
   }
@@ -413,7 +414,7 @@ void TaskExecutor::advance_stop()
   }
   const auto outcome = execution.stop_result;
   const auto reason = task().reason == "STOP_UNCONFIRMED" ?
-    (outcome == Task::CANCELED ? "CANCELED_AFTER_STOP" : "STOP_CONFIRMED") : task().reason;
+    (outcome == Task::CANCELED ? "CANCELED_AFTER_STOP" : execution.stop_reason) : task().reason;
   attempt_.reset();
   transition(outcome, reason.c_str());
 }
@@ -525,6 +526,9 @@ const char * TaskExecutor::resume_error(const Task & selected) const
 {
   if (storage_failed_ || recovery_required_) {
     return storage_failed_ ? "STORAGE_FAILED" : "RECOVERY_REQUIRED";
+  }
+  if (selected.status == Task::FAILED && selected.reason == "MAP_BINDING_MISMATCH") {
+    return "MAP_BINDING_MISMATCH";
   }
   if (selected.task_id != journal_.latest_id || selected.status != Task::WAIT_ESTOP || !attempt_) {
     return "TASK_NOT_WAITING_ESTOP";

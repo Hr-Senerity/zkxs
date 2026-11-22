@@ -48,11 +48,13 @@ def stop(process):
             process.wait(timeout=3)
 
 
-def provision(root, terminal, role, port):
+def provision(root, terminal, role, port, allow_estop_reset=False):
     fd, tty = pty.openpty()
     command = ['ros2', 'run', 'zkxs_vehicle_gateway', 'gateway_identity.py',
                '--directory', str(root), 'pair', '--terminal', terminal, '--role', role,
                '--address', f'https://127.0.0.1:{port}']
+    if allow_estop_reset:
+        command.append('--allow-estop-reset')
     proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=tty, stderr=tty)
     os.close(tty)
     try:
@@ -94,6 +96,10 @@ class Simulation:
         self.standstill = True
         self.cancel_can_finish = False
         self.odom_enabled = True
+        self.estop = False
+        self.drive_enabled = True
+        self.drive_healthy = True
+        self.abort_next = False
         self.goals = []
         self.completed = []
         self.speeds = []
@@ -115,7 +121,9 @@ class Simulation:
         stamp = self.node.get_clock().now().to_msg()
         self.pubs['readiness'].publish(Readiness(stamp=stamp, binding=self.binding,
             localization_ready=True, tf_ready=True, costmap_ready=True, navigation_ready=True))
-        self.pubs['safety'].publish(DriveSafety(stamp=stamp, healthy=True, standstill=self.standstill))
+        if self.drive_enabled:
+            self.pubs['safety'].publish(DriveSafety(stamp=stamp, healthy=self.drive_healthy,
+                standstill=self.standstill, emergency_stop=self.estop))
         odom = Odometry()
         odom.header.stamp = stamp
         odom.header.frame_id = 'odom'
@@ -140,6 +148,10 @@ class Simulation:
                 goal.canceled()
                 self.completed.append(goal)
                 break
+            if self.abort_next:
+                self.abort_next = False
+                goal.abort()
+                return NavigateToPose.Result(error_code=999, error_msg='isolated Nav2 failure')
             ticks += 1
             feedback = NavigateToPose.Feedback()
             feedback.navigation_time.nanosec = ticks * 50000000 % 1000000000
@@ -187,7 +199,7 @@ def test(client, identity, args, sim, gateway):
     assert client.request('POST', '/control/leases', 403,
         write(denied['control']['revision']), observer)['error']['code'] == 'FORBIDDEN'
     assert denied['capabilities'] == {'navigate_to_pose': True, 'map_preview': False,
-                                      'media_profiles': []}
+                                      'media_profiles': [], 'estop_reset': True, 'task_resume': True}
     refresh = {'vehicle_id': vehicle, 'refresh_token': a_session['refresh_token']}
     a = client.request('POST', '/session/refresh', 200, refresh)['access_token']
     client.request('POST', '/session/refresh', 401, refresh)
@@ -348,9 +360,12 @@ def main():
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--vehicle', default='zkxs-gw-check')
     parser.add_argument('--hold-after-s', type=int, default=0)
+    parser.add_argument('--scenario', choices=('v1', '2b', 'serve'), default='v1')
     args = parser.parse_args()
-    assert os.environ.get('ROS_DOMAIN_ID') == '189'
+    assert os.environ.get('ROS_DOMAIN_ID') in ('189', '191')
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
+    if args.scenario == 'serve' and args.hold_after_s <= 0:
+        parser.error('Serve requires a positive --hold-after-s')
     identity = args.directory / 'identity'
     assert args.directory.is_absolute()
     args.directory.mkdir(mode=0o700)
@@ -390,8 +405,26 @@ def main():
         gateway = [start_gateway(), start_gateway]
         wait_https(client)
         print('READY for independent LAN discovery', flush=True)
-        test(client, identity, args, sim, gateway)
-        if args.hold_after_s:
+        if args.scenario == '2b':
+            from estop_2b import exercise
+            exercise(client, identity, args, sim, provision)
+        elif args.scenario == 'serve':
+            sim.cancel_can_finish = True
+            deadline = time.monotonic() + args.hold_after_s
+            controls = args.directory / 'fixture-controls.json'
+            while time.monotonic() < deadline:
+                if controls.is_file():
+                    try:
+                        settings = json.loads(controls.read_text())
+                        for name in ('estop', 'standstill', 'drive_enabled', 'cancel_can_finish'):
+                            if type(settings.get(name)) is bool:
+                                setattr(sim, name, settings[name])
+                    except (ValueError, OSError, AttributeError):
+                        pass
+                time.sleep(.1)
+        else:
+            test(client, identity, args, sim, gateway)
+        if args.hold_after_s and args.scenario != 'serve':
             time.sleep(args.hold_after_s)
     finally:
         if gateway:
@@ -403,6 +436,7 @@ def main():
         worker.shutdown()
         node.destroy_node()
         log.close()
+        (identity / 'private-key.pem').unlink(missing_ok=True)
 
 
 if __name__ == '__main__':
