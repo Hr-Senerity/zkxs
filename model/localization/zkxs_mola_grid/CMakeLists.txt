@@ -21,10 +21,12 @@ target_compile_features(zkxs_map_bundle PUBLIC cxx_std_20)
 target_include_directories(zkxs_map_bundle PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
+ament_target_dependencies(zkxs_map_bundle PUBLIC geometry_msgs sensor_msgs tf2)
 target_link_libraries(zkxs_map_bundle PRIVATE OpenSSL::Crypto nlohmann_json::nlohmann_json yaml-cpp)
 install(TARGETS zkxs_map_bundle EXPORT export_zkxs_map_bundle LIBRARY DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include)
 ament_export_targets(export_zkxs_map_bundle HAS_LIBRARY_TARGET)
+ament_export_dependencies(geometry_msgs sensor_msgs tf2)
 
 add_executable(grid_node src/main.cpp src/mola_grid.cpp)
 set_target_properties(grid_node PROPERTIES OUTPUT_NAME zkxs_mola_grid)
