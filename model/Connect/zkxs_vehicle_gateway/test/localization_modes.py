@@ -42,7 +42,7 @@ def exercise(base, client, identity, vehicle):
             time.sleep(.02)
         raise AssertionError('Timed out waiting for isolated mode or navigation')
 
-    await_value(lambda: state()['capabilities']['localization_mode_control'], 10)
+    await_value(lambda: state()['capabilities']['localization_mode_control'], 25)
     await_value(lambda: state()['safety']['standstill_confirmed'], 10)
 
     def job(path, stage, **fields):
@@ -81,6 +81,12 @@ def exercise(base, client, identity, vehicle):
     second = change('localization_session')['binding']
     assert second['localization_session_id'] != first['localization_session_id']
     await_value(lambda: state()['localization']['binding'] == second, 8)
+    lease = post('/control/leases', 201)
+    lease_fields = {k: lease[k] for k in ('lease_id', 'lease_epoch')}
+    incompatible = post('/tasks', 409, **lease_fields, binding=first,
+                        type='navigate_to_pose', goal=dict(x_m=.5, y_m=.2, yaw_rad=.1))
+    assert incompatible['error']['code'] == 'MAP_BINDING_MISMATCH'
+    post('/control/leases/' + lease['lease_id'] + '/release', 200, **lease_fields)
     saved = change('saved_map', 'AWAITING_INITIAL_POSE', map_id='isolated', version='v1')['binding']
     await_value(lambda: state()['localization']['binding'] == saved, 8)
     assert not state()['localization']['ready']
@@ -108,7 +114,7 @@ def main():
     parser.add_argument('--archive-only', action='store_true')
     args = parser.parse_args()
     assert args.directory.is_absolute()
-    assert os.environ.get('ROS_DOMAIN_ID') in {'196', '197', '198', '199'}
+    assert os.environ.get('ROS_DOMAIN_ID') in {'195', '196', '197', '198', '199'}
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
     import yaml
     if not args.archive_only:

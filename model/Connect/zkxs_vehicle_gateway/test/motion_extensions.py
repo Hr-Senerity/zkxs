@@ -253,13 +253,26 @@ def exercise(client, directory, fixture):
     task(path, lambda t: t['status'] == 'CANCELED')
 
     renew()
+    stale = post('/tasks', 202, type='follow_path', binding=binding, path=route)['task']
+    path = '/tasks/' + stale['task_id']
+    task(path, lambda t: t['status'] == 'RUNNING')
+    fixture.block = True
+    task(path, lambda t: t['status'] == 'BLOCKED')
+    fixture.binding.version = '10'
+    fixture.binding.coordinate_epoch = 2
+    current = task(path, lambda t: t['status'] == 'FAILED')
+    assert current['error']['code'] == 'MAP_BINDING_MISMATCH'
+    assert post(path + '/resume', 409, current['revision'])['error']['code'] == 'MAP_BINDING_MISMATCH'
+    binding = state()['localization']['binding']
+
+    renew()
     ordered = post('/tasks', 202, type='navigate_through_poses', binding=binding, goals=route)['task']
     path = '/tasks/' + ordered['task_id']
     current = task(path, lambda t: t['feedback'] and t['feedback']['remaining_poses'] == 1)
     assert [pose.pose.position.x for pose in fixture.through_goals[-1].poses] == [0., .6, 1.2]
     post(path + '/cancel', 202, current['revision'])
     task(path, lambda t: t['status'] == 'CANCELED')
-    print('PASS fixed path: Nav2 Goal shape, feedback, blocked, fresh progress, suffix and cancel; '
+    print('PASS fixed path: Nav2 Goal shape, feedback, blocked, fresh progress, suffix, cancel and stale binding; '
           'ordered waypoint action regression', flush=True)
 
 
