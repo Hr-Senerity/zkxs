@@ -1,5 +1,6 @@
 """Run a temporary fleet integration vehicle using real gateway/executor and synthetic ROS IO."""
 import argparse
+import hashlib
 import math
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -51,7 +52,8 @@ def serve(args):
         node=rclpy.create_node('fleet_fixture_io')
         stack.callback(node.destroy_node)
         fixture=MotionFixture(node)
-        fixture.binding.map_id='fleet-yard-'+args.vehicle
+        fixture.binding.map_id = 'fleet-archive' if args.archive_evidence else 'fleet-yard-' + args.vehicle
+        evidence_path = root / 'archive-evidence'
         qos=QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL)
         grid_pub=node.create_publisher(OccupancyGrid,'/map',qos)
         view_pub=node.create_publisher(MapView,'/task_executor/map_view',qos)
@@ -61,7 +63,7 @@ def serve(args):
         grid.info.resolution=.1
         grid.info.origin.position.x=grid.info.origin.position.y=-3.
         grid.info.origin.orientation.w=1.
-        if args.vehicle.endswith('-b'):
+        if args.vehicle.endswith('-b') and not args.archive_evidence:
             # Same physical scene in B's frame. T_A_from_B is (1.2 m, -0.4 m, +30 degrees).
             angle=math.pi/6
             dx,dy=-3.-1.2,-3.+.4
@@ -72,12 +74,24 @@ def serve(args):
         grid.data=[100 if (x in (11,68) and 8<=y<=65) or (y in (8,65) and 11<=x<=68)
             or (18<=x<=24 and 34<=y<=59) or (37<=x<=54 and 18<=y<=23)
             or (55<=x<=59 and 41<=y<=46) else 0 for y in range(80) for x in range(80)]
+        digest = hashlib.sha256(bytes(grid.data)).hexdigest()
+        revoked = False
+        grid.info.map_load_time = node.get_clock().now().to_msg()
+
         def publish_map():
+            nonlocal revoked
             now=node.get_clock().now().to_msg()
+            evidence = evidence_path.read_text().strip() if evidence_path.is_file() else 'valid'
+            if args.archive_evidence and evidence == 'revoked' and not revoked:
+                grid.data[0] = 100
+                grid.info.map_load_time = now
+                revoked = True
             grid.header.stamp=now
             grid_pub.publish(grid)
             view_pub.publish(MapView(stamp=now,binding=fixture.binding,busy=False,
-                mode='LOCALIZING',preview_available=True,grid_stamp=now))
+                mode='LOCALIZING',preview_available=True,grid_stamp=now,
+                map_digest=digest if args.archive_evidence and evidence == 'valid' and not revoked else '',
+                map_digest_revoked=revoked))
         node.create_timer(.2,publish_map)
         runner=MultiThreadedExecutor(num_threads=6)
         runner.add_node(node)
@@ -114,4 +128,6 @@ if __name__=='__main__':
     parser.add_argument('--reader',required=True)
     parser.add_argument('--seconds',type=int,default=10800)
     parser.add_argument('--follow',action='store_true')
+    parser.add_argument('--archive-evidence', action='store_true',
+                        help='Simulate a shared archive MapView. Write "omit" or "revoked" to archive-evidence.')
     serve(parser.parse_args())
