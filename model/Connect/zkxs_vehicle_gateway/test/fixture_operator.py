@@ -4,8 +4,46 @@ import argparse
 import json
 from pathlib import Path
 import re
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
 
+from client import Client
 from live_gateway import provision
+
+
+def renew_isolated_ticket(root, terminal, port, host):
+    identity = root / 'identity'
+    database = (identity / 'gateway.sqlite3').as_uri() + '?mode=ro'
+    with sqlite3.connect(database, uri=True) as store:
+        paired = store.execute('SELECT 1 FROM pairings WHERE terminal=?', (terminal,)).fetchone()
+    if paired:
+        tool = Path(__file__).resolve().parents[1] / 'scripts/gateway_identity.py'
+
+        def revoke(peer):
+            command = [sys.executable, str(tool), '--directory', str(identity), 'revoke', '--terminal', peer]
+            subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        observer = 'fixture-observer-' + uuid.uuid4().hex[:12]
+        client = Client(port, (root / 'fingerprint').read_text().strip())
+        ticket = provision(identity, observer, 'observer', port)
+        body = {key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')}
+        token = client.request('POST', '/pair', 200, body)['access_token']
+        try:
+            deadline = time.monotonic() + 5.
+            while True:
+                state = client.request('GET', '/state', 200, token=token)
+                if not state['active_task'] and state['control']['holder_terminal_id'] != terminal:
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('Existing isolated session still controls the vehicle')
+                time.sleep(.15)
+        finally:
+            revoke(observer)
+        revoke(terminal)
+    return provision(identity, terminal, 'operator', port, True, host)
 
 
 def main():
@@ -25,7 +63,7 @@ def main():
     if args.port not in (18470, 18471, 18472) or not (root / 'identity/private-key.pem').is_file():
         parser.error('The isolated fixture is not running')
     if args.op == 'pair':
-        payload = provision(root / 'identity', args.terminal, 'operator', args.port, True, args.host)
+        payload = renew_isolated_ticket(root, args.terminal, args.port, args.host)
     else:
         if root.name == 'c':
             parser.error('C provides the archive interface only')
