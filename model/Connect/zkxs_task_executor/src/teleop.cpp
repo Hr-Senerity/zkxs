@@ -158,7 +158,7 @@ void TaskExecutor::tick_teleop()
     lease_->message.revision != session.control_revision || lease_->message.principal != session.principal ||
     !fresh(guard_, guard_timeout) || !guard_->message.teleop_clear ||
     !fresh(drive_, drive_timeout_) || !drive_->message.healthy || estop() ||
-    !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh ||
+    !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh || !arbiter_->message.drive_healthy ||
     arbiter_->message.lease_epoch > session.authorization_epoch ||
     (arbiter_->message.lease_epoch == session.authorization_epoch &&
       arbiter_->message.source != Authorization::TELEOP))

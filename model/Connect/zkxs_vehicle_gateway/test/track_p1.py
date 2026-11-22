@@ -159,6 +159,7 @@ class Fixture(MotionFixture):
     def __init__(self, node):
         super().__init__(node)
         self.drive_enabled = self.odom_enabled = False
+        self.sensors.cancel()  # The track driver owns the dynamic base_link transform.
         self.odometry = {}
         self.transforms = {}
         self.odom_sub = node.create_subscription(Odometry, '/odom', self.record_odom, 30)
@@ -396,8 +397,30 @@ def exercise(client, root, args, sim, board):
     assert not board_motion(board, after_outage)
     print('PASS STATE outage revokes the active grant and fresh serial samples cannot reuse it', flush=True)
 
-    board.safety = 0
+    renew()
+    manual_test = submit(points[:1])
+    path = '/tasks/' + manual_test['task_id']
+    flowing = time.monotonic()
+    eventually(lambda: board_motion(board, flowing))
+    with board.lock:
+        board.safety = 0
+        board.left = board.right = 1.
     safe(lambda info: info['drive_mode'] == 'MANUAL')
+    cutoff = time.monotonic()
+    time.sleep(.2)
+    assert get_task()['status'] != 'FAILED'  # Wheel feedback has not confirmed standstill.
+    assert not board_motion(board, cutoff)
+    with board.lock:
+        board.left = board.right = 0.
+    task_is(lambda task: task['status'] == 'FAILED')
+    renew()
+    snapshot = state()
+    denial = write('/tasks', 503, snapshot['control']['revision'],
+                   type='navigate_to_pose', goal=points[0], binding=snapshot['localization']['binding'],
+                   **fields)
+    assert denial['error']['code'] == 'NOT_READY'
+    print('PASS sustained manual takeover: no NX command, terminal only after wheel stop, no new Goal',
+          flush=True)
     assert soft(True)['app_soft_estop_active'] is True
     assert soft(False)['drive_mode'] == 'MANUAL'
     board.safety = 4

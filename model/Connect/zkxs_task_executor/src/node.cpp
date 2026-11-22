@@ -31,6 +31,11 @@ bool finished(const msg::TaskStatus & task)
          task.status == msg::TaskStatus::CANCELED;
 }
 
+bool automatic_drive(const zkxs_velocity_arbiter::msg::DriveSafety & drive)
+{
+  return !drive.board_feedback || (drive.state_fresh && drive.mode_valid && drive.automatic_mode);
+}
+
 bool valid_binding(const msg::MapBinding & binding)
 {
   const auto sized = [](const std::string & id) {return !id.empty() && id.size() <= 64;};
@@ -622,8 +627,7 @@ const char * TaskExecutor::continue_error(const Task & selected) const
   }
   if (!fresh(drive_, drive_timeout_) || !fresh(arbiter_, drive_timeout_) ||
     !arbiter_->message.health_fresh || !drive_->message.healthy ||
-    (drive_->message.board_feedback && (!drive_->message.mode_valid ||
-    !drive_->message.automatic_mode || !drive_->message.state_fresh)))
+    !automatic_drive(drive_->message))
   {
     return "ESTOP_CONTINUE_UNAVAILABLE";
   }
@@ -739,6 +743,7 @@ void TaskExecutor::tick()
   } else if (const auto guard = follow_guard_error()) {
     start_stop(Task::BLOCKED, guard);
   } else if (storage_failed_ || !fresh(drive_, drive_timeout_) || !drive_->message.healthy ||
+    !automatic_drive(drive_->message) ||
     !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh)
   {
     start_stop(Task::FAILED, storage_failed_ ? "STORAGE_FAILED" : "DRIVE_UNAVAILABLE");
@@ -778,8 +783,7 @@ bool TaskExecutor::estop() const
 bool TaskExecutor::stopped() const
 {
   return fresh(drive_, drive_timeout_) && drive_->message.healthy && drive_->message.standstill &&
-         (!drive_->message.board_feedback || (drive_->message.standstill_valid &&
-         drive_->message.mode_valid && drive_->message.automatic_mode));
+         (!drive_->message.board_feedback || drive_->message.standstill_valid);
 }
 
 const char * TaskExecutor::readiness_error(const msg::MapBinding & binding, bool through, bool follow) const
@@ -814,7 +818,8 @@ const char * TaskExecutor::start_error(const msg::MapBinding & binding, bool thr
   if (estop()) {
     return "ESTOP_ACTIVE";
   }
-  if (!stopped() || !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh ||
+  if (!stopped() || !automatic_drive(drive_->message) ||
+    !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh ||
     !arbiter_->message.standstill_confirmed || arbiter_->message.state != Arbiter::LOCKED ||
     arbiter_->message.source != Authorization::NONE)
   {
@@ -849,7 +854,7 @@ const char * TaskExecutor::resume_error(const Task & selected) const
   if (attempt_->short_stop) {
     return "ESTOP_SHORT_STOP";
   }
-  if (!drive_->message.healthy) {
+  if (!drive_->message.healthy || !automatic_drive(drive_->message)) {
     return "DRIVE_UNAVAILABLE";
   }
   if (const auto error = readiness_error(selected.binding, !selected.goals.empty(), !selected.path.empty())) {
