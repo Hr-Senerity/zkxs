@@ -392,9 +392,9 @@ def main():
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--vehicle', default='zkxs-gw-check')
     parser.add_argument('--hold-after-s', type=int, default=0)
-    parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'serve'), default='v1')
+    parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'fleet_follow', 'serve'), default='v1')
     args = parser.parse_args()
-    assert os.environ.get('ROS_DOMAIN_ID') in ('189', '191')
+    assert os.environ.get('ROS_DOMAIN_ID') in ('187', '189', '191')
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
     if args.scenario == 'serve' and args.hold_after_s <= 0:
         parser.error('Serve requires a positive --hold-after-s')
@@ -451,13 +451,14 @@ def run(args, cleanup, stopping):
     launch('zkxs_velocity_arbiter', 'velocity_arbiter.launch.py')
     launch('zkxs_task_executor', 'task_executor.launch.py',
         config('zkxs_task_executor', {'vehicle_id': args.vehicle,
+            'enable_fleet_follow':args.scenario == 'fleet_follow',
             'state_file': str(args.directory / 'task.cbor')}))
     params = {'vehicle_id': args.vehicle,
         'vehicle_name': 'Gateway validation', 'bind_addresses': list(dict.fromkeys(
             ['127.0.0.1', args.bind])), 'port': args.port, 'identity_directory': str(identity)}
-    if args.scenario == 'fleet':
+    if args.scenario in ('fleet','fleet_follow'):
         params.update(fleet_session_id='test-fleet',fleet_view_publisher='fleet-publisher',
-                      fleet_view_readers=['radio-reader'])
+                      fleet_view_readers=['radio-reader'],enable_fleet_follow=args.scenario=='fleet_follow')
     gateway_config = config('zkxs_vehicle_gateway', params)
 
     def start_gateway():
@@ -474,6 +475,9 @@ def run(args, cleanup, stopping):
     elif args.scenario == 'fleet':
         from fleet_view import exercise
         exercise(client, identity, args, sim, provision, gateway)
+    elif args.scenario == 'fleet_follow':
+        from fleet_follow_gateway import exercise
+        exercise(client,identity,args,sim,provision)
     elif args.scenario == 'v1':
         test(client, identity, args, sim, gateway)
     else:
