@@ -1,0 +1,197 @@
+"""Exercise remote map modes on real MOLA, grid, Nav2 and isolated synthetic IO."""
+
+import argparse
+from contextlib import ExitStack
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+import rclpy
+
+from client import Client
+from live_gateway import clean_identity, provision, setup_identity, stop, wait_https
+from map_bundle_transfer import transfer
+
+
+def exercise(base, client, identity, vehicle):
+    ticket = provision(identity, 'localization-mode-test', 'operator', client.port)
+    token = client.request('POST', '/pair', 200, {key: ticket[key] for key in
+                           ('vehicle_id', 'terminal_id', 'pairing_code')})['access_token']
+
+    def state():
+        return client.request('GET', '/state', 200, token=token)
+
+    def post(path, status, **fields):
+        body = {'vehicle_id': vehicle, 'request_id': str(uuid.uuid4()),
+                'expected_revision': state()['control']['revision'], **fields}
+        return client.request('POST', path, status, body, token)
+
+    def await_value(check, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            base.spin()
+            if result := check():
+                return result
+            time.sleep(.02)
+        raise AssertionError('Timed out waiting for isolated mode or navigation')
+
+    await_value(lambda: state()['capabilities']['localization_mode_control'], 10)
+    await_value(lambda: state()['safety']['standstill_confirmed'], 10)
+
+    def job(path, stage, **fields):
+        lease = post('/control/leases', 201)
+        lease_fields = {k: lease[k] for k in ('lease_id', 'lease_epoch')}
+        try:
+            accepted = post(path, 202, **lease_fields, **fields)['job']
+        finally:
+            post('/control/leases/' + lease['lease_id'] + '/release', 200, **lease_fields)
+
+        def complete():
+            item = client.request('GET', '/jobs/' + accepted['job_id'], 200, token=token)['job']
+            if item['status'] == 'FAILED':
+                raise AssertionError((item['type'], item['stage'], item['error']['code']))
+            return item if item['status'] == 'SUCCEEDED' else None
+
+        result = await_value(complete, 50)
+        assert result['stage'] == stage, (result['stage'], stage)
+        return result
+
+    def change(mode, stage='COMPLETE', **fields):
+        item = job('/localization/mode', stage, mode=mode, **fields)
+        assert item['requested_mode'] == mode
+        print('PASS mode ' + mode + ' stage=' + stage, flush=True)
+        return item
+
+    first = change('mapping')['binding']
+    assert first['kind'] == 'localization_session'
+    await_value(lambda: state()['mode'] == 'MAPPING' and state()['localization']['ready'], 8)
+    job('/maps/save', 'COMPLETE', map_id='isolated', version='v1')
+    body = transfer(client, token, 'GET', '/maps/isolated/v1/bundle', 200)
+    print('PASS real map bundle sha256=' + hashlib.sha256(body).hexdigest(), flush=True)
+    second = change('localization_session')['binding']
+    assert second['localization_session_id'] != first['localization_session_id']
+    await_value(lambda: state()['localization']['binding'] == second, 8)
+    saved = change('saved_map', 'AWAITING_INITIAL_POSE', map_id='isolated', version='v1')['binding']
+    await_value(lambda: state()['localization']['binding'] == saved, 8)
+    assert not state()['localization']['ready']
+    job('/localization/initial_pose', 'COMPLETE', binding=saved, pose=dict(x_m=0., y_m=0., yaw_rad=0.))
+    await_value(lambda: state()['health']['navigation'] == 'READY', 15)
+    print('PASS saved-map explicit initial pose and real navigation readiness', flush=True)
+    third = change('mapping')['binding']
+    assert third != second and third != first
+    change('disabled')
+    await_value(lambda: state()['mode'] == 'STANDBY' and state()['localization']['binding'] is None, 8)
+    assert state()['health']['navigation'] == 'UNAVAILABLE'
+    print('PASS disable clears active binding and readiness', flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--directory', required=True, type=Path)
+    parser.add_argument('--rig-path', required=True, type=Path)
+    parser.add_argument('--bind', default='127.0.0.1')
+    parser.add_argument('--port', type=int, default=18466)
+    parser.add_argument('--vehicle', default='zkxs-modes-test')
+    parser.add_argument('--serve-s', type=int, default=0)
+    parser.add_argument('--fixture-map', type=Path)
+    args = parser.parse_args()
+    assert args.directory.is_absolute()
+    assert os.environ.get('ROS_DOMAIN_ID') in {'196', '197', '198', '199'}
+    assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
+    sys.path.insert(0, str(args.rig_path))
+    from rig import Rig, yaml
+
+    os.umask(0o077)
+    directory = args.directory
+    directory.mkdir(mode=0o700)
+    map_root = directory / 'maps'
+    if args.fixture_map:
+        shutil.copytree(args.fixture_map, map_root / args.fixture_map.parent.name / args.fixture_map.name)
+    identity = directory / 'identity'
+    stopping = False
+
+    def stop_requested(*_):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop_requested)
+    signal.signal(signal.SIGINT, stop_requested)
+    with ExitStack() as cleanup:
+        pin = setup_identity(identity, args.bind)
+        (directory / 'fingerprint').write_text(pin + '\n')
+        cleanup.callback(clean_identity, identity)
+        log = cleanup.enter_context((directory / 'process.log').open('w'))
+        children = []
+
+        def launch(package, file, *parameters):
+            env = dict(os.environ, ROS_LOG_DIR=str(directory / ('ros-' + file)))
+            if file == 'navigation.launch.py':
+                entry = Path('model/launch/track_launch/robot_core/launch/function') / file
+                command = ['ros2', 'launch', str(entry.resolve()), *parameters]
+            else:
+                command = ['ros2', 'launch', package, file, *parameters]
+            child = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+            children.append(child)
+            cleanup.callback(stop, child)
+
+        def config(package, **params):
+            path = directory / (package + '.yaml')
+            path.write_text(yaml.safe_dump({package: {'ros__parameters': params}}))
+            return 'params_file:=' + str(path)
+
+        rclpy.init(signal_handler_options=rclpy.signals.SignalHandlerOptions.NO)
+        cleanup.callback(rclpy.try_shutdown)
+        node = rclpy.create_node('isolated_synthetic_mapping_io')
+        cleanup.callback(node.destroy_node)
+        base = Rig(node)
+        base.scene = base.scene[::3].copy()
+
+        class DriveControls:
+            def publish(self, sample):
+                sample.emergency_stop = (directory / 'fixture-estop').exists()
+                if not (directory / 'fixture-drive-off').exists():
+                    drive.publish(sample)
+
+        drive = base.drive
+        base.drive = DriveControls()
+        launch('track_launch', 'date_adapter.launch.py')
+        launch('track_launch', 'mola.launch.py')
+        grid = yaml.safe_load(Path('model/launch/track_launch/robot_core/config/function/mola_grid.yaml').read_text())
+        grid['zkxs_mola_grid']['ros__parameters']['map_root'] = str(map_root)
+        grid_file = directory / 'grid.yaml'
+        grid_file.write_text(yaml.safe_dump(grid))
+        launch('track_launch', 'mola_grid.launch.py', 'params_file:=' + str(grid_file))
+        launch('track_launch', 'navigation.launch.py', 'map_topic:=/map')
+        launch('zkxs_velocity_arbiter', 'velocity_arbiter.launch.py')
+        launch('zkxs_task_executor', 'task_executor.launch.py', config('zkxs_task_executor',
+               vehicle_id=args.vehicle, state_file=str(directory / 'task.cbor'),
+               enable_map_management=True, enable_localization_mode_control=True,
+               enable_follow_path=True, enable_teleop=True, map_root=str(map_root)))
+        launch('zkxs_vehicle_gateway', 'gateway.launch.py', config('zkxs_vehicle_gateway',
+               vehicle_id=args.vehicle, bind_addresses=list(dict.fromkeys(['127.0.0.1', args.bind])),
+               port=args.port, identity_directory=str(identity), map_root=str(map_root),
+               enable_map_management=True, enable_map_bundle_transfer=True, enable_follow_path=True))
+        client = Client(args.port, pin)
+        wait_https(client, lambda: stopping)
+        if stopping:
+            return
+        print(f'HTTPS_READY vehicle={args.vehicle} port={args.port}', flush=True)
+        if not args.serve_s:
+            exercise(base, client, identity, args.vehicle)
+            return
+        deadline = time.monotonic() + args.serve_s
+        while not stopping and time.monotonic() < deadline:
+            if any(child.poll() is not None for child in children):
+                raise RuntimeError('A child exited during the isolated test window')
+            base.spin()
+
+
+if __name__ == '__main__':
+    main()

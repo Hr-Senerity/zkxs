@@ -178,6 +178,19 @@ def exercise(client, directory, fixture):
 
     renew()
     session = usable_motion()
+    fixture.scan_live = False
+    for sequence in range(11, 30):
+        outcome = command(session, sequence, (200, 409))
+        if 'error' in outcome:
+            assert outcome['error']['code'] in {'TELEOP_BLOCKED', 'TELEOP_INACTIVE'}
+            break
+        time.sleep(.04)
+    assert_zero()
+    fixture.scan_live = True
+    time.sleep(.1)
+
+    renew()
+    session = usable_motion()
     fixture.estop = True
     assert_zero()
     eventually(lambda: state()['safety']['estop_latched'])
@@ -192,7 +205,21 @@ def exercise(client, directory, fixture):
     lease.clear()
     lease.update(lease_fields(post('/control/leases', 201)))
     time.sleep(.2)
-    print('PASS teleop: authenticated lease, motion, release, deadman, replay, obstacle and estop', flush=True)
+    session = usable_motion()
+    expires = time.monotonic() + 3.4
+    for sequence in range(11, 100):
+        if time.monotonic() >= expires:
+            raise AssertionError('Active commands failed to expire with the lease')
+        outcome = command(session, sequence, (200, 409))
+        if 'error' in outcome:
+            assert outcome['error']['code'] == 'LEASE_EXPIRED'
+            break
+        time.sleep(.04)
+    assert_zero()
+    lease.clear()
+    lease.update(lease_fields(post('/control/leases', 201)))
+    time.sleep(.2)
+    print('PASS teleop: authentication, motion, release, expired lease, deadman, replay, obstacle, stale scan and estop', flush=True)
 
     binding = state()['localization']['binding']
     route = [dict(x_m=x, y_m=0., yaw_rad=yaw) for x, yaw in [(0., 0.), (.6, 0.), (1.2, .2)]]
