@@ -13,6 +13,7 @@ import time
 import uuid
 
 import rclpy
+from zkxs_velocity_arbiter.msg import DirectMotionGuard
 
 from client import Client
 from live_gateway import clean_identity, provision, setup_identity, stop, wait_https
@@ -50,7 +51,10 @@ def exercise(base, client, identity, vehicle):
         try:
             accepted = post(path, 202, **lease_fields, **fields)['job']
         finally:
-            post('/control/leases/' + lease['lease_id'] + '/release', 200, **lease_fields)
+            def released():
+                reply = post('/control/leases/' + lease['lease_id'] + '/release', (200, 409), **lease_fields)
+                return 'error' not in reply or reply['error']['code'] == 'LEASE_EXPIRED'
+            await_value(released, 5)
 
         def complete():
             item = client.request('GET', '/jobs/' + accepted['job_id'], 200, token=token)['job']
@@ -94,18 +98,26 @@ def exercise(base, client, identity, vehicle):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', required=True, type=Path)
-    parser.add_argument('--rig-path', required=True, type=Path)
+    parser.add_argument('--rig-path', type=Path)
     parser.add_argument('--bind', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=18466)
     parser.add_argument('--vehicle', default='zkxs-modes-test')
     parser.add_argument('--serve-s', type=int, default=0)
     parser.add_argument('--fixture-map', type=Path)
+    parser.add_argument('--fixture-guard', action='store_true')
+    parser.add_argument('--archive-only', action='store_true')
     args = parser.parse_args()
     assert args.directory.is_absolute()
     assert os.environ.get('ROS_DOMAIN_ID') in {'196', '197', '198', '199'}
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
-    sys.path.insert(0, str(args.rig_path))
-    from rig import Rig, yaml
+    import yaml
+    if not args.archive_only:
+        if args.rig_path is None:
+            parser.error('--rig-path is required for the real MOLA and Nav2 fixture')
+        sys.path.insert(0, str(args.rig_path))
+        from rig import Rig
+    elif args.serve_s <= 0:
+        parser.error('--archive-only requires a finite --serve-s duration')
 
     os.umask(0o077)
     directory = args.directory
@@ -146,6 +158,27 @@ def main():
             path.write_text(yaml.safe_dump({package: {'ros__parameters': params}}))
             return 'params_file:=' + str(path)
 
+        def gateway(enable_motion):
+            launch('zkxs_vehicle_gateway', 'gateway.launch.py', config('zkxs_vehicle_gateway',
+                   vehicle_id=args.vehicle, bind_addresses=list(dict.fromkeys(['127.0.0.1', args.bind])),
+                   port=args.port, identity_directory=str(identity), map_root=str(map_root),
+                   enable_map_management=enable_motion, enable_map_bundle_transfer=True,
+                   enable_follow_path=enable_motion))
+            client = Client(args.port, pin)
+            wait_https(client, lambda: stopping)
+            if not stopping:
+                print(f'HTTPS_READY vehicle={args.vehicle} port={args.port}', flush=True)
+            return client
+
+        if args.archive_only:
+            gateway(False)
+            deadline = time.monotonic() + args.serve_s
+            while not stopping and time.monotonic() < deadline:
+                if children[0].poll() is not None:
+                    raise RuntimeError('Archive-only gateway stopped')
+                time.sleep(.1)
+            return
+
         rclpy.init(signal_handler_options=rclpy.signals.SignalHandlerOptions.NO)
         cleanup.callback(rclpy.try_shutdown)
         node = rclpy.create_node('isolated_synthetic_mapping_io')
@@ -161,6 +194,15 @@ def main():
 
         drive = base.drive
         base.drive = DriveControls()
+        if args.fixture_guard:
+            guard_pub = node.create_publisher(DirectMotionGuard, '/control/direct_motion_guard', 1)
+
+            def publish_guard():
+                message = DirectMotionGuard(stamp=node.get_clock().now().to_msg(),
+                                            teleop_clear=not (directory / 'fixture-block').exists())
+                guard_pub.publish(message)
+
+            node.create_timer(.04, publish_guard)
         launch('track_launch', 'date_adapter.launch.py')
         launch('track_launch', 'mola.launch.py')
         grid = yaml.safe_load(Path('model/launch/track_launch/robot_core/config/function/mola_grid.yaml').read_text())
@@ -173,16 +215,11 @@ def main():
         launch('zkxs_task_executor', 'task_executor.launch.py', config('zkxs_task_executor',
                vehicle_id=args.vehicle, state_file=str(directory / 'task.cbor'),
                enable_map_management=True, enable_localization_mode_control=True,
-               enable_follow_path=True, enable_teleop=True, map_root=str(map_root)))
-        launch('zkxs_vehicle_gateway', 'gateway.launch.py', config('zkxs_vehicle_gateway',
-               vehicle_id=args.vehicle, bind_addresses=list(dict.fromkeys(['127.0.0.1', args.bind])),
-               port=args.port, identity_directory=str(identity), map_root=str(map_root),
-               enable_map_management=True, enable_map_bundle_transfer=True, enable_follow_path=True))
-        client = Client(args.port, pin)
-        wait_https(client, lambda: stopping)
+               enable_follow_path=True, enable_teleop=True, map_root=str(map_root),
+               teleop_guard_from_costmap=not args.fixture_guard))
+        client = gateway(True)
         if stopping:
             return
-        print(f'HTTPS_READY vehicle={args.vehicle} port={args.port}', flush=True)
         if not args.serve_s:
             exercise(base, client, identity, args.vehicle)
             return

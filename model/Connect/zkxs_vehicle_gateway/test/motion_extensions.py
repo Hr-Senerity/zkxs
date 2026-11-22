@@ -115,6 +115,7 @@ def exercise(client, directory, fixture):
     read = pair('observer')
     write = pair('operator', True)
     lease = {}
+    motion_revision = None
 
     def state():
         return client.request('GET', '/state', 200, token=read)
@@ -131,11 +132,14 @@ def exercise(client, directory, fixture):
         post('/control/leases/' + lease['lease_id'] + '/renew', 200)
 
     def start():
+        nonlocal motion_revision
         eventually(lambda: state()['safety']['standstill_confirmed'])
+        renew()
+        motion_revision = state()['control']['revision']
         return post('/teleop/start', 201)['teleop_id']
 
     def command(session, sequence, status=200):
-        return post('/teleop/command', status, teleop_id=session, sequence=str(sequence),
+        return post('/teleop/command', status, motion_revision, teleop_id=session, sequence=str(sequence),
                     linear_x_mps=.12, angular_z_radps=.10)
 
     def usable_motion():

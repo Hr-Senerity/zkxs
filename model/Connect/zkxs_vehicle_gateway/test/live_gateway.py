@@ -57,11 +57,11 @@ def stop(process):
         process.wait(timeout=3)
 
 
-def provision(root, terminal, role, port, allow_estop_reset=False):
+def provision(root, terminal, role, port, allow_estop_reset=False, host='127.0.0.1'):
     fd, tty = pty.openpty()
     command = ['ros2', 'run', 'zkxs_vehicle_gateway', 'gateway_identity.py',
                '--directory', str(root), 'pair', '--terminal', terminal, '--role', role,
-               '--address', f'https://127.0.0.1:{port}']
+               '--address', f'https://{host}:{port}']
     if allow_estop_reset:
         command.append('--allow-estop-reset')
     proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=tty, stderr=tty)
