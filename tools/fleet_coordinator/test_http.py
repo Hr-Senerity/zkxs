@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 from pathlib import Path
+import random
 import secrets
 import struct
 import subprocess
@@ -83,6 +84,7 @@ class Harness:
         with reply:
             raw=reply.read()
             assert reply.status==expect,(path,reply.status,raw[:350])
+            self.response_bytes=len(raw)
             return json.loads(raw) if raw else None, reply.headers.get("ETag")
 
     def post(self,path,body,**opts):
@@ -223,6 +225,29 @@ def ambiguity_and_digest(h):
     print("PASS symmetry ambiguity, bounded manual prior, shared verified archive identity")
 
 
+def verify_bandwidth(h):
+    # Deterministic synthetic occupancy load. This measures wire sizes, not a real LiDAR site's occupancy entropy.
+    for name in ("A","B"):
+        grid=preview(name,binding(name),pose())
+        width=height=500
+        rng=random.Random(name)
+        pixels=bytes(rng.choices([0,205,254],weights=[0.14,0.55,0.31],k=width*height))
+        def chunk(kind,payload):
+            return struct.pack(">I",len(payload))+kind+payload+struct.pack(">I",zlib.crc32(kind+payload))
+        rows=b"".join(b"\0"+pixels[i:i+width] for i in range(0,len(pixels),width))
+        png=(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,0,0,0,0))+
+             chunk(b"IDAT",zlib.compress(rows))+chunk(b"IEND",b""))
+        grid.update(width_px=width,height_px=height,png_base64=base64.b64encode(png).decode())
+        h.member(name,grid)
+    h.call("/snapshot")
+    full=h.response_bytes
+    _,etag=h.call("/snapshot?layers=refs")
+    refs=h.response_bytes
+    assert refs<full/10
+    h.call("/snapshot?layers=refs",headers={"If-None-Match":etag},expect=304)
+    print(f"PASS 2 x 500x500 synthetic grids: full={full} B refs={refs} B unchanged={h.response_bytes} B (HTTP bodies)")
+
+
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("exe",type=Path)
@@ -237,5 +262,11 @@ if __name__=="__main__":
         h=Harness(args.exe.resolve(),tmp)
         try:
             ambiguity_and_digest(h)
+        finally:
+            h.stop()
+    with tempfile.TemporaryDirectory() as tmp:
+        h=Harness(args.exe.resolve(),tmp)
+        try:
+            verify_bandwidth(h)
         finally:
             h.stop()
