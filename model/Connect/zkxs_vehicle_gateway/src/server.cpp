@@ -283,7 +283,16 @@ struct Https : std::enable_shared_from_this<Https>
       transfer_slot = std::make_unique<Admission>(transfers);
       beast::get_lowest_layer(stream).expires_after(60s);
     } else {
-      const auto limit = method == http::verb::post && target == "/api/v1/tasks" ? 65536u : 16384u;
+      const bool fleet = method == http::verb::put && target == "/api/v1/fleet/view";
+      if (fleet) {
+        const auto auth = message[http::field::authorization];
+        if (auto denied = api.fleet_publish_access({auth.data(), auth.size()})) {
+          respond(*denied, false, message.version());
+          return;
+        }
+      }
+      const auto limit = fleet ? Api::fleet_view_limit :
+        (method == http::verb::post && target == "/api/v1/tasks" ? 65536u : 16384u);
       if (size && *size > limit) {
         respond(api.bundle_http_error("INVALID_ARGUMENT"), false, message.version());
         return;

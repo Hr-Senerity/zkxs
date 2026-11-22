@@ -37,6 +37,8 @@ public:
   static bool bundle_route(std::string_view target);
   std::optional<Reply> bundle_access(std::string_view authorization, bool write);
   Reply bundle_http_error(const std::string & code);
+  std::optional<Reply> fleet_publish_access(std::string_view authorization);
+  static constexpr std::size_t fleet_view_limit = 8 * 1024 * 1024;
 
   struct Stream
   {
@@ -107,6 +109,10 @@ private:
     const Json & body, const Actor & actor, const std::string & id, const std::string & digest,
     std::uint64_t expected, const std::optional<Store::Row> & prior);
   Reply map_preview(const Actor & actor, std::string_view etag);
+  bool fleet_reader(const std::string & terminal) const;
+  Reply fleet_publish(std::string_view authorization, const Json & snapshot);
+  Reply fleet_read(std::string_view etag);
+  bool fleet_context_matches(const Json & context, const Json & binding) const;
   Reply transfer_bundle(std::string_view method, std::string_view target,
     std::string_view authorization, std::string_view body);
   void sync_job();
@@ -135,6 +141,12 @@ private:
   VehicleMaps maps_;
   VehicleMedia media_;
   const std::string name_, fingerprint_;
+  const std::string fleet_session_, fleet_publisher_;
+  const std::vector<std::string> fleet_readers_;
+  Json fleet_view_;
+  std::string fleet_digest_;
+  std::uint64_t fleet_leader_{}, fleet_revision_{};
+  Clock::time_point fleet_seen_{};
   std::mutex mutex_, writes_;
   std::optional<Lease> lease_;
   std::optional<RosAdapter::Binding> binding_;

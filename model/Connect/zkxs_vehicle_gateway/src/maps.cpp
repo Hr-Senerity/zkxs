@@ -56,11 +56,11 @@ Json binding_json(const Binding & frame)
 {
   if (frame.kind == Binding::SAVED_MAP) {
     return {{"kind", "saved_map"}, {"frame_id", "map"},
-      {"map_id", frame.map_id}, {"version", frame.version}};
+      {"map_id", frame.map_id}, {"version", frame.version}, {"coordinate_epoch", std::to_string(frame.coordinate_epoch)}};
   }
   if (frame.kind == Binding::LOCALIZATION_SESSION) {
     return {{"kind", "localization_session"}, {"frame_id", "map"},
-      {"localization_session_id", frame.localization_session_id}};
+      {"localization_session_id", frame.localization_session_id}, {"coordinate_epoch", std::to_string(frame.coordinate_epoch)}};
   }
   return nullptr;
 }

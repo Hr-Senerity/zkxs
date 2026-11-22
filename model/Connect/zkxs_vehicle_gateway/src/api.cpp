@@ -130,14 +130,12 @@ Json public_binding(const Binding & binding)
   if (binding.kind == Binding::SAVED_MAP && !binding.map_id.empty() && !binding.version.empty() &&
     binding.localization_session_id.empty())
   {
-    return {{"kind", "saved_map"}, {"frame_id", "map"},
-      {"map_id", binding.map_id}, {"version", binding.version}};
+    return binding_json(binding);
   }
   if (binding.kind == Binding::LOCALIZATION_SESSION && !binding.localization_session_id.empty() &&
     binding.map_id.empty() && binding.version.empty())
   {
-    return {{"kind", "localization_session"}, {"frame_id", "map"},
-      {"localization_session_id", binding.localization_session_id}};
+    return binding_json(binding);
   }
   return nullptr;
 }
@@ -149,11 +147,18 @@ Binding parse_binding(const Json & value)
     throw std::invalid_argument("Expected a map frame");
   }
   const auto kind = string(value, "kind");
-  if (kind == "saved_map" && value.size() == 4) {
+  const bool has_epoch = value.contains("coordinate_epoch");
+  if (has_epoch) {
+    result.coordinate_epoch = number(value, "coordinate_epoch");
+    if (!result.coordinate_epoch) {
+      throw std::invalid_argument("Expected a positive coordinate epoch");
+    }
+  }
+  if (kind == "saved_map" && value.size() == (has_epoch ? 5u : 4u)) {
     result.kind = Binding::SAVED_MAP;
     result.map_id = string(value, "map_id");
     result.version = string(value, "version");
-  } else if (kind == "localization_session" && value.size() == 3) {
+  } else if (kind == "localization_session" && value.size() == (has_epoch ? 4u : 3u)) {
     result.kind = Binding::LOCALIZATION_SESSION;
     result.localization_session_id = string(value, "localization_session_id");
   } else {
@@ -304,7 +309,11 @@ std::string operation_id(std::string_view path, std::string_view base, std::stri
 Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
   std::string vehicle, std::string name, std::string fingerprint)
 : vehicle_id(std::move(vehicle)), ros_(ros), store_(directory), maps_(ros), media_(ros), name_(std::move(name)),
-  fingerprint_(std::move(fingerprint)), epoch_(uuid())
+  fingerprint_(std::move(fingerprint)),
+  fleet_session_(ros.declare_parameter<std::string>("fleet_session_id", "")),
+  fleet_publisher_(ros.declare_parameter<std::string>("fleet_view_publisher", "")),
+  fleet_readers_(ros.declare_parameter<std::vector<std::string>>("fleet_view_readers", std::vector<std::string>{})),
+  epoch_(uuid())
 {
   if (!identifier(vehicle_id) || name_.empty() || name_.size() > 64) {
     throw std::invalid_argument("Invalid gateway vehicle identity");
@@ -323,12 +332,24 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
   lease_epoch_ = counter("lease_epoch");
   safety_revision_ = counter("safety_revision");
   set_counter("control_revision", control_revision_);
+  if (fleet_session_.empty() != fleet_publisher_.empty() ||
+    (!fleet_session_.empty() && (!identifier(fleet_session_) || !identifier(fleet_publisher_))) ||
+    !std::ranges::all_of(fleet_readers_, identifier)) {
+    throw std::invalid_argument("Invalid fleet session or terminal configuration");
+  }
+  if (const auto stored = store_.one("SELECT value FROM config WHERE key=?", {"fleet_view:" + fleet_session_})) {
+    const auto floor = Json::parse(stored->front());
+    fleet_leader_ = number(floor, "leader_epoch");
+    fleet_revision_ = number(floor, "revision");
+    fleet_digest_ = string(floor, "digest");
+  }
   tx.commit();
   state_ = {{"capabilities", {{"navigate_to_pose", true}, {"navigate_through_poses", true}, {"estop_reset", true},
       {"task_resume", true}, {"map_preview", maps_.enabled()},
       {"map_management", maps_.enabled()}, {"initial_pose", maps_.enabled()},
       {"map_bundle_transfer", maps_.transfer_enabled()}, {"teleop", false},
       {"localization_mode_control", false}, {"follow_path", ros_.follow_path_enabled()},
+      {"fleet_view", !fleet_session_.empty()}, {"fleet_continuous_follow", false},
       {"media_profiles", media_.profiles()}}},
     {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}};
   tick();
@@ -375,6 +396,15 @@ Reply Api::http(std::string_view method, const std::string & path,
   try {
     if ((method == "GET" || method == "PUT") && bundle_route(path)) {
       return transfer_bundle(method, path, authorization, body);
+    }
+    if (method == "PUT" && path == "/api/v1/fleet/view") {
+      if (auto denied = fleet_publish_access(authorization)) {
+        return *denied;
+      }
+      if (body.size() > fleet_view_limit) {
+        return error("INVALID_ARGUMENT");
+      }
+      return fleet_publish(authorization, Json::parse(body));
     }
     if (method == "POST") {
       parsed = Json::parse(body);
@@ -481,6 +511,12 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
     if (!actor) {
       return error("UNAUTHORIZED");
     }
+    if (method == "GET" && path == "/fleet/view") {
+      if (!fleet_reader(actor->terminal)) {
+        return error("FORBIDDEN");
+      }
+      return fleet_read(etag);
+    }
     if (method == "GET" && path == "/state") {
       return {200, snapshot()};
     }
@@ -580,6 +616,12 @@ Reply Api::install_session(const Actor & actor)
     {actor.principal, sha256(access), sha256(refresh), std::to_string(now + access_seconds),
       std::to_string(now + refresh_seconds)});
   auto permissions = Json::array({"state:read"});
+  if (fleet_reader(actor.terminal)) {
+    permissions.push_back("fleet:view:read");
+  }
+  if (!fleet_session_.empty() && actor.terminal == fleet_publisher_) {
+    permissions.push_back("fleet:view:publish");
+  }
   if (maps_.enabled() || !media_.profiles().empty()) {
     permissions.push_back("preview:read");
   }
@@ -621,6 +663,10 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
     return error("FORBIDDEN");
   }
   const auto id = request_id(body);
+  if (path.ends_with("/reference") || body.contains("continuous_reference") ||
+    (path == "/tasks" && body.value("type", "") == "continuous_follow")) {
+    return error("FEATURE_DISABLED", id);
+  }
   const bool is_lease = path == lease_path ||
     (path.starts_with("/control/leases/") && (path.ends_with("/renew") || path.ends_with("/release")));
   const bool is_task = path == "/tasks" ||
@@ -853,8 +899,14 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
       through ? RosAdapter::Mutate::Request::NAVIGATE_THROUGH_POSES :
       RosAdapter::Mutate::Request::NAVIGATE_TO_POSE;
     request.binding = parse_binding(body.at("binding"));
-    request.binding.coordinate_epoch = prior ? decimal(prior->at(1)) :
-      (binding_ ? binding_->coordinate_epoch : 0);
+    if (body.contains("fleet_context") &&
+      (!request.binding.coordinate_epoch || !fleet_context_matches(body.at("fleet_context"), body.at("binding")))) {
+      return error("STALE_FLEET_CONTEXT", id);
+    }
+    if (!request.binding.coordinate_epoch) {
+      request.binding.coordinate_epoch = prior ? decimal(prior->at(1)) :
+        (binding_ ? binding_->coordinate_epoch : 0);
+    }
     if (!prior && (!binding_ || request.binding != *binding_)) {
       return error("MAP_BINDING_MISMATCH", id, {{"current_binding", current_binding()}});
     }
@@ -1033,7 +1085,7 @@ Reply Api::map_write(std::unique_lock<std::mutex> & lock, const std::string & pa
     {"stage","QUEUED"},{"error",nullptr}};
   if (initial) {
     wire.binding = parse_binding(body.at("binding"));
-    if (binding_) {
+    if (!wire.binding.coordinate_epoch && binding_) {
       wire.binding.coordinate_epoch = binding_->coordinate_epoch;
     }
     if (!prior && (!binding_ || wire.binding != *binding_ || binding_->kind != wire.binding.SAVED_MAP)) {
@@ -1137,6 +1189,110 @@ bool Api::consume_media(const std::string & principal, std::size_t count)
   peer.bytes += count;
   vehicle_budget_.bytes += count;
   return true;
+}
+
+bool Api::fleet_reader(const std::string & terminal) const
+{
+  return !fleet_session_.empty() && (terminal == fleet_publisher_ ||
+    std::ranges::find(fleet_readers_, terminal) != fleet_readers_.end());
+}
+
+std::optional<Reply> Api::fleet_publish_access(std::string_view authorization)
+{
+  std::lock_guard lock(mutex_);
+  const auto actor = authenticate(bearer(authorization));
+  if (!actor) {
+    return error("UNAUTHORIZED");
+  }
+  if (fleet_session_.empty() || actor->terminal != fleet_publisher_) {
+    return error("FORBIDDEN");
+  }
+  return std::nullopt;
+}
+
+Reply Api::fleet_publish(std::string_view authorization, const Json & snapshot)
+{
+  std::lock_guard serial(writes_);
+  std::lock_guard lock(mutex_);
+  const auto actor = authenticate(bearer(authorization));
+  if (!actor) {
+    return error("UNAUTHORIZED");
+  }
+  if (fleet_session_.empty() || actor->terminal != fleet_publisher_ ||
+    string(snapshot, "fleet_session_id") != fleet_session_) {
+    return error("FORBIDDEN");
+  }
+  const auto leader = number(snapshot, "leader_epoch");
+  const auto revision = number(snapshot, "revision");
+  const auto & view = snapshot.at("view");
+  number(view, "reference_version");
+  const auto & members = view.at("members");
+  if (!leader || !members.is_array() || members.size() > 64 || snapshot.size() != 4) {
+    return error("INVALID_ARGUMENT");
+  }
+  std::vector<std::string> ids;
+  for (const auto & member : members) {
+    const auto key = string(member, "vehicle_id");
+    if (!identifier(key) || !member.at("online").is_boolean() ||
+      !member.at("registration").is_object() || std::ranges::find(ids, key) != ids.end()) {
+      return error("INVALID_ARGUMENT");
+    }
+    ids.push_back(key);
+  }
+  const auto digest = sha256(snapshot.dump());
+  if (!fleet_digest_.empty() && (leader < fleet_leader_ ||
+    (leader == fleet_leader_ && (revision < fleet_revision_ ||
+    (revision == fleet_revision_ && digest != fleet_digest_))))) {
+    return error("STALE_FLEET_CONTEXT");
+  }
+  if (digest != fleet_digest_) {
+    const Json floor = {{"leader_epoch",std::to_string(leader)}, {"revision",std::to_string(revision)}, {"digest",digest}};
+    store_.execute("INSERT OR REPLACE INTO config(key,value) VALUES(?,?)",
+      {"fleet_view:" + fleet_session_, floor.dump()});
+  }
+  fleet_view_ = snapshot;
+  fleet_leader_ = leader;
+  fleet_revision_ = revision;
+  fleet_digest_ = digest;
+  fleet_seen_ = Clock::now();
+  return {200, {{"fleet_session_id",fleet_session_},{"leader_epoch",std::to_string(leader)},
+    {"revision",std::to_string(revision)}}};
+}
+
+Reply Api::fleet_read(std::string_view etag)
+{
+  if (fleet_view_.is_null()) {
+    return {204,nullptr};
+  }
+  const bool stale = Clock::now() - fleet_seen_ >= 3s;
+  const auto tag = "\"" + fleet_digest_ + (stale ? "-stale\"" : "-live\"");
+  if (tag == etag) {
+    return {304,nullptr,tag};
+  }
+  auto reply = fleet_view_;
+  reply["stale"] = stale;
+  return {200,std::move(reply),tag};
+}
+
+bool Api::fleet_context_matches(const Json & context, const Json & binding) const
+{
+  if (fleet_view_.is_null() || Clock::now() - fleet_seen_ >= 3s ||
+    string(context, "fleet_session_id") != fleet_session_ || number(context,"leader_epoch") != fleet_leader_) {
+    return false;
+  }
+  const auto & view = fleet_view_.at("view");
+  if (context.at("reference_version") != view.at("reference_version")) {
+    return false;
+  }
+  for (const auto & member : view.at("members")) {
+    if (member.at("vehicle_id") == vehicle_id) {
+      const auto & registration = member.at("registration");
+      return member.at("online") == true && member.at("binding") == binding &&
+        registration.at("status") == "VALID" &&
+        registration.at("registration_revision") == context.at("registration_revision");
+    }
+  }
+  return false;
 }
 
 Reply Api::map_preview(const Actor & actor, std::string_view etag)
