@@ -112,6 +112,7 @@ def main():
     parser.add_argument('--fixture-map', type=Path)
     parser.add_argument('--fixture-guard', action='store_true')
     parser.add_argument('--archive-only', action='store_true')
+    parser.add_argument('--resume-fixture', action='store_true')
     args = parser.parse_args()
     assert args.directory.is_absolute()
     assert os.environ.get('ROS_DOMAIN_ID') in {'195', '196', '197', '198', '199'}
@@ -127,7 +128,11 @@ def main():
 
     os.umask(0o077)
     directory = args.directory
-    directory.mkdir(mode=0o700)
+    if args.resume_fixture:
+        if not args.serve_s or not directory.is_dir() or directory.is_symlink() or args.fixture_map:
+            parser.error('Resume requires an existing isolated serve directory and identity')
+    else:
+        directory.mkdir(mode=0o700)
     map_root = directory / 'maps'
     if args.fixture_map:
         shutil.copytree(args.fixture_map, map_root / args.fixture_map.parent.name / args.fixture_map.name)
@@ -141,8 +146,14 @@ def main():
     signal.signal(signal.SIGTERM, stop_requested)
     signal.signal(signal.SIGINT, stop_requested)
     with ExitStack() as cleanup:
-        pin = setup_identity(identity, args.bind)
-        (directory / 'fingerprint').write_text(pin + '\n')
+        if args.resume_fixture:
+            pin = (directory / 'fingerprint').read_text().strip()
+            old_log = directory / 'process.log'
+            if old_log.exists():
+                old_log.rename(directory / f'process-before-restart-{time.time_ns()}.log')
+        else:
+            pin = setup_identity(identity, args.bind)
+            (directory / 'fingerprint').write_text(pin + '\n')
         cleanup.callback(clean_identity, identity)
         log = cleanup.enter_context((directory / 'process.log').open('w'))
         children = []
