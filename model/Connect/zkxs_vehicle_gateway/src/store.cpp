@@ -74,6 +74,13 @@ Store::Store(const std::filesystem::path & directory)
     "role TEXT NOT NULL, expires INTEGER NOT NULL)");
   execute("CREATE TABLE IF NOT EXISTS pairings (principal TEXT PRIMARY KEY, terminal TEXT NOT NULL UNIQUE, "
     "role TEXT NOT NULL)");
+  // Existing pairings and outstanding tickets never acquire this new permission implicitly.
+  if (!one("SELECT 1 FROM pragma_table_info('tickets') WHERE name='estop_reset'")) {
+    execute("ALTER TABLE tickets ADD COLUMN estop_reset INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!one("SELECT 1 FROM pragma_table_info('pairings') WHERE name='estop_reset'")) {
+    execute("ALTER TABLE pairings ADD COLUMN estop_reset INTEGER NOT NULL DEFAULT 0");
+  }
   execute("CREATE TABLE IF NOT EXISTS sessions (principal TEXT PRIMARY KEY REFERENCES pairings ON DELETE CASCADE, "
     "access TEXT UNIQUE NOT NULL, refresh TEXT UNIQUE NOT NULL, access_until INTEGER NOT NULL, "
     "refresh_until INTEGER NOT NULL)");

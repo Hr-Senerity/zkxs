@@ -9,6 +9,7 @@
 #include "zkxs_task_executor/journal.hpp"
 #include "zkxs_task_executor/msg/control_lease.hpp"
 #include "zkxs_task_executor/msg/readiness.hpp"
+#include "zkxs_task_executor/msg/task_view.hpp"
 #include "zkxs_task_executor/srv/get_task.hpp"
 #include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
 #include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
@@ -76,6 +77,8 @@ private:
   bool save();
   void transition(uint8_t status, const char * reason, bool record = true);
   void publish();
+  void publish_view(bool task_changed = false);
+  const char * resume_error(const Task & selected) const;
   Task & task();
   const Task & task() const;
 
@@ -94,6 +97,8 @@ private:
   rclcpp_action::Client<Nav>::SharedPtr nav_;
   rclcpp::Publisher<Authorization>::SharedPtr authorization_;
   rclcpp::Publisher<Task>::SharedPtr status_;
+  rclcpp::Publisher<msg::TaskView>::SharedPtr view_;
+  std::string last_resume_block_;
   rclcpp::Subscription<msg::Readiness>::SharedPtr readiness_sub_;
   rclcpp::Subscription<msg::ControlLease>::SharedPtr lease_sub_;
   rclcpp::Subscription<Drive>::SharedPtr drive_sub_;

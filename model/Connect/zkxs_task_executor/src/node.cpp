@@ -82,6 +82,8 @@ TaskExecutor::TaskExecutor()
   nav_ = rclcpp_action::create_client<Nav>(this, "/navigate_to_pose");
   authorization_ = create_publisher<Authorization>("/control/speed_authorization", reliable);
   status_ = create_publisher<Task>("/task_executor/status", rclcpp::QoS(1).reliable().transient_local());
+  view_ = create_publisher<msg::TaskView>(
+    "/task_executor/view", rclcpp::QoS(64).reliable().transient_local());
   readiness_sub_ = create_subscription<msg::Readiness>(
     "/task_executor/readiness", reliable, [this](msg::Readiness::ConstSharedPtr data) {
       if (readiness_ && data->binding.coordinate_epoch < readiness_->message.binding.coordinate_epoch) {
@@ -124,7 +126,10 @@ TaskExecutor::TaskExecutor()
   } else {
     publish();
   }
-  timer_ = create_wall_timer(Millis(100), [this] {tick();});
+  timer_ = create_wall_timer(Millis(100), [this] {
+      tick();
+      publish_view();
+    });
 }
 
 TaskExecutor::Millis TaskExecutor::duration(const char * name, int64_t fallback, int64_t maximum)
@@ -176,6 +181,24 @@ void TaskExecutor::publish()
 {
   if (!journal_.latest_id.empty()) {
     status_->publish(task());
+    publish_view(true);
+  }
+}
+
+void TaskExecutor::publish_view(bool task_changed)
+{
+  if (journal_.latest_id.empty()) {
+    return;
+  }
+  const auto reason = resume_error(task());
+  const std::string current = reason ? reason : "";
+  if (task_changed || current != last_resume_block_) {
+    last_resume_block_ = current;
+    msg::TaskView view;
+    view.task = task();
+    view.resume_allowed = !reason;
+    view.resume_block_reason = current;
+    view_->publish(view);
   }
 }
 
@@ -498,6 +521,45 @@ const char * TaskExecutor::start_error(const msg::MapBinding & binding) const
   return nullptr;
 }
 
+const char * TaskExecutor::resume_error(const Task & selected) const
+{
+  if (storage_failed_ || recovery_required_) {
+    return storage_failed_ ? "STORAGE_FAILED" : "RECOVERY_REQUIRED";
+  }
+  if (selected.task_id != journal_.latest_id || selected.status != Task::WAIT_ESTOP || !attempt_) {
+    return "TASK_NOT_WAITING_ESTOP";
+  }
+  if (!fresh(drive_, drive_timeout_) || !fresh(arbiter_, drive_timeout_) ||
+    !arbiter_->message.health_fresh)
+  {
+    return "DRIVE_FEEDBACK_STALE";
+  }
+  if (drive_->message.emergency_stop) {
+    return "ESTOP_ACTIVE";
+  }
+  if (arbiter_->message.estop_latched) {
+    return "ESTOP_LATCHED";
+  }
+  if (!drive_->message.healthy) {
+    return "DRIVE_UNAVAILABLE";
+  }
+  if (const auto error = readiness_error(selected.binding)) {
+    return error;
+  }
+  if (!attempt_->settled) {
+    return "WAITING_FOR_GOAL_TERMINATION";
+  }
+  if (!accepted_arbiter(attempt_->revoke) || attempt_->zero_confirm_ns == 0) {
+    return "WAITING_FOR_LOCK_ZERO";
+  }
+  if (!stopped() || !arbiter_->message.standstill_confirmed ||
+    stamp_ns(drive_->message.stamp) <= attempt_->zero_confirm_ns)
+  {
+    return "WAITING_FOR_STANDSTILL";
+  }
+  return nullptr;
+}
+
 bool TaskExecutor::lease_matches(const Mutate::Request & req) const
 {
   return fresh(lease_, lease_timeout_) && lease_->message.active && req.lease_epoch > 0 &&
@@ -512,6 +574,9 @@ void TaskExecutor::get(const Get::Request & req, Get::Response & out) const
   out.found = req.vehicle_id == vehicle_id_ && item != journal_.tasks.end();
   if (out.found) {
     out.task = item->second;
+    const auto reason = resume_error(out.task);
+    out.resume_allowed = !reason;
+    out.resume_block_reason = reason ? reason : "";
   } else {
     out.error_code = "NOT_FOUND";
   }
@@ -617,15 +682,7 @@ void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
         start_stop(Task::CANCELED, "CANCEL_REQUESTED", false);
       }
     } else if (req.operation == Request::RESUME) {
-      if (selected.task_id != journal_.latest_id || selected.status != Task::WAIT_ESTOP ||
-        !attempt_ || !attempt_->settled || !accepted_arbiter(attempt_->revoke) ||
-        attempt_->zero_confirm_ns == 0 ||
-        stamp_ns(drive_ ? drive_->message.stamp : builtin_interfaces::msg::Time{}) <= attempt_->zero_confirm_ns)
-      {
-        out.error_code = "NOT_READY";
-        return;
-      }
-      if (const auto error = start_error(selected.binding)) {
+      if (const auto error = resume_error(selected)) {
         out.error_code = error;
         return;
       }

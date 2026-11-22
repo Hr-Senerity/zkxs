@@ -15,6 +15,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/DirectMotionGuard.msg"
   "msg/DriveSafety.msg"
   "msg/SpeedAuthorization.msg"
+  "srv/ResetEstop.srv"
   DEPENDENCIES builtin_interfaces geometry_msgs)
 ament_export_dependencies(rosidl_default_runtime)
 

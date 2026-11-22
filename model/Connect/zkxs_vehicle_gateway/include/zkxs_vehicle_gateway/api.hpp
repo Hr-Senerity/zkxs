@@ -51,6 +51,7 @@ private:
   struct Actor
   {
     std::string principal, terminal, role;
+    bool estop_reset;
   };
   struct Lease
   {
@@ -78,6 +79,9 @@ private:
     const Json & body, const Actor & actor, const std::string & id,
     const std::string & digest, std::uint64_t expected, const std::optional<Store::Row> & prior);
   Reply get_task(const std::string & id);
+  Reply reset_write(std::unique_lock<std::mutex> & lock, const Json & body, const Actor & actor,
+    const std::string & id, const std::string & digest, std::uint64_t expected,
+    const std::optional<Store::Row> & prior);
 
   void read_binding(const RosAdapter::State & state);
   void expire();
@@ -86,6 +90,7 @@ private:
   std::uint64_t counter(const char * key);
   void publish_lease();
   void reconcile();
+  Json update_safety(const RosAdapter::State & sample);
   void delta(Json replace, Json task = nullptr);
   Json control() const;
   Json snapshot() const;
@@ -100,6 +105,7 @@ private:
   std::optional<Lease> lease_;
   std::optional<RosAdapter::Binding> binding_;
   std::uint64_t control_revision_{}, lease_epoch_{}, safety_revision_{};
+  std::uint64_t safety_generation_{};
   std::uint64_t revision_{}, pose_seq_{}, speed_seq_{};
   std::string epoch_;
   std::deque<Change> history_;

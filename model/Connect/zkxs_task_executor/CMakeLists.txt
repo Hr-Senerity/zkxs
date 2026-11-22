@@ -8,7 +8,7 @@ foreach(dependency IN LISTS dependencies)
   find_package(${dependency} REQUIRED)
 endforeach()
 rosidl_generate_interfaces(${PROJECT_NAME}
-  "msg/MapBinding.msg" "msg/Readiness.msg" "msg/ControlLease.msg" "msg/TaskStatus.msg"
+  "msg/MapBinding.msg" "msg/Readiness.msg" "msg/ControlLease.msg" "msg/TaskStatus.msg" "msg/TaskView.msg"
   "srv/MutateTask.srv" "srv/GetTask.srv" DEPENDENCIES builtin_interfaces)
 ament_export_dependencies(rosidl_default_runtime)
 rosidl_get_typesupport_target(typesupport ${PROJECT_NAME} rosidl_typesupport_cpp)

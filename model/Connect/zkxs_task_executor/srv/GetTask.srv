@@ -5,3 +5,5 @@ string task_id
 bool found
 string error_code
 zkxs_task_executor/TaskStatus task
+bool resume_allowed
+string resume_block_reason

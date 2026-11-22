@@ -25,6 +25,7 @@ constexpr int refresh_seconds = 604800;
 constexpr int request_window = 24 * 3600;
 constexpr char prefix[] = "/api/v1";
 constexpr char lease_path[] = "/control/leases";
+constexpr char reset_path[] = "/safety/estop/reset";
 
 std::int64_t seconds_now()
 {
@@ -191,7 +192,8 @@ Json velocity_source(std::uint8_t source)
   }
 }
 
-Json task_json(const Task & task)
+Json task_json(const Task & task, bool resume_allowed = false,
+  std::string_view resume_block_reason = "TASK_NOT_WAITING_ESTOP")
 {
   const auto status = task_status(task.status);
   Json error = nullptr, feedback = nullptr, result = nullptr;
@@ -199,6 +201,10 @@ Json task_json(const Task & task)
     task.reason == "RECOVERY_REQUIRED")
   {
     error = {{"code", task.reason}, {"message", task.reason}, {"retryable", false}};
+    if (task.nav2_error_code || !task.nav2_error_message.empty()) {
+      error["details"] = {{"nav2_error_code", task.nav2_error_code},
+        {"nav2_error_message", task.nav2_error_message}};
+    }
   }
   if (task.has_feedback) {
     feedback = {{"distance_remaining_m", task.distance_remaining_m}, {"eta_s", task.eta_s},
@@ -211,7 +217,9 @@ Json task_json(const Task & task)
     {"type", "navigate_to_pose"}, {"execution_epoch", std::to_string(task.execution_epoch)},
     {"binding", public_binding(task.binding)}, {"updated_at", datetime(task.updated_at)},
     {"goal", {{"x_m", task.x_m}, {"y_m", task.y_m}, {"yaw_rad", task.yaw_rad}}},
-    {"feedback", feedback}, {"result", result}, {"error", error}};
+    {"feedback", feedback}, {"result", result}, {"error", error}, {"reason", task.reason},
+    {"resume_allowed", resume_allowed},
+    {"resume_block_reason", resume_allowed ? Json(nullptr) : Json(resume_block_reason)}};
 }
 
 std::string bearer(std::string_view field)
@@ -266,9 +274,11 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
   }
   control_revision_ = counter("control_revision") + 1;
   lease_epoch_ = counter("lease_epoch");
+  safety_revision_ = counter("safety_revision");
   set_counter("control_revision", control_revision_);
   tx.commit();
-  state_ = {{"capabilities", {{"navigate_to_pose", true}, {"map_preview", false},
+  state_ = {{"capabilities", {{"navigate_to_pose", true}, {"estop_reset", true},
+      {"task_resume", true}, {"map_preview", false},
       {"media_profiles", Json::array()}}},
     {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}};
   tick();
@@ -296,9 +306,10 @@ Reply Api::error(const std::string & code, const std::string & id, Json details)
   else if (code == "QUOTA_EXCEEDED") {status = 429;}
   else if (code == "TIMEOUT") {status = 504;}
   else if (code == "NOT_READY" || code == "UPSTREAM_FAILED" || code == "STORAGE_FAILED" ||
-    code == "RECOVERY_REQUIRED") {status = 503;}
+    code == "RECOVERY_REQUIRED" || code == "RESET_UNCONFIRMED") {status = 503;}
   Json body = {{"vehicle_id", vehicle_id}, {"error", {{"code", code}, {"message", code},
-      {"retryable", status == 503 || status == 504}, {"details", std::move(details)}}}};
+      {"retryable", (status == 503 || status == 504) && code != "RECOVERY_REQUIRED" &&
+        code != "RESET_UNCONFIRMED"}, {"details", std::move(details)}}}};
   if (!id.empty()) {
     body["request_id"] = id;
   }
@@ -375,19 +386,21 @@ Reply Api::pair(const Json & body)
   const auto digest = sha256(code);
   const auto now = std::to_string(seconds_now());
   const auto ticket = store_.one(
-    "SELECT role FROM tickets WHERE digest=? AND terminal=? AND expires>?", {digest, terminal_id, now});
+    "SELECT role,estop_reset FROM tickets WHERE digest=? AND terminal=? AND expires>?",
+    {digest, terminal_id, now});
   if (!ticket) {
     return error("UNAUTHORIZED");
   }
   if (store_.one("SELECT count(*) FROM pairings")->front() == "64") {
     return error("QUOTA_EXCEEDED");
   }
-  const Actor actor{uuid(), terminal_id, ticket->front()};
+  const Actor actor{uuid(), terminal_id, ticket->front(), ticket->at(1) == "1"};
   if (actor.role != "observer" && actor.role != "operator") {
     return error("FORBIDDEN");
   }
   store_.execute("DELETE FROM tickets WHERE digest=?", {digest});
-  store_.execute("INSERT INTO pairings VALUES (?,?,?)", {actor.principal, actor.terminal, actor.role});
+  store_.execute("INSERT INTO pairings (principal,terminal,role,estop_reset) VALUES (?,?,?,?)",
+    {actor.principal, actor.terminal, actor.role, actor.estop_reset ? "1" : "0"});
   auto reply = install_session(actor);
   tx.commit();
   return reply;
@@ -403,13 +416,13 @@ Reply Api::refresh(const Json & body)
     return error("UNAUTHORIZED");
   }
   Transaction tx(store_);
-  const auto row = store_.one("SELECT p.principal,p.terminal,p.role FROM pairings p "
+  const auto row = store_.one("SELECT p.principal,p.terminal,p.role,p.estop_reset FROM pairings p "
     "JOIN sessions s ON p.principal=s.principal WHERE s.refresh=? AND s.refresh_until>?",
     {sha256(refresh), std::to_string(seconds_now())});
   if (!row) {
     return error("UNAUTHORIZED");
   }
-  auto reply = install_session({(*row)[0], (*row)[1], (*row)[2]});
+  auto reply = install_session({(*row)[0], (*row)[1], (*row)[2], (*row)[3] == "1"});
   tx.commit();
   return reply;
 }
@@ -427,6 +440,9 @@ Reply Api::install_session(const Actor & actor)
   auto permissions = Json::array({"state:read"});
   if (actor.role == "operator") {
     permissions.push_back("task:write");
+    if (actor.estop_reset) {
+      permissions.push_back("estop:reset");
+    }
   }
   return {200, {{"vehicle_id", vehicle_id}, {"terminal_id", actor.terminal}, {"role", actor.role},
       {"permissions", permissions}, {"tls_fingerprint", fingerprint_}, {"access_token", access},
@@ -439,13 +455,13 @@ std::optional<Api::Actor> Api::authenticate(const std::string & token_hash)
   if (token_hash.empty()) {
     return std::nullopt;
   }
-  const auto found = store_.one("SELECT p.principal,p.terminal,p.role FROM pairings p "
+  const auto found = store_.one("SELECT p.principal,p.terminal,p.role,p.estop_reset FROM pairings p "
     "JOIN sessions s ON p.principal=s.principal WHERE s.access=? AND s.access_until>?",
     {token_hash, std::to_string(seconds_now())});
   if (!found) {
     return std::nullopt;
   }
-  return Actor{(*found)[0], (*found)[1], (*found)[2]};
+  return Actor{(*found)[0], (*found)[1], (*found)[2], (*found)[3] == "1"};
 }
 
 Reply Api::write(const std::string & path, const Json & body, const std::string & token)
@@ -462,9 +478,14 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   const auto id = request_id(body);
   const bool is_lease = path == lease_path ||
     (path.starts_with("/control/leases/") && (path.ends_with("/renew") || path.ends_with("/release")));
-  const bool is_task = path == "/tasks" || (path.starts_with("/tasks/") && path.ends_with("/cancel"));
-  if (!is_lease && !is_task) {
+  const bool is_task = path == "/tasks" ||
+    (path.starts_with("/tasks/") && (path.ends_with("/cancel") || path.ends_with("/resume")));
+  const bool is_reset = path == reset_path;
+  if (!is_lease && !is_task && !is_reset) {
     return error("NOT_FOUND", id);
+  }
+  if (is_reset && !actor->estop_reset) {
+    return error("FORBIDDEN", id);
   }
   auto normalized = body;
   normalized["request_id"] = id;
@@ -486,7 +507,12 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
       return error("ID_CONFLICT", id);
     }
     if (prior->at(2) != "0") {
-      return {static_cast<unsigned>(decimal(prior->at(2))), Json::parse(prior->at(3))};
+      auto response = Json::parse(prior->at(3));
+      if (response.contains("task") && !response["task"].contains("resume_allowed")) {
+        response["task"]["resume_allowed"] = false;
+        response["task"]["resume_block_reason"] = "TASK_NOT_WAITING_ESTOP";
+      }
+      return {static_cast<unsigned>(decimal(prior->at(2))), std::move(response)};
     }
   } else if (decimal(store_.one("SELECT count(*) FROM requests")->front()) >= 16384) {
     return error("QUOTA_EXCEEDED", id);
@@ -499,6 +525,9 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   expire();
   if (is_lease) {
     return lease_write(path, body, *actor, id, digest, expected);
+  }
+  if (is_reset) {
+    return reset_write(lock, body, *actor, id, digest, expected, prior);
   }
   return task_write(lock, path, body, *actor, id, digest, expected, prior);
 }
@@ -602,7 +631,10 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
       return error("INVALID_ARGUMENT", id);
     }
   } else {
-    request.task_id = operation_id(path, "/tasks/", "/cancel");
+    const bool resume = path.ends_with("/resume");
+    request.operation = resume ? RosAdapter::Mutate::Request::RESUME :
+      RosAdapter::Mutate::Request::CANCEL;
+    request.task_id = operation_id(path, "/tasks/", resume ? "/resume" : "/cancel");
   }
   if (!ros_.mutate_ready()) {
     return error("NOT_READY", id);
@@ -665,7 +697,52 @@ Reply Api::get_task(const std::string & id)
   if (!answer->found) {
     return error("NOT_FOUND");
   }
-  return {200, {{"vehicle_id", vehicle_id}, {"task", task_json(answer->task)}}};
+  return {200, {{"vehicle_id", vehicle_id},
+      {"task", task_json(answer->task, answer->resume_allowed, answer->resume_block_reason)}}};
+}
+
+Reply Api::reset_write(std::unique_lock<std::mutex> & lock, const Json & body, const Actor & actor,
+  const std::string & id, const std::string & digest, std::uint64_t expected,
+  const std::optional<Store::Row> & prior)
+{
+  const auto sample = ros_.sample();
+  auto safety = update_safety(sample);
+  if (!state_.contains("safety") || state_.at("safety") != safety) {
+    delta({{"safety", safety}});
+  }
+  if (prior) {
+    // An interrupted reset may have reached the arbiter. Retrying it could clear a new stop.
+    return error("RESET_UNCONFIRMED", id, {{"safety", safety}});
+  }
+  if (!held(actor, body)) {
+    return error("LEASE_EXPIRED", id);
+  }
+  if (expected != safety_revision_) {
+    return error("STALE_REVISION", id, {{"safety", safety}});
+  }
+  if (!safety.at("drive_feedback_fresh").get<bool>()) {
+    return error("DRIVE_FEEDBACK_STALE", id, {{"safety", safety}});
+  }
+  if (!ros_.reset_ready()) {
+    return error("NOT_READY", id);
+  }
+  const auto generation = sample.arbiter->estop_generation;
+  store_.execute("INSERT INTO requests VALUES (?,?,?,'reset',0,'',?)",
+    {actor.principal, id, digest, std::to_string(seconds_now())});
+  lock.unlock();
+  auto answer = ros_.reset_estop(generation);
+  lock.lock();
+
+  safety = update_safety(ros_.sample());
+  if (state_.at("safety") != safety) {
+    delta({{"safety", safety}});
+  }
+  const auto reply = answer && answer->success ?
+    Reply{200, {{"vehicle_id", vehicle_id}, {"safety", safety}}} :
+    error(answer ? answer->error_code : "RESET_UNCONFIRMED", id, {{"safety", safety}});
+  store_.execute("UPDATE requests SET status=?, response=? WHERE principal=? AND id=?",
+    {std::to_string(reply.status), reply.body.dump(), actor.principal, id});
+  return reply;
 }
 
 void Api::expire()
@@ -735,6 +812,35 @@ void Api::tick()
   }
 }
 
+Json Api::update_safety(const RosAdapter::State & sample)
+{
+  auto fresh = [this](const auto & value, auto threshold) {
+      if (!value) {
+        return false;
+      }
+      const auto age = ros_.age_ms(value->stamp);
+      return age && *age <= threshold;
+    };
+  const bool drive_fresh = fresh(sample.drive, 250);
+  const bool arbiter_fresh = fresh(sample.arbiter, 250);
+  const bool safe_fresh = drive_fresh && arbiter_fresh && sample.arbiter->health_fresh;
+  const auto source = arbiter_fresh ? velocity_source(sample.arbiter->source) : Json(nullptr);
+  Json safety = {{"estop_active", safe_fresh ? Json(sample.arbiter->estop_active) : Json(nullptr)},
+    {"estop_latched", safe_fresh ? Json(sample.arbiter->estop_latched) : Json(nullptr)},
+    {"standstill_confirmed", safe_fresh ? Json(sample.arbiter->standstill_confirmed) : Json(nullptr)},
+    {"drive_feedback_fresh", safe_fresh}, {"velocity_source", source}};
+  safety["revision"] = std::to_string(safety_revision_);
+  const auto generation = sample.arbiter ? sample.arbiter->estop_generation : 0;
+  if (!state_.contains("safety") || safety != state_.at("safety") ||
+    generation != safety_generation_)
+  {
+    set_counter("safety_revision", safety_revision_ + 1);
+    safety["revision"] = std::to_string(++safety_revision_);
+    safety_generation_ = generation;
+  }
+  return safety;
+}
+
 void Api::reconcile()
 {
   auto sample = ros_.sample(true);
@@ -745,28 +851,14 @@ void Api::reconcile()
     revision_ = 0;
     history_.clear();
   }
-  auto fresh = [this](const auto & value, auto threshold) {
-      if (!value) {
-        return false;
-      }
-      const auto age = ros_.age_ms(value->stamp);
-      return age && *age <= threshold;
-    };
-  const bool ready_fresh = fresh(sample.ready, 800) && !current_binding().is_null();
+  const auto ready_age = sample.ready ? ros_.age_ms(sample.ready->stamp) : std::nullopt;
+  const auto drive_age = sample.drive ? ros_.age_ms(sample.drive->stamp) : std::nullopt;
+  const bool ready_fresh = ready_age && *ready_age <= 800 && !current_binding().is_null();
   const bool ready = ready_fresh && sample.ready->localization_ready && sample.ready->tf_ready;
   const bool navigation = ready && sample.ready->costmap_ready && sample.ready->navigation_ready;
-  const bool drive_fresh = fresh(sample.drive, 250);
-  const bool arbiter_fresh = fresh(sample.arbiter, 250);
-  const bool safe_fresh = drive_fresh && arbiter_fresh && sample.arbiter->health_fresh;
-  const auto source = arbiter_fresh ? velocity_source(sample.arbiter->source) : Json(nullptr);
-  Json safety = {{"estop_active", safe_fresh ? Json(sample.drive->emergency_stop) : Json(nullptr)},
-    {"estop_latched", safe_fresh ? Json(sample.arbiter->estop_latched) : Json(nullptr)},
-    {"standstill_confirmed", safe_fresh ? Json(sample.arbiter->standstill_confirmed) : Json(nullptr)},
-    {"drive_feedback_fresh", safe_fresh}, {"velocity_source", source}};
-  safety["revision"] = std::to_string(safety_revision_);
-  if (!state_.contains("safety") || safety != state_.at("safety")) {
-    safety["revision"] = std::to_string(++safety_revision_);
-  }
+  const bool drive_fresh = drive_age && *drive_age <= 250;
+  const auto safety = update_safety(sample);
+  const bool safe_fresh = safety.at("drive_feedback_fresh").get<bool>();
   Json replace = Json::object();
   const Json localization = {{"ready", ready}, {"binding", ready_fresh ? current_binding() : Json(nullptr)},
     {"confidence", nullptr}, {"rtk_mode", nullptr}};
@@ -797,11 +889,12 @@ void Api::reconcile()
   if (sample.events_lost && sample.task) {
     sample.updates = {*sample.task};
   }
-  for (const auto & item : sample.updates) {
+  for (const auto & view : sample.updates) {
+    const auto & item = view.task;
     if (item.vehicle_id != vehicle_id) {
       continue;
     }
-    auto detail = task_json(item);
+    auto detail = task_json(item, view.resume_allowed, view.resume_block_reason);
     if (latest_task_ != detail) {
       latest_task_ = detail;
       Json active = {{"active_task", terminal(item) ? Json(nullptr) : detail}};

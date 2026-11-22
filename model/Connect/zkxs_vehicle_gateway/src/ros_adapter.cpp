@@ -83,8 +83,8 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
         update_odom(state_.pose, *incoming);
       }
     });
-  task_ = create_subscription<Task>("/task_executor/status",
-    rclcpp::QoS(64).reliable().transient_local(), [this](Task::ConstSharedPtr incoming) {
+  task_ = create_subscription<TaskView>("/task_executor/view",
+    rclcpp::QoS(64).reliable().transient_local(), [this](TaskView::ConstSharedPtr incoming) {
       std::lock_guard lock(mutex_);
       state_.task = *incoming;
       if (state_.updates.size() == 256) {
@@ -96,6 +96,7 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
   leases_ = create_publisher<Lease>("/task_executor/control_lease", rclcpp::QoS(1).reliable());
   mutate_ = create_client<Mutate>("/zkxs_task_executor/mutate");
   get_ = create_client<Get>("/zkxs_task_executor/get");
+  reset_ = create_client<Reset>("/control/reset_estop_checked");
 }
 
 RosAdapter::State RosAdapter::sample(bool drain_updates)
@@ -149,4 +150,18 @@ std::shared_ptr<RosAdapter::Get::Response> RosAdapter::get(
 }
 
 bool RosAdapter::mutate_ready() const {return mutate_->service_is_ready();}
+
+bool RosAdapter::reset_ready() const {return reset_->service_is_ready();}
+
+std::shared_ptr<RosAdapter::Reset::Response> RosAdapter::reset_estop(std::uint64_t generation)
+{
+  Reset::Request request;
+  request.expected_estop_generation = generation;
+  auto response = call<Reset>(*reset_, request);
+  if (response) {
+    std::lock_guard lock(mutex_);
+    update(state_.arbiter, response->status);
+  }
+  return response;
+}
 }

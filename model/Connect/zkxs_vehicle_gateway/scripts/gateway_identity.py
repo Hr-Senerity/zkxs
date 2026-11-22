@@ -23,9 +23,13 @@ def main():
     pair.add_argument('--terminal', required=True)
     pair.add_argument('--address', required=True, help='HTTPS origin of the vehicle')
     pair.add_argument('--role', choices=('observer', 'operator'), default='observer')
+    pair.add_argument('--allow-estop-reset', action='store_true',
+                      help='Explicitly grant an operator permission to reset a released emergency stop')
     revoke = command.add_parser('revoke')
     revoke.add_argument('--terminal', required=True)
     args = parser.parse_args()
+    if args.command == 'pair' and args.allow_estop_reset and args.role != 'operator':
+        parser.error('Emergency stop reset requires the operator role')
     if not re.fullmatch(r'[a-zA-Z0-9_.-]{1,64}', args.terminal):
         parser.error('Invalid terminal ID')
     info = args.directory.lstat()
@@ -54,8 +58,9 @@ def main():
         conn.execute('DELETE FROM tickets WHERE expires<=? OR terminal=?', (now, args.terminal))
         if conn.execute('SELECT count(*) FROM tickets').fetchone()[0] >= 64:
             parser.error('Pairing ticket quota reached')
-        conn.execute('INSERT INTO tickets VALUES (?,?,?,?)', (
-            hashlib.sha256(code.encode()).hexdigest(), args.terminal, args.role, now + 120))
+        conn.execute('INSERT INTO tickets (digest,terminal,role,expires,estop_reset) VALUES (?,?,?,?,?)', (
+            hashlib.sha256(code.encode()).hexdigest(), args.terminal, args.role, now + 120,
+            int(args.allow_estop_reset)))
         display = {'vehicle_id': vehicle, 'address': args.address, 'terminal_id': args.terminal,
                    'tls_fingerprint': fingerprint, 'pairing_code': code, 'expires_in_s': 120}
     print(json.dumps(display))

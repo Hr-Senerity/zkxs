@@ -49,6 +49,8 @@ struct Output
   uint64_t epoch;
   bool estop_latched, health_fresh, standstill;
   const char * reason;
+  uint64_t estop_generation;
+  bool estop_active, drive_healthy;
 };
 
 class Arbiter
@@ -60,6 +62,7 @@ public:
   void authorize(Time now, Nanoseconds stamp, uint64_t epoch, Source source, bool handoff_complete);
   void command(Time now, Source source, const Command & command);
   bool reset_estop(Time now);
+  const char * reset_estop_checked(Time now, std::optional<uint64_t> expected_generation);
   Output tick(Time now);
 
 private:
@@ -80,6 +83,7 @@ private:
   Source source_{Source::none};
   State state_{State::locked};
   uint64_t epoch_{0}, last_sequence_{0};
+  uint64_t estop_generation_{0};
   bool seen_sequence_{false}, healthy_{false}, estop_active_{false}, estop_latched_{false};
   bool standstill_{false}, handoff_complete_{false}, vision_clear_{false}, teleop_clear_{false};
   const char * reason_{"NO_AUTHORIZATION"};

@@ -96,6 +96,9 @@ void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool
   check(now);
   // An assertion is fail-safe even if its timestamp is stale. Clearing requires a fresh sample.
   if (estop) {
+    if (!estop_active_) {
+      estop_generation_ = std::max(estop_generation_ + 1, static_cast<uint64_t>(now.steady));
+    }
     estop_active_ = true;
     estop_latched_ = true;
     revoke("ESTOP_LATCHED");
@@ -221,14 +224,34 @@ void Arbiter::command(Time now, Source source, const Command & input)
 
 bool Arbiter::reset_estop(Time now)
 {
+  return reset_estop_checked(now, std::nullopt) == nullptr;
+}
+
+const char * Arbiter::reset_estop_checked(Time now, std::optional<uint64_t> expected_generation)
+{
   check(now);
-  if (!stopped(now) || !estop_latched_) {
-    return false;
+  if (expected_generation && *expected_generation != estop_generation_) {
+    return "STALE_REVISION";
+  }
+  if (!health_fresh(now)) {
+    return "DRIVE_FEEDBACK_STALE";
+  }
+  if (estop_active_) {
+    return "ESTOP_ACTIVE";
+  }
+  if (!estop_latched_) {
+    return "ESTOP_NOT_LATCHED";
+  }
+  if (!healthy_) {
+    return "DRIVE_UNAVAILABLE";
+  }
+  if (!standstill_) {
+    return "WAITING_FOR_STANDSTILL";
   }
   estop_latched_ = false;
   authorization_floor_ = now.ros;
   revoke("ESTOP_RESET_WAITING_FOR_NEW_AUTHORIZATION");
-  return true;
+  return nullptr;
 }
 
 Output Arbiter::tick(Time now)
@@ -247,6 +270,7 @@ Output Arbiter::tick(Time now)
       reason_ = "WAITING_FOR_FRESH_COMMAND";
     }
   }
-  return {velocity_, state_, source_, epoch_, estop_latched_, health_fresh(now), stopped(now), reason_};
+  return {velocity_, state_, source_, epoch_, estop_latched_, health_fresh(now), stopped(now),
+    reason_, estop_generation_, estop_active_, healthy_};
 }
 }

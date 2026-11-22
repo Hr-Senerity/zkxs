@@ -76,6 +76,28 @@ TEST_F(ArbiterTest, HealthAndAuthorizationAreBothRequired)
   zero();
 }
 
+TEST_F(ArbiterTest, CheckedResetCannotClearANewerStop)
+{
+  health(true, true);
+  const auto first = out().estop_generation;
+  ASSERT_NE(first, 0u);
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, first), "ESTOP_ACTIVE");
+  advance(20);
+  health();
+  advance(20);
+  health(true, true);
+  advance(20);
+  health();
+  const auto later = out().estop_generation;
+  ASSERT_GT(later, first);
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, first), "STALE_REVISION");
+  EXPECT_TRUE(out().estop_latched);
+  EXPECT_EQ(arbiter.reset_estop_checked(time, later), nullptr);
+  EXPECT_FALSE(out().estop_latched);
+  EXPECT_EQ(out().state, State::locked);
+  zero();
+}
+
 TEST_F(ArbiterTest, SwitchRequiresPostZeroWheelReportsAndOldSourceTermination)
 {
   arm(Source::navigation, 1);

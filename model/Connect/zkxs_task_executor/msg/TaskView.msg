@@ -1,0 +1,3 @@
+zkxs_task_executor/TaskStatus task
+bool resume_allowed
+string resume_block_reason

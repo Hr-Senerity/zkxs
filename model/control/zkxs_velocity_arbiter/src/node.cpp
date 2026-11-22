@@ -74,6 +74,17 @@ ArbiterNode::ArbiterNode()
         "Reset accepted. A higher authorization epoch and a new command are required." :
         "Reset requires a latched stop and fresh healthy, released, standstill feedback.";
     });
+  checked_reset_ = create_service<srv::ResetEstop>(
+    "/control/reset_estop_checked",
+    [this](srv::ResetEstop::Request::SharedPtr request,
+      srv::ResetEstop::Response::SharedPtr response) {
+      const auto stamp = sample_time();
+      const auto error = arbiter_.reset_estop_checked(stamp, request->expected_estop_generation);
+      response->success = !error;
+      response->error_code = error ? error : "";
+      response->status = status_message(stamp, arbiter_.tick(stamp));
+      status_->publish(response->status);
+    });
   timer_ = create_wall_timer(
     std::chrono::nanoseconds(1000000000 / publish_hz), [this] {publish();});
 }
@@ -127,16 +138,23 @@ void ArbiterNode::publish()
   message.twist.linear.x = result.velocity.forward;
   message.twist.angular.z = result.velocity.yaw;
   output_->publish(message);
+  status_->publish(status_message(stamp, result));
+}
 
+msg::ArbiterStatus ArbiterNode::status_message(Time stamp, const Output & result)
+{
   msg::ArbiterStatus state;
-  state.stamp = message.header.stamp;
+  state.stamp = rclcpp::Time(stamp.ros, get_clock()->get_clock_type());
   state.state = static_cast<uint8_t>(result.state);
   state.lease_epoch = result.epoch;
   state.source = static_cast<uint8_t>(result.source);
   state.estop_latched = result.estop_latched;
+  state.estop_generation = result.estop_generation;
+  state.estop_active = result.estop_active;
+  state.drive_healthy = result.drive_healthy;
   state.health_fresh = result.health_fresh;
   state.standstill_confirmed = result.standstill;
   state.reason = result.reason;
-  status_->publish(state);
+  return state;
 }
 }

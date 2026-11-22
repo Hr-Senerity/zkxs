@@ -11,6 +11,7 @@
 #include "zkxs_velocity_arbiter/msg/direct_motion_guard.hpp"
 #include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
 #include "zkxs_velocity_arbiter/msg/speed_authorization.hpp"
+#include "zkxs_velocity_arbiter/srv/reset_estop.hpp"
 
 namespace zkxs_velocity_arbiter
 {
@@ -27,6 +28,7 @@ private:
   Time sample_time();
   Command decode(const Twist & message, uint64_t epoch = 0, uint64_t seq = 0, bool deadman = false);
   void publish();
+  msg::ArbiterStatus status_message(Time stamp, const Output & result);
 
   Arbiter arbiter_;
   std::string base_frame_;
@@ -38,6 +40,7 @@ private:
   rclcpp::Subscription<msg::DirectMotionGuard>::SharedPtr guard_;
   rclcpp::Subscription<msg::SpeedAuthorization>::SharedPtr auth_;
   rclcpp::Service<Reset>::SharedPtr reset_;
+  rclcpp::Service<srv::ResetEstop>::SharedPtr checked_reset_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
 }
