@@ -1,5 +1,6 @@
 """Run a temporary fleet integration vehicle using real gateway/executor and synthetic ROS IO."""
 import argparse
+import math
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -60,6 +61,14 @@ def serve(args):
         grid.info.resolution=.1
         grid.info.origin.position.x=grid.info.origin.position.y=-3.
         grid.info.origin.orientation.w=1.
+        if args.vehicle.endswith('-b'):
+            # Same physical scene in B's frame. T_A_from_B is (1.2 m, -0.4 m, +30 degrees).
+            angle=math.pi/6
+            dx,dy=-3.-1.2,-3.+.4
+            grid.info.origin.position.x=math.cos(angle)*dx+math.sin(angle)*dy
+            grid.info.origin.position.y=-math.sin(angle)*dx+math.cos(angle)*dy
+            grid.info.origin.orientation.z=math.sin(-angle/2)
+            grid.info.origin.orientation.w=math.cos(angle/2)
         grid.data=[100 if (x in (11,68) and 8<=y<=65) or (y in (8,65) and 11<=x<=68)
             or (18<=x<=24 and 34<=y<=59) or (37<=x<=54 and 18<=y<=23)
             or (55<=x<=59 and 41<=y<=46) else 0 for y in range(80) for x in range(80)]
