@@ -71,18 +71,25 @@ class Board:
         target.symlink_to(os.ttyname(self.slave))
         target.replace(self.path)
 
-    def reconnect(self):
+    def unplug(self):
         with self.lock:
             os.close(self.master)
             os.close(self.slave)
+            self.master = self.slave = None
+            self.path.unlink()
+
+    def reconnect(self):
+        with self.lock:
             self.open()
             self.pending_heartbeat = True
+            self.buffer.clear()
 
     def close(self):
         self.shutdown.set()
         self.worker.join(timeout=3)
-        os.close(self.master)
-        os.close(self.slave)
+        if self.master is not None:
+            os.close(self.master)
+            os.close(self.slave)
         self.path.unlink(missing_ok=True)
         if self.failure:
             raise self.failure
@@ -97,6 +104,8 @@ class Board:
         heartbeat_at = 0.
         while not self.shutdown.wait(.015):
             with self.lock:
+                if self.master is None:
+                    continue
                 instant = time.monotonic()
                 if self.heartbeat_enabled and (instant >= heartbeat_at or self.pending_heartbeat):
                     body = struct.pack('<II', self.boot, self.model)
@@ -310,6 +319,7 @@ def exercise(client, root, args, sim, board):
     task_is(lambda task: (task.get('feedback') or {}).get('remaining_poses') == 1)
     assert soft(True)['app_soft_estop_active']
     task_is(lambda task: task['status'] == 'WAIT_ESTOP')
+    time.sleep(.15)
     assert soft(False)['app_soft_estop_active'] is False
     assert action('continue')['task']['execution_epoch'] == multi['execution_epoch']
     assert len(sim.through_goals) == 1
@@ -334,11 +344,28 @@ def exercise(client, root, args, sim, board):
     resumed = action('resume')['task']
     assert resumed['execution_epoch'] != multi['execution_epoch']
     eventually(lambda: len(sim.through_goals) == 2)
-    remaining = sim.through_goals[-1].poses.goals
+    remaining = sim.through_goals[-1].poses
     assert [pose.pose.position.x for pose in remaining] == [points[-1]['x_m']]
     action('cancel')
     task_is(lambda task: task['status'] == 'CANCELED')
     print('PASS independent remote/body/App sources, local 3 s timeout, explicit remaining-point resume', flush=True)
+
+    renew()
+    third = submit(points[:1])
+    path = '/tasks/' + third['task_id']
+    moving_since = time.monotonic()
+    eventually(lambda: board_motion(board, moving_since))
+    with board.lock:
+        board.state_enabled = False
+    safe(lambda info: not info['drive_feedback_fresh'])
+    after_outage = time.monotonic()
+    with board.lock:
+        board.sequence = (board.sequence + 40000) % 65536
+        board.state_enabled = True
+    safe(lambda info: info['drive_mode'] == 'AUTO')
+    task_is(lambda task: task['status'] == 'FAILED')
+    assert not board_motion(board, after_outage)
+    print('PASS STATE outage revokes the active grant and fresh serial samples cannot reuse it', flush=True)
 
     board.safety = 0
     safe(lambda info: info['drive_mode'] == 'MANUAL')
@@ -359,8 +386,9 @@ def exercise(client, root, args, sim, board):
         board.boot += 1
         board.pending_heartbeat = True
     safe(lambda info: info['drive_mode'] == 'AUTO')
-    board.reconnect()
+    board.unplug()
     safe(lambda info: info['drive_mode'] is None)
+    board.reconnect()
     safe(lambda info: info['drive_mode'] == 'AUTO')
     print('PASS manual mode, invalid source, wrong model, new boot and PTY reconnect', flush=True)
 

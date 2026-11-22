@@ -52,6 +52,7 @@ private:
   std::optional<uint16_t> heartbeat_sequence_, state_sequence_;
   uint16_t command_sequence_{};
   State state_;
+  builtin_interfaces::msg::Time state_stamp_;
   bool transmitting_{}, was_permitted_{};
   uint64_t epoch_floor_{};
   int64_t permit_stamp_{}, sent_stamp_{}, last_poll_stamp_{};

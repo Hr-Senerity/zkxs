@@ -209,6 +209,9 @@ Driver::Safety Driver::safety(Clock::time_point time, const rclcpp::Time & stamp
   feedback.body_estop_configured = physical_config_ == 1;
   feedback.board_online = generation_ && time - heartbeat_at_ < heartbeat_timeout;
   feedback.state_fresh = feedback.board_online && time - state_at_ < state_timeout;
+  if (feedback.state_fresh) {
+    feedback.stamp = state_stamp_;
+  }
   if (!feedback.state_fresh || model_ == 0 || (*generation_ >> 32) != model_) {
     return feedback;
   }
@@ -453,6 +456,9 @@ void Driver::poll()
         }
       }
     }
+  }
+  if (state_at_ != previous_state_at && state_at_ != Clock::time_point{}) {
+    state_stamp_ = stamp;
   }
   auto feedback = safety(time, stamp);
   if (!feedback.state_fresh) {

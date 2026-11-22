@@ -628,11 +628,14 @@ const char * TaskExecutor::continue_error(const Task & selected) const
     return "ESTOP_CONTINUE_UNAVAILABLE";
   }
   if (!stopped() || !arbiter_->message.standstill_confirmed ||
-    !accepted_arbiter(attempt_->revoke))
+    !accepted_arbiter(attempt_->revoke) || attempt_->zero_confirm_ns == 0 ||
+    stamp_ns(drive_->message.stamp) <= attempt_->zero_confirm_ns)
   {
     return "WAITING_FOR_STANDSTILL";
   }
-  return readiness_error(selected.binding, !selected.goals.empty(), false);
+  const auto readiness = readiness_error(selected.binding, !selected.goals.empty(), false);
+  return readiness && std::string_view(readiness) == "NOT_READY" ?
+    "ESTOP_CONTINUE_UNAVAILABLE" : readiness;
 }
 
 bool TaskExecutor::accepted_arbiter(uint64_t epoch) const
@@ -650,6 +653,10 @@ void TaskExecutor::advance_stop()
     highest_epoch_ = std::max(highest_epoch_, execution.revoke);
   }
   authorize(execution.revoke, Authorization::NONE);
+  const bool locked = accepted_arbiter(execution.revoke);
+  if (locked && execution.zero_confirm_ns == 0) {
+    execution.zero_confirm_ns = stamp_ns(arbiter_->message.stamp);
+  }
   if (execution.short_stop) {
     if (Clock::now() - execution.stopped_at < Millis(3000) && active_navigation_goal()) {
       return;
@@ -670,10 +677,6 @@ void TaskExecutor::advance_stop()
     } catch (const rclcpp_action::exceptions::UnknownGoalHandleError &) {
       // Result may be queued. Stop confirmation still requires the terminal callback.
     }
-  }
-  const bool locked = accepted_arbiter(execution.revoke);
-  if (locked && execution.zero_confirm_ns == 0) {
-    execution.zero_confirm_ns = stamp_ns(arbiter_->message.stamp);
   }
   if (!execution.settled || !locked || !stopped() ||
     stamp_ns(drive_->message.stamp) <= execution.zero_confirm_ns)
@@ -832,9 +835,6 @@ const char * TaskExecutor::resume_error(const Task & selected) const
     (selected.status != Task::WAIT_ESTOP && selected.status != Task::BLOCKED) || !attempt_) {
     return "TASK_NOT_WAITING_ESTOP";
   }
-  if (attempt_->short_stop) {
-    return "ESTOP_SHORT_STOP";
-  }
   if (!fresh(drive_, drive_timeout_) || !fresh(arbiter_, drive_timeout_) ||
     !arbiter_->message.health_fresh)
   {
@@ -845,6 +845,9 @@ const char * TaskExecutor::resume_error(const Task & selected) const
   }
   if (arbiter_->message.estop_latched) {
     return "ESTOP_LATCHED";
+  }
+  if (attempt_->short_stop) {
+    return "ESTOP_SHORT_STOP";
   }
   if (!drive_->message.healthy) {
     return "DRIVE_UNAVAILABLE";
