@@ -14,6 +14,7 @@
   <depend>libopencv-dev</depend>
   <depend>libzstd-dev</depend>
   <depend>zkxs_task_executor</depend>
+  <depend>zkxs_mola_grid</depend>
   <depend>zkxs_velocity_arbiter</depend>
   <depend>boost</depend>
   <depend>libssl-dev</depend>

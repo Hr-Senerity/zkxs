@@ -15,6 +15,7 @@
 #include <boost/beast/websocket.hpp>
 #include <boost/beast/websocket/ssl.hpp>
 #include <openssl/ssl.h>
+#include <zkxs_mola_grid/map_bundle.hpp>
 
 #include "zkxs_vehicle_gateway/api.hpp"
 
@@ -219,8 +220,9 @@ struct Wss : std::enable_shared_from_this<Wss>
 struct Https : std::enable_shared_from_this<Https>
 {
   Https(tcp::socket socket, ssl::context & tls, net::thread_pool & workers,
-    std::unique_ptr<Admission> slot, Api & api)
-  : stream(std::move(socket), tls), workers(workers), slot(std::move(slot)), api(api) {}
+    std::unique_ptr<Admission> slot, std::atomic_uint & transfers, Api & api)
+  : stream(std::move(socket), tls), workers(workers), slot(std::move(slot)), transfers(transfers),
+    api(api) {}
 
   void start()
   {
@@ -236,8 +238,61 @@ struct Https : std::enable_shared_from_this<Https>
   {
     beast::get_lowest_layer(stream).expires_after(8s);
     parser.emplace();
-    parser->body_limit(16384);
+    parser->body_limit(zkxs_mola_grid::bundle_transfer_limit);
     parser->header_limit(8192);
+    http::async_read_header(stream, input, *parser,
+      [self = shared_from_this()](Error error, std::size_t) {
+        if (!error) {
+          self->read_body();
+        } else if (error == http::error::body_limit) {
+          self->respond(self->api.bundle_http_error("MAP_BUNDLE_TOO_LARGE"), false, 11);
+        }
+      });
+  }
+
+  void read_body()
+  {
+    const auto & message = parser->get();
+    const auto method = message.method();
+    const auto target = message.target();
+    const bool transfer = (method == http::verb::get || method == http::verb::put) &&
+      Api::bundle_route(std::string_view(target.data(), target.size()));
+    const auto size = parser->content_length();
+    if (transfer) {
+      const auto auth = message[http::field::authorization];
+      try {
+        if (auto denied = api.bundle_access({auth.data(), auth.size()}, method == http::verb::put)) {
+          respond(std::move(*denied), false, message.version());
+          return;
+        }
+      } catch (const std::exception &) {
+        respond(api.bundle_http_error("UPSTREAM_FAILED"), false, message.version());
+        return;
+      }
+      if (message.chunked() ||
+        (method == http::verb::put && (!size || message[http::field::content_type] != "application/octet-stream")) ||
+        (method == http::verb::get && size && *size != 0))
+      {
+        respond(api.bundle_http_error("MAP_BUNDLE_INVALID"), false, message.version());
+        return;
+      }
+      if (transfers.load() >= 2) {
+        respond(api.bundle_http_error("QUOTA_EXCEEDED"), false, message.version());
+        return;
+      }
+      transfer_slot = std::make_unique<Admission>(transfers);
+      beast::get_lowest_layer(stream).expires_after(60s);
+    } else {
+      if (size && *size > 16384) {
+        respond(api.bundle_http_error("INVALID_ARGUMENT"), false, message.version());
+        return;
+      }
+      parser->body_limit(16384);
+    }
+    if (parser->is_done()) {
+      request(parser->release());
+      return;
+    }
     http::async_read(stream, input, *parser,
       [self = shared_from_this()](Error error, std::size_t) {
         if (!error) {
@@ -265,7 +320,7 @@ struct Https : std::enable_shared_from_this<Https>
           std::string_view(etag.data(),etag.size()));
         net::post(executor,
           [self, response = std::move(response),
-          keep = message.keep_alive(), version = message.version()]() mutable {
+          keep = message.keep_alive() && !self->transfer_slot, version = message.version()]() mutable {
             self->respond(std::move(response), keep, version);
           });
       });
@@ -274,7 +329,7 @@ struct Https : std::enable_shared_from_this<Https>
   void respond(Reply reply, bool keep, unsigned version)
   {
     response.emplace(static_cast<http::status>(reply.status), version);
-    response->set(http::field::content_type, "application/json");
+    response->set(http::field::content_type, reply.binary ? "application/octet-stream" : "application/json");
     response->set(http::field::cache_control, "no-store");
     response->set(http::field::server, "zkxs-vehicle-gateway");
     if (!reply.etag.empty()) {
@@ -285,10 +340,10 @@ struct Https : std::enable_shared_from_this<Https>
     }
     response->keep_alive(keep);
     if (reply.status != 204 && reply.status != 304) {
-      response->body() = reply.body.dump();
+      response->body() = reply.binary ? std::move(*reply.binary) : reply.body.dump();
     }
     response->prepare_payload();
-    beast::get_lowest_layer(stream).expires_after(4s);
+    beast::get_lowest_layer(stream).expires_after(transfer_slot ? 60s : 4s);
     http::async_write(stream, *response, [self = shared_from_this(), keep](Error error, std::size_t) {
         if (error) {
           return;
@@ -305,6 +360,8 @@ struct Https : std::enable_shared_from_this<Https>
   Tls stream;
   net::thread_pool & workers;
   std::unique_ptr<Admission> slot;
+  std::atomic_uint & transfers;
+  std::unique_ptr<Admission> transfer_slot;
   Api & api;
   beast::flat_buffer input{32768};
   std::optional<http::request_parser<http::string_body>> parser;
@@ -362,7 +419,7 @@ struct Server::Impl
     listener.async_accept([this, &listener](Error error, tcp::socket socket) {
         if (!error && connections.load() < 24) {
           std::make_shared<Https>(std::move(socket), tls, workers,
-            std::make_unique<Admission>(connections), api)->start();
+            std::make_unique<Admission>(connections), transfers, api)->start();
         }
         if (listener.is_open()) {
           accept(listener);
@@ -383,6 +440,7 @@ struct Server::Impl
 
   Api & api;
   std::atomic_uint connections{};
+  std::atomic_uint transfers{};
   ssl::context tls{ssl::context::tls_server};
   net::io_context io{1};
   Timer timer;

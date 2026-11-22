@@ -5,3 +5,4 @@ zkxs_vehicle_gateway:
     bind_addresses: ['127.0.0.1']
     port: 8443
     identity_directory: /workspace/zkxs/maps/vehicle_gateway
+    enable_map_bundle_transfer: false

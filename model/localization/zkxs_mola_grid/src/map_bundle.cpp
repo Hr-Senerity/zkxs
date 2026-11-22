@@ -1,6 +1,8 @@
 #include "zkxs_mola_grid/map_bundle.hpp"
 
+#include <array>
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
@@ -26,6 +28,17 @@ using Json = nlohmann::json;
 namespace
 {
 constexpr std::array bundle_files{"mola.mm", "mola.simplemap", "map.yaml", "map.pgm"};
+constexpr std::array transfer_files{"manifest.json", "mola.mm", "mola.simplemap", "map.yaml", "map.pgm"};
+
+struct StagingDirectory
+{
+  fs::path path;
+  ~StagingDirectory()
+  {
+    std::error_code error;
+    fs::remove_all(path, error);
+  }
+};
 
 void sync_path(const fs::path & path, int flags = 0)
 {
@@ -177,20 +190,27 @@ void commit_bundle(const fs::path & staging, const fs::path & destination, const
   sync_path(destination.parent_path(), O_DIRECTORY);
 }
 
-std::pair<Geometry, Cells> read_bundle(const fs::path & directory, const std::string & frame)
+namespace
+{
+Json checked_manifest(const fs::path & directory, const fs::path & version,
+  const std::string & frame, bool sync = false)
 {
   const auto manifest = Json::parse(read_metadata(directory / "manifest.json"));
   if (!manifest.is_object() || manifest.value("schema", Json()) != 1 ||
-    manifest.value("map_id", Json()) != directory.parent_path().filename().string() ||
-    manifest.value("version", Json()) != directory.filename().string() ||
+    manifest.value("map_id", Json()) != version.parent_path().filename().string() ||
+    manifest.value("version", Json()) != version.filename().string() ||
     manifest.value("frame_id", Json()) != frame)
   {
     throw std::runtime_error("Bundle manifest metadata does not match the requested map and frame");
   }
-  if (checksums(directory) != manifest.value("sha256", Json())) {
+  if (checksums(directory, sync) != manifest.value("sha256", Json())) {
     throw std::runtime_error("Bundle file checksum mismatch");
   }
+  return manifest;
+}
 
+std::pair<Geometry, Cells> read_grid(const fs::path & directory)
+{
   const auto yaml = YAML::Load(read_metadata(directory / "map.yaml"));
   if (!yaml.IsMap() || yaml["image"].as<std::string>("") != "map.pgm" ||
     yaml["mode"].as<std::string>("") != "trinary" || yaml["negate"].as<int>(-1) != 0 ||
@@ -233,5 +253,117 @@ std::pair<Geometry, Cells> read_bundle(const fs::path & directory, const std::st
     throw std::runtime_error("PGM data length does not match its dimensions");
   }
   return {geometry, std::move(cells)};
+}
+
+void validate_transfer(const fs::path & directory, const fs::path & version,
+  const std::string & frame)
+{
+  try {
+    checked_manifest(directory, version, frame);
+    read_grid(directory);
+  } catch (const std::system_error &) {
+    throw BundleTransferError(BundleFailure::io);
+  } catch (const std::exception &) {
+    throw BundleTransferError(BundleFailure::invalid);
+  }
+}
+}
+
+std::pair<Geometry, Cells> read_bundle(const fs::path & directory, const std::string & frame)
+{
+  checked_manifest(directory, directory, frame);
+  return read_grid(directory);
+}
+
+BundleTransferError::BundleTransferError(BundleFailure failure)
+: std::runtime_error("Map bundle transfer failed"), reason(failure) {}
+
+std::string export_bundle(const fs::path & version, const std::string & frame)
+{
+  if (!fs::is_directory(version)) {
+    throw BundleTransferError(BundleFailure::missing);
+  }
+  std::size_t total = transfer_files.size() * sizeof(uint64_t);
+  std::array<std::uintmax_t, transfer_files.size()> sizes{};
+  for (std::size_t i = 0; i < sizes.size(); ++i) {
+    const auto file = version / transfer_files[i];
+    if (fs::is_symlink(file) || !fs::is_regular_file(file)) {
+      throw BundleTransferError(BundleFailure::invalid);
+    }
+    sizes[i] = fs::file_size(file);
+    if (sizes[i] > bundle_transfer_limit - total) {
+      throw BundleTransferError(BundleFailure::too_large);
+    }
+    total += sizes[i];
+  }
+  validate_transfer(version, version, frame);
+  std::string body;
+  body.reserve(total);
+  for (std::size_t i = 0; i < sizes.size(); ++i) {
+    for (int shift = 56; shift >= 0; shift -= 8) {
+      body.push_back(static_cast<char>((sizes[i] >> shift) & 0xffu));
+    }
+    const auto begin = body.size();
+    body.resize(begin + sizes[i]);
+    auto file = open_regular(version / transfer_files[i]);
+    if (!file.read(body.data() + begin, sizes[i]) || file.peek() != std::char_traits<char>::eof()) {
+      throw BundleTransferError(BundleFailure::io);
+    }
+  }
+  return body;
+}
+
+bool import_bundle(const fs::path & version, const std::string & frame, std::string_view body)
+{
+  if (body.size() > bundle_transfer_limit) {
+    throw BundleTransferError(BundleFailure::too_large);
+  }
+  const auto original = body;
+  std::array<std::string_view, transfer_files.size()> files;
+  for (auto & file : files) {
+    if (body.size() < sizeof(uint64_t)) {
+      throw BundleTransferError(BundleFailure::invalid);
+    }
+    std::uint64_t size{};
+    for (unsigned i = 0; i < sizeof(uint64_t); ++i) {
+      size = (size << 8) | static_cast<unsigned char>(body[i]);
+    }
+    body.remove_prefix(sizeof(uint64_t));
+    if (!size || size > body.size()) {
+      throw BundleTransferError(BundleFailure::invalid);
+    }
+    file = body.substr(0, size);
+    body.remove_prefix(size);
+  }
+  if (!body.empty() || files[0].size() > 16384 || files[3].size() > 16384) {
+    throw BundleTransferError(BundleFailure::invalid);
+  }
+  const StagingDirectory staging{create_staging(version.parent_path())};
+  for (std::size_t i = 0; i < files.size(); ++i) {
+    const auto path = staging.path / transfer_files[i];
+    auto file = create_file(path);
+    file.write(files[i].data(), files[i].size());
+    file.close();
+    sync_path(path);
+  }
+  validate_transfer(staging.path, version, frame);
+  sync_path(staging.path, O_DIRECTORY);
+  if (renameat2(AT_FDCWD, staging.path.c_str(), AT_FDCWD, version.c_str(), RENAME_NOREPLACE) == 0) {
+    sync_path(version.parent_path(), O_DIRECTORY);
+    return true;
+  }
+  if (errno == EEXIST) {
+    try {
+      if (export_bundle(version, frame) == original) {
+        return false;
+      }
+    } catch (const BundleTransferError & error) {
+      if (error.reason == BundleFailure::io) {
+        throw;
+      }
+    }
+    throw BundleTransferError(BundleFailure::conflict);
+  }
+  throw BundleTransferError(BundleFailure::io);
 }
 }

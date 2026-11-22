@@ -19,6 +19,10 @@ public:
   ~VehicleMaps();
 
   bool enabled() const;
+  bool transfer_enabled() const;
+  std::string export_version(const std::string & map_id, const std::string & version) const;
+  bool import_version(const std::string & map_id, const std::string & version,
+    std::string_view body) const;
   bool busy() const;
   std::string mode() const;
   Json list() const;

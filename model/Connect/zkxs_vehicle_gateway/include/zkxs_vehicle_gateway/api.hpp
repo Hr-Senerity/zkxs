@@ -23,6 +23,7 @@ struct Reply
   unsigned status;
   Json body;
   std::string etag{};
+  std::optional<std::string> binary{};
 };
 
 class Api
@@ -33,6 +34,9 @@ public:
 
   Reply http(std::string_view method, const std::string & path,
     std::string_view authorization, std::string_view body, std::string_view etag = {});
+  static bool bundle_route(std::string_view target);
+  std::optional<Reply> bundle_access(std::string_view authorization, bool write);
+  Reply bundle_http_error(const std::string & code);
 
   struct Stream
   {
@@ -100,6 +104,8 @@ private:
     const Json & body, const Actor & actor, const std::string & id, const std::string & digest,
     std::uint64_t expected, const std::optional<Store::Row> & prior);
   Reply map_preview(const Actor & actor, std::string_view etag);
+  Reply transfer_bundle(std::string_view method, std::string_view target,
+    std::string_view authorization, std::string_view body);
   void sync_job();
   bool consume_media(const std::string & principal, std::size_t bytes);
   Reply reset_write(std::unique_lock<std::mutex> & lock, const Json & body, const Actor & actor,

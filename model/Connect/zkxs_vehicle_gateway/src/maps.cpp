@@ -7,6 +7,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <openssl/evp.h>
+#include <zkxs_mola_grid/map_bundle.hpp>
 #include <zkxs_task_executor/msg/map_view.hpp>
 
 namespace zkxs_vehicle_gateway
@@ -69,13 +70,14 @@ struct VehicleMaps::Impl
   using MapView = zkxs_task_executor::msg::MapView;
   explicit Impl(RosAdapter & node) : ros(node),
     available(node.declare_parameter("enable_map_management", false)),
+    transfer(node.declare_parameter("enable_map_bundle_transfer", false)),
     root(node.declare_parameter("map_root", std::string("/workspace/zkxs/maps/mola_grid")))
   {
+    if ((available || transfer) && !root.is_absolute()) {
+      throw std::invalid_argument("map_root must be absolute");
+    }
     if (!available) {
       return;
-    }
-    if (!root.is_absolute()) {
-      throw std::invalid_argument("map_root must be absolute");
     }
     scoped = ros.create_subscription<MapView>("/task_executor/map_view",
       rclcpp::QoS(1).reliable().transient_local(), [this](MapView::ConstSharedPtr message) {
@@ -106,6 +108,7 @@ struct VehicleMaps::Impl
 
   RosAdapter & ros;
   const bool available;
+  const bool transfer;
   const fs::path root;
   mutable std::mutex mutex;
   std::mutex encode_mutex;
@@ -122,6 +125,24 @@ struct VehicleMaps::Impl
 VehicleMaps::VehicleMaps(RosAdapter & ros) : impl_(std::make_unique<Impl>(ros)) {}
 VehicleMaps::~VehicleMaps() = default;
 bool VehicleMaps::enabled() const {return impl_->available;}
+bool VehicleMaps::transfer_enabled() const {return impl_->transfer;}
+
+std::string VehicleMaps::export_version(const std::string & map_id, const std::string & version) const
+{
+  if (!map_part(map_id) || !map_part(version)) {
+    throw std::invalid_argument("Invalid map version");
+  }
+  return zkxs_mola_grid::export_bundle(zkxs_mola_grid::version_path(impl_->root, map_id, version), "map");
+}
+
+bool VehicleMaps::import_version(const std::string & map_id, const std::string & version,
+  std::string_view body) const
+{
+  if (!map_part(map_id) || !map_part(version)) {
+    throw std::invalid_argument("Invalid map version");
+  }
+  return zkxs_mola_grid::import_bundle(zkxs_mola_grid::version_path(impl_->root, map_id, version), "map", body);
+}
 
 bool VehicleMaps::ready() const
 {

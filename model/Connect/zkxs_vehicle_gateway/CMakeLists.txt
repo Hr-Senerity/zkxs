@@ -15,6 +15,7 @@ find_package(tf2_ros REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgcodecs imgproc)
 find_library(ZSTD_LIBRARY NAMES zstd REQUIRED)
 find_package(zkxs_task_executor REQUIRED)
+find_package(zkxs_mola_grid REQUIRED)
 find_package(zkxs_velocity_arbiter REQUIRED)
 
 add_executable(vehicle_gateway_node
@@ -23,7 +24,7 @@ target_compile_features(vehicle_gateway_node PRIVATE cxx_std_20)
 target_compile_options(vehicle_gateway_node PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(vehicle_gateway_node PRIVATE include)
 ament_target_dependencies(vehicle_gateway_node rclcpp nav_msgs geometry_msgs sensor_msgs tf2_ros
-  zkxs_task_executor zkxs_velocity_arbiter)
+  zkxs_task_executor zkxs_velocity_arbiter zkxs_mola_grid)
 target_link_libraries(vehicle_gateway_node Boost::boost OpenSSL::SSL OpenSSL::Crypto
   SQLite::SQLite3 Threads::Threads nlohmann_json::nlohmann_json ${OpenCV_LIBS} ${ZSTD_LIBRARY})
 install(TARGETS vehicle_gateway_node DESTINATION lib/${PROJECT_NAME})

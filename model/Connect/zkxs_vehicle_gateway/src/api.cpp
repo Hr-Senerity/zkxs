@@ -1,5 +1,7 @@
 #include "zkxs_vehicle_gateway/api.hpp"
 
+#include <zkxs_mola_grid/map_bundle.hpp>
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -312,6 +314,7 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
   state_ = {{"capabilities", {{"navigate_to_pose", true}, {"navigate_through_poses", true}, {"estop_reset", true},
       {"task_resume", true}, {"map_preview", maps_.enabled()},
       {"map_management", maps_.enabled()}, {"initial_pose", maps_.enabled()},
+      {"map_bundle_transfer", maps_.transfer_enabled()},
       {"media_profiles", media_.profiles()}}},
     {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}};
   tick();
@@ -334,8 +337,10 @@ Reply Api::error(const std::string & code, const std::string & id, Json details)
   unsigned status = 409;
   if (code == "UNAUTHORIZED") {status = 401;}
   else if (code == "FORBIDDEN") {status = 403;}
-  else if (code == "NOT_FOUND") {status = 404;}
-  else if (code == "INVALID_ARGUMENT") {status = 422;}
+  else if (code == "NOT_FOUND" || code == "MAP_VERSION_NOT_FOUND") {status = 404;}
+  else if (code == "INVALID_ARGUMENT" || code == "MAP_BUNDLE_INVALID") {status = 422;}
+  else if (code == "MAP_BUNDLE_TOO_LARGE") {status = 413;}
+  else if (code == "MAP_BUNDLE_IO_FAILED") {status = 500;}
   else if (code == "QUOTA_EXCEEDED") {status = 429;}
   else if (code == "TIMEOUT") {status = 504;}
   else if (code == "NOT_READY" || code == "UPSTREAM_FAILED" || code == "STORAGE_FAILED" ||
@@ -354,6 +359,9 @@ Reply Api::http(std::string_view method, const std::string & path,
 {
   Json parsed = Json::object();
   try {
+    if ((method == "GET" || method == "PUT") && bundle_route(path)) {
+      return transfer_bundle(method, path, authorization, body);
+    }
     if (method == "POST") {
       parsed = Json::parse(body);
       if (!parsed.is_object()) {
@@ -369,6 +377,68 @@ Reply Api::http(std::string_view method, const std::string & path,
     RCLCPP_ERROR(ros_.get_logger(), "Gateway request failed in a local dependency");
     return error("UPSTREAM_FAILED");
   }
+}
+
+bool Api::bundle_route(std::string_view target)
+{
+  return target.starts_with("/api/v1/maps/") && target.ends_with("/bundle");
+}
+
+std::optional<Reply> Api::bundle_access(std::string_view authorization, bool write)
+{
+  std::lock_guard lock(mutex_);
+  const auto actor = authenticate(bearer(authorization));
+  if (!actor) {
+    return error("UNAUTHORIZED");
+  }
+  if (write && actor->role != "operator") {
+    return error("FORBIDDEN");
+  }
+  if (!maps_.transfer_enabled()) {
+    return error("FEATURE_DISABLED");
+  }
+  return std::nullopt;
+}
+
+Reply Api::bundle_http_error(const std::string & code) {return error(code);}
+
+Reply Api::transfer_bundle(std::string_view method, std::string_view target,
+  std::string_view authorization, std::string_view body)
+{
+  const bool write = method == "PUT";
+  if (auto denied = bundle_access(authorization, write)) {
+    return std::move(*denied);
+  }
+  target.remove_prefix(std::string_view("/api/v1/maps/").size());
+  if (target.size() < std::string_view("/bundle").size()) {
+    return error("INVALID_ARGUMENT");
+  }
+  target.remove_suffix(std::string_view("/bundle").size());
+  const auto cut = target.find('/');
+  if (cut == std::string_view::npos) {
+    return error("INVALID_ARGUMENT");
+  }
+  const std::string map_id(target.substr(0, cut)), version(target.substr(cut + 1));
+  using Failure = zkxs_mola_grid::BundleFailure;
+  try {
+    if (!write) {
+      return {200, nullptr, {}, maps_.export_version(map_id, version)};
+    }
+    const bool created = maps_.import_version(map_id, version, body);
+    return {created ? 201u : 200u, {{"vehicle_id",vehicle_id},{"map_id",map_id},{"version",version},
+        {"status",created ? "IMPORTED" : "ALREADY_PRESENT"}}};
+  } catch (const zkxs_mola_grid::BundleTransferError & failed) {
+    switch (failed.reason) {
+      case Failure::missing: return error("MAP_VERSION_NOT_FOUND");
+      case Failure::invalid: return error("MAP_BUNDLE_INVALID");
+      case Failure::too_large: return error("MAP_BUNDLE_TOO_LARGE");
+      case Failure::conflict: return error("MAP_VERSION_CONFLICT");
+      case Failure::io: return error("MAP_BUNDLE_IO_FAILED");
+    }
+  } catch (const std::system_error &) {
+    return error("MAP_BUNDLE_IO_FAILED");
+  }
+  return error("MAP_BUNDLE_IO_FAILED");
 }
 
 Reply Api::dispatch(std::string_view method, const std::string & target,
@@ -418,7 +488,7 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
       return {200,{{"vehicle_id",vehicle_id},{"job",std::move(job)}}};
     }
   }
-  if (method == "GET" && maps_.enabled() && path == "/maps") {
+  if (method == "GET" && (maps_.enabled() || maps_.transfer_enabled()) && path == "/maps") {
     return {200,{{"vehicle_id",vehicle_id},{"maps",maps_.list()}}};
   }
   if (method == "GET" && maps_.enabled() && path == "/map/preview") {
