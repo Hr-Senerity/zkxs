@@ -336,7 +336,8 @@ void MolaGrid::load_map(const MapVersion::Request & request, MapVersion::Respons
   try {
     require_idle_mola();
     const auto directory = version_path(root_, request.map_id, request.version);
-    auto [geometry, cells] = read_bundle(directory, map_frame_);
+    std::string digest;
+    auto [geometry, cells] = read_bundle(directory, map_frame_, digest);
     if (!load_client_->service_is_ready()) {
       throw std::runtime_error(std::string("MOLA service is unavailable: ") +
               load_client_->get_service_name());
@@ -356,6 +357,7 @@ void MolaGrid::load_map(const MapVersion::Request & request, MapVersion::Respons
       replace_grid_locked(geometry, std::move(cells), true);
       load_unconfirmed_ = false;
     }
+    response.map_digest = std::move(digest);
     response.success = true;
   } catch (const std::exception & error) {
     response.error_message = error.what();

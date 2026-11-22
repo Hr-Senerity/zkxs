@@ -34,4 +34,6 @@ void commit_bundle(
   const std::string & map_frame);
 std::pair<Geometry, Cells> read_bundle(
   const std::filesystem::path & directory, const std::string & map_frame);
+std::pair<Geometry, Cells> read_bundle(
+  const std::filesystem::path & directory, const std::string & map_frame, std::string & map_digest);
 }

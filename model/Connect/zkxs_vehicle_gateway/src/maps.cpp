@@ -168,6 +168,21 @@ std::string VehicleMaps::mode() const
   return impl_->fresh_locked() ? impl_->view->mode : "STANDBY";
 }
 
+std::string VehicleMaps::verified_digest(const Binding & binding) const
+{
+  std::lock_guard lock(impl_->mutex);
+  if (binding.kind != Binding::SAVED_MAP || !impl_->fresh_locked() ||
+    impl_->view->busy || impl_->view->binding != binding)
+  {
+    return {};
+  }
+  const auto & digest = impl_->view->map_digest;
+  if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != std::string::npos) {
+    return {};
+  }
+  return digest;
+}
+
 Json VehicleMaps::list() const
 {
   Json result = Json::array();

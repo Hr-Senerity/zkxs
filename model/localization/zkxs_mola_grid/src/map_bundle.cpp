@@ -275,6 +275,27 @@ std::pair<Geometry, Cells> read_bundle(const fs::path & directory, const std::st
   return read_grid(directory);
 }
 
+std::pair<Geometry, Cells> read_bundle(
+  const fs::path & directory, const std::string & frame, std::string & map_digest)
+{
+  map_digest.clear();
+  const auto manifest = checked_manifest(directory, directory, frame);
+  auto grid = read_grid(directory);
+  const auto material = Json::array({"zkxs-map-coordinate-v1", frame, manifest.at("sha256")}).dump();
+  std::array<unsigned char, EVP_MAX_MD_SIZE> bytes;
+  unsigned int length{};
+  if (EVP_Digest(material.data(), material.size(), bytes.data(), &length, EVP_sha256(), nullptr) != 1) {
+    throw std::runtime_error("Unable to hash verified map coordinate artifacts");
+  }
+  std::ostringstream hex;
+  hex << std::hex << std::setfill('0');
+  for (unsigned i = 0; i < length; ++i) {
+    hex << std::setw(2) << static_cast<unsigned>(bytes[i]);
+  }
+  map_digest = hex.str();
+  return grid;
+}
+
 BundleTransferError::BundleTransferError(BundleFailure failure)
 : std::runtime_error("Map bundle transfer failed"), reason(failure) {}
 

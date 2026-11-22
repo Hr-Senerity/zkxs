@@ -471,7 +471,8 @@ struct MapCoordinator::Impl
         value->version = work.version;
         if (type == "map_load") {
           configure(stop, "  mapping_enabled: false\n  generate_simplemap: false\n");
-          if (!request(*load, value, stop)) {
+          const auto loaded = request_response(*load, value, stop);
+          if (!loaded->success) {
             throw std::runtime_error("MAP_LOAD_FAILED");
           }
           stage("WAITING_FOR_GRID");
@@ -483,6 +484,7 @@ struct MapCoordinator::Impl
           binding.kind = Binding::SAVED_MAP;
           binding.map_id = value->map_id;
           binding.version = value->version;
+          map_digest = loaded->map_digest;
           map_after = ns(grid->info.map_load_time);
           status.binding = binding;
         } else {
@@ -549,6 +551,7 @@ struct MapCoordinator::Impl
   mutable std::mutex mutex;
   bool running{}, localized{}, session_closed{}, managed_session{};
   std::string active_mode;
+  std::string map_digest;
   Binding binding;
   msg::Readiness::ConstSharedPtr session_ready;
   Grid::ConstSharedPtr grid;
@@ -660,6 +663,7 @@ std::string MapCoordinator::begin(const msg::MapJob & job)
       impl_->localized = false;
       ++impl_->binding.coordinate_epoch;
       if (load_job || mode_job) {
+        impl_->map_digest.clear();
         impl_->session_closed = true;
         impl_->managed_session = mode_job;
         impl_->session_ready.reset();
@@ -690,6 +694,9 @@ msg::Readiness MapCoordinator::publish()
   msg::MapView view;
   view.stamp = ready.stamp;
   view.binding = impl_->binding;
+  if (!impl_->running && view.binding.kind == Binding::SAVED_MAP) {
+    view.map_digest = impl_->map_digest;
+  }
   view.busy = impl_->running;
   view.mode_control_supported = impl_->mode_services_ready();
   view.mode = impl_->running ? "SWITCHING" :

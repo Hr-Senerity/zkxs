@@ -4,3 +4,5 @@ string version
 ---
 bool success
 string error_message
+# Set only after a verified bundle has been loaded into both MOLA and the grid.
+string map_digest

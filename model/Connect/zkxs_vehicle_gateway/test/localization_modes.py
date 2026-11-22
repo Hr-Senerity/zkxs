@@ -3,6 +3,7 @@
 import argparse
 from contextlib import ExitStack
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -24,7 +25,25 @@ from live_gateway import clean_identity, provision, setup_identity, stop, wait_h
 from map_bundle_transfer import transfer
 
 
-def exercise(base, client, identity, vehicle):
+def archive_digest(bundle):
+    hashes = {}
+    offset = 0
+    for name in ('manifest.json', 'mola.mm', 'mola.simplemap', 'map.yaml', 'map.pgm'):
+        size = int.from_bytes(bundle[offset:offset + 8], 'big')
+        data = bundle[offset + 8:offset + 8 + size]
+        assert size == len(data)
+        offset += 8 + size
+        if name == 'manifest.json':
+            manifest = json.loads(data)
+        else:
+            hashes[name] = hashlib.sha256(data).hexdigest()
+    assert offset == len(bundle) and manifest['sha256'] == hashes
+    material = json.dumps(['zkxs-map-coordinate-v1', manifest['frame_id'], hashes],
+                          sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+def exercise(base, client, identity, vehicle, map_root):
     ticket = provision(identity, 'localization-mode-test', 'operator', client.port)
     token = client.request('POST', '/pair', 200, {key: ticket[key] for key in
                            ('vehicle_id', 'terminal_id', 'pairing_code')})['access_token']
@@ -81,6 +100,8 @@ def exercise(base, client, identity, vehicle):
     await_value(lambda: state()['mode'] == 'MAPPING' and state()['localization']['ready'], 8)
     job('/maps/save', 'COMPLETE', map_id='isolated', version='v1')
     body = transfer(client, token, 'GET', '/maps/isolated/v1/bundle', 200)
+    digest = archive_digest(body)
+    assert 'map_digest' not in state()['localization']
     print('PASS real map bundle sha256=' + hashlib.sha256(body).hexdigest(), flush=True)
     second = change('localization_session')['binding']
     assert second['localization_session_id'] != first['localization_session_id']
@@ -92,16 +113,34 @@ def exercise(base, client, identity, vehicle):
     assert incompatible['error']['code'] == 'MAP_BINDING_MISMATCH'
     post('/control/leases/' + lease['lease_id'] + '/release', 200, **lease_fields)
     saved = change('saved_map', 'AWAITING_INITIAL_POSE', map_id='isolated', version='v1')['binding']
-    await_value(lambda: state()['localization']['binding'] == saved, 8)
+    def matches(saved_binding):
+        loc = state()['localization']
+        return loc['binding'] == saved_binding and loc.get('map_digest') == digest
+
+    await_value(lambda: matches(saved), 8)
     assert not state()['localization']['ready']
     job('/localization/initial_pose', 'COMPLETE', binding=saved, pose=dict(x_m=0., y_m=0., yaw_rad=0.))
     await_value(lambda: state()['health']['navigation'] == 'READY', 15)
     print('PASS saved-map explicit initial pose and real navigation readiness', flush=True)
     third = change('mapping')['binding']
     assert third != second and third != first
+    await_value(lambda: state()['localization']['binding'] == third, 8)
+    assert 'map_digest' not in state()['localization']
+    # Move only this test's generated archive aside to exercise a fresh installation via HTTPS.
+    (map_root / 'isolated' / 'v1').rename(map_root.parent / 'original-test-archive')
+    path = '/maps/isolated/v1/bundle'
+    transfer(client, token, 'PUT', '/maps/isolated/v2/bundle', 422, body, 'MAP_BUNDLE_INVALID')
+    transfer(client, token, 'PUT', path, 422, body[:-1] + bytes([body[-1] ^ 1]), 'MAP_BUNDLE_INVALID')
+    assert transfer(client, token, 'PUT', path, 201, body)['status'] == 'IMPORTED'
+    assert 'map_digest' not in state()['localization']
+    imported = change('saved_map', 'AWAITING_INITIAL_POSE', map_id='isolated', version='v1')['binding']
+    assert imported['coordinate_epoch'] != saved['coordinate_epoch']
+    await_value(lambda: matches(imported), 8)
+    print('PASS verified archive exported, reimported and activated: map_digest=' + digest, flush=True)
     change('disabled')
     await_value(lambda: state()['mode'] == 'STANDBY' and state()['localization']['binding'] is None, 8)
     assert state()['health']['navigation'] == 'UNAVAILABLE'
+    assert 'map_digest' not in state()['localization']
     print('PASS disable clears active binding and readiness', flush=True)
 
 
@@ -286,7 +325,7 @@ def main():
         if stopping:
             return
         if not args.serve_s:
-            exercise(base, client, identity, args.vehicle)
+            exercise(base, client, identity, args.vehicle, map_root)
             return
         deadline = time.monotonic() + args.serve_s
         while not stopping and time.monotonic() < deadline:
