@@ -147,9 +147,11 @@ def run(h):
     def follow(**kw):
         return {"fleet_session_id":"review","reference_version":"1","stream_id":"s1","start":True,
                 "reference_seq":"1","issued_at_unix_ms":str(int(time.time()*1000)),"ttl_ms":600,
-                "leader":leader,"followers":[follower],**kw}
+                "leader":leader,"followers":[follower],"min_spacing_m":0.8,**kw}
     assert h.post("/references/prepare",follow(),expect=400)["error"]["code"]=="FOLLOW_GUARD_REQUIRED"
     h.member("B",capabilities={"fleet_continuous_follow":True})
+    near=follow(followers=[{**follower,"slot":pose()}])
+    assert h.post("/references/prepare",near,expect=400)["error"]["code"]=="SLOT_SPACING"
     formed=h.post("/references/prepare",follow())
     cmd=formed["groups"][0]
     assert cmd["operation"]=="start" and isinstance(cmd["expires_at_unix_ms"],str)

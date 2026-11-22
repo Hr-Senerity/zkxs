@@ -714,6 +714,14 @@ impl State {
             .as_array()
             .filter(|a| !a.is_empty() && a.len() < 32)
             .ok_or_else(|| err("INVALID_ARGUMENT", "followers required"))?;
+        let spacing = match b.get("min_spacing_m") {
+            None => 2.0,
+            Some(value) => value
+                .as_f64()
+                .filter(|v| (0.5..=15.).contains(v))
+                .ok_or_else(|| err("INVALID_ARGUMENT", "invalid formation minimum spacing"))?,
+        };
+        let mut slots = vec![Pose::default()];
         let mut fixed = BTreeMap::new();
         let mut tasks = previous
             .as_ref()
@@ -730,6 +738,16 @@ impl State {
                 ));
             }
             let slot = pose(&follower["slot"])?;
+            if slots
+                .iter()
+                .any(|p| (p.x_m - slot.x_m).hypot(p.y_m - slot.y_m) + 1e-9 < spacing)
+            {
+                return Err(err(
+                    "SLOT_SPACING",
+                    "slot violates minimum spacing from leader or another follower",
+                ));
+            }
+            slots.push(slot);
             if name == lead_id
                 || fixed
                     .insert(
@@ -765,7 +783,7 @@ impl State {
                 "reference_seq":seq.to_string(),"ttl_ms":until-at,"expires_at_unix_ms":until.to_string(),
                 "operation":if resume{"resume"}else if start{"start"}else{"reference"}}));
         }
-        let context = hash(&json!([self.leader_epoch, leader, fixed]).to_string());
+        let context = hash(&json!([self.leader_epoch, leader, fixed, spacing]).to_string());
         if previous.is_some_and(|s| s.context != context) {
             return Err(err(
                 "STALE_CONTEXT",
