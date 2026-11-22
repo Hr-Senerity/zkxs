@@ -7,8 +7,6 @@ ROS 2 Jazzy C++20 独立节点。负责单点和有序多点导航、查询与�
 | `/zkxs_task_executor/mutate` | `MutateTask`。提交、取消和恢复。提交校验租约 revision，后两者校验任务 revision。业务失败以 `error_code` 返回。 |
 | `/zkxs_task_executor/get` | `GetTask`。按车号和任务 ID 查询，空任务 ID 取当前或最近任务。 |
 | `/zkxs_task_executor/fleet_follow` | 设置 `enable_fleet_follow:=true` 后启用。START/UPDATE 校验控制租约版本；RESUME 校验任务版本及停稳条件。姿态使用本车 `map` 系，车队会话、领导代次、参考版本、注册修订与绑定在同一任务中固定。每个新参考携严格递增的序号、1–600 ms 的 TTL 及绝对截止时间，终端与 NX 需同步时钟。 |
-
-持续跟随启动一个带 `config/fleet_follow.xml` 的 Nav2 NavigateToPose Goal。执行器通过车内 `/goal_update` 更新本车目标，BT 以 2 Hz 重规划。该话题限执行器写入。与普通单车任务不同，持续跟随依赖活动租约和新鲜参考。执行器用 20 ms 的单调时钟检查周期监测本地截止时间，超期或失租后撤权、取消 Nav2 Goal，并等待仲裁与底盘确认停稳；已过期的 UPDATE 无法续期。恢复必须带新的有效参考。进程重启后沿用任务日志的人工恢复边界。
 | `/task_executor/status` | `TaskStatus`。可靠、transient local，历史详情用查询接口。反馈用独立 `feedback_seq`，任务 revision 不随反馈更新。 |
 | `/task_executor/view` | `TaskView`。现有任务状态和实时可恢复判据一并发布，`GetTask` 使用同一判据。判据随安全及就绪反馈更新，任务日志中仍保存原始 `TaskStatus`。 |
 | `/task_executor/readiness` | `Readiness`。启用地图编排时由本执行器发布，提供已保存地图版本或无图定位会话，以及定位、TF、代价地图与导航就绪。切图或重置时标为未就绪，分配更大的 `coordinate_epoch`。即使重载同一版本也推进此代次。仅刷新栅格时沿用绑定。关闭地图编排时可接可信的外部就绪发布者。 |
@@ -18,6 +16,8 @@ ROS 2 Jazzy C++20 独立节点。负责单点和有序多点导航、查询与�
 | `/navigate_to_pose`、`/navigate_through_poses` | 官方 Nav2 Actions。车内 `map`，单位米和弧度，使用各自的默认行为树。多点目标顺序保留。 |
 | `/zkxs_task_executor/begin_map_job` | `BeginMapJob`。校验车号、控制租约、版本以及导航任务占用。协调成套地图保存、加载和 `/initialpose`。 |
 | `/task_executor/map_view` | `MapView`。发布当前地图作业、运行模式、绑定及可供网关编码的栅格时间戳。 |
+
+持续跟随启动一个带 `config/fleet_follow.xml` 的 Nav2 NavigateToPose Goal。执行器通过车内 `/goal_update` 更新本车目标，BT 以 2 Hz 重规划。该话题限执行器写入。与普通单车任务不同，持续跟随依赖活动租约和新鲜参考。执行器用 20 ms 的单调时钟检查周期监测本地截止时间，超期或失租后撤权、取消 Nav2 Goal，并等待仲裁与底盘确认停稳；已过期的 UPDATE 无法续期。恢复必须带新的有效参考。进程重启后沿用任务日志的人工恢复边界。
 
 请求 `request_id` 为 UUID。以主体、车辆和请求 ID 持久保存受理结果，同键同负载返回原结果，同键异负载返回 `ID_CONFLICT`。任务 ID 随受理生成，恢复保持原 ID 并增加执行代次。多点从已确认前缀之后的剩余位姿恢复，原始目标序列保留。尝试再次下发旧 Goal 的回调按任务 ID 与执行代次隔离。已受理的任务在终端租约失效后可继续，本车安全与就绪失效立即撤销速度授权。
 
