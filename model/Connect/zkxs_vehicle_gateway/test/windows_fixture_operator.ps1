@@ -93,7 +93,7 @@ try {
         initial_pose=@{x_m=.1;y_m=-.1;yaw_rad=.08}
         operator_channel=@{transport='windows_named_pipe'; access='CurrentUserOnly';name=$pipeName;
                            path="\\.\pipe\$pipeName";terminal_id=$terminal;
-                           operations=@('pair','controls')}
+                           operations=@('pair','controls');control_fields=@('estop','near_obstacle','drive_enabled','path_blocked')}
     }
     $newPath = $controlPath + '.' + $pipeName
     [IO.File]::WriteAllText($newPath, ($description | ConvertTo-Json -Depth 8), $encoding)
@@ -129,7 +129,7 @@ try {
                         throw 'Fixture pair identity mismatch.'
                     }
                 } elseif ($request.op -eq 'controls') {
-                    $allowed = @{estop='estop'; near_obstacle='block'; drive_enabled='drive'}
+                    $allowed = @{estop='estop'; near_obstacle='block'; drive_enabled='drive'; path_blocked='path'}
                     $result = @{}
                     foreach ($field in $allowed.Keys) {
                         if ($request.ContainsKey($field)) {

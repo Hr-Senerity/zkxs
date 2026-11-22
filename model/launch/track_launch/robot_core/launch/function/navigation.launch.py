@@ -10,7 +10,7 @@ from launch_ros.descriptions import ParameterFile
 def start_navigation(context):
     from nav2_common.launch import RewrittenYaml
 
-    config = Path(__file__).resolve().parents[2] / 'config/function/nav2.yaml'
+    config = Path(LaunchConfiguration('config_file').perform(context))
     map_file = LaunchConfiguration('map_file').perform(context)
     map_topic = LaunchConfiguration('map_topic').perform(context)
     if not map_topic or (map_file and not Path(map_file).is_file()):
@@ -55,6 +55,10 @@ def start_navigation(context):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument(
+            'config_file', default_value=str(Path(__file__).resolve().parents[2] / 'config/function/nav2.yaml'),
+            description='Nav2 parameters available inside the core container.',
+        ),
         DeclareLaunchArgument(
             'map_file', default_value='',
             description='Optional map YAML path inside the core container.',

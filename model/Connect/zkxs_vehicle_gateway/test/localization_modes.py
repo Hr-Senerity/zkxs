@@ -13,6 +13,10 @@ import time
 import uuid
 
 import rclpy
+from nav2_msgs.srv import ClearEntireCostmap
+from sensor_msgs.msg import PointCloud2
+from sensor_msgs_py.point_cloud2 import create_cloud_xyz32
+from std_msgs.msg import Header
 from zkxs_velocity_arbiter.msg import DirectMotionGuard
 
 from client import Client
@@ -220,6 +224,50 @@ def main():
                 guard_pub.publish(message)
 
             node.create_timer(.04, publish_guard)
+        navigation_parameters = ['map_topic:=/map']
+        if args.serve_s:
+            function = Path('model/launch/track_launch/robot_core/config/function')
+            nav = yaml.safe_load((function / 'nav2.yaml').read_text())
+            local = nav['local_costmap']['local_costmap']['ros__parameters']['obstacle_layer']
+            local['observation_sources'] += ' fixture_blocker'
+            local['footprint_clearing_enabled'] = False
+            local['fixture_blocker'] = dict(topic='/fixture/path_obstacles', data_type='PointCloud2',
+                                            marking=True, clearing=False, obstacle_max_range=2.,
+                                            min_obstacle_height=.02, max_obstacle_height=.5)
+            nav_file = directory / 'nav2-fixture.yaml'
+            nav_file.write_text(yaml.safe_dump(nav))
+            navigation_parameters.append('config_file:=' + str(nav_file))
+            obstacles = node.create_publisher(PointCloud2, '/fixture/path_obstacles', 4)
+            clear = node.create_client(ClearEntireCostmap, '/local_costmap/clear_entirely_local_costmap')
+            path_flag = directory / 'fixture-path-block'
+            clear_ack = directory / 'fixture-path-clear'
+            block_cells = [(i * .05, j * .05, .25) for i in range(-4, 13) for j in range(-10, 11)]
+            marked = False
+            clearing = None
+            clear_after = 0.
+
+            def publish_route_obstacles():
+                nonlocal marked, clearing, clear_after
+                header = Header(stamp=node.get_clock().now().to_msg(), frame_id='base_link')
+                if path_flag.exists():
+                    clear_ack.unlink(missing_ok=True)
+                    marked = True
+                    clear_after = time.monotonic() + .30
+                    obstacles.publish(create_cloud_xyz32(header, block_cells))
+                    return
+                # Replace the marking source's latest observation before clearing its old cells.
+                obstacles.publish(create_cloud_xyz32(header, [(0., 0., 1.)]))
+                if marked and clearing is None and time.monotonic() >= clear_after and clear.service_is_ready():
+                    clearing = clear.call_async(ClearEntireCostmap.Request())
+                elif clearing is not None and clearing.done():
+                    if clearing.exception() is None:
+                        marked = False
+                        clear_ack.touch(mode=0o600)
+                    clearing = None
+                elif not marked and clearing is None:
+                    clear_ack.touch(mode=0o600, exist_ok=True)
+
+            node.create_timer(.10, publish_route_obstacles)
         launch('track_launch', 'date_adapter.launch.py')
         launch('track_launch', 'mola.launch.py')
         grid = yaml.safe_load(Path('model/launch/track_launch/robot_core/config/function/mola_grid.yaml').read_text())
@@ -227,7 +275,7 @@ def main():
         grid_file = directory / 'grid.yaml'
         grid_file.write_text(yaml.safe_dump(grid))
         launch('track_launch', 'mola_grid.launch.py', 'params_file:=' + str(grid_file))
-        launch('track_launch', 'navigation.launch.py', 'map_topic:=/map')
+        launch('track_launch', 'navigation.launch.py', *navigation_parameters)
         launch('zkxs_velocity_arbiter', 'velocity_arbiter.launch.py')
         launch('zkxs_task_executor', 'task_executor.launch.py', config('zkxs_task_executor',
                vehicle_id=args.vehicle, state_file=str(directory / 'task.cbor'),

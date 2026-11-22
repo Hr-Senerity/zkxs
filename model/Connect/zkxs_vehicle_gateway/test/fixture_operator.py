@@ -53,7 +53,7 @@ def main():
     parser.add_argument('--host', required=True)
     parser.add_argument('--port', required=True, type=int)
     parser.add_argument('--op', required=True, choices=('pair', 'estop-on', 'estop-off',
-                        'block-on', 'block-off', 'drive-on', 'drive-off'))
+                        'block-on', 'block-off', 'drive-on', 'drive-off', 'path-on', 'path-off'))
     args = parser.parse_args()
     root = args.root.resolve()
     if not re.fullmatch(r'/tmp/zkxs-p0p1-serve-[a-z0-9-]+/(a|b|c)', str(root)):
@@ -67,13 +67,22 @@ def main():
     else:
         if root.name == 'c':
             parser.error('C provides the archive interface only')
-        files = {'estop': 'fixture-estop', 'block': 'fixture-block', 'drive': 'fixture-drive-off'}
+        files = {'estop': 'fixture-estop', 'block': 'fixture-block', 'drive': 'fixture-drive-off',
+                 'path': 'fixture-path-block'}
         name, setting = args.op.split('-')
         flag = root / files[name]
         if (setting == 'on') != (name == 'drive'):
+            if name == 'path':
+                (root / 'fixture-path-clear').unlink(missing_ok=True)
             flag.touch(mode=0o600)
         else:
             flag.unlink(missing_ok=True)
+        if args.op == 'path-off':
+            deadline = time.monotonic() + 5.
+            while not (root / 'fixture-path-clear').exists():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('Isolated local costmap clear did not complete')
+                time.sleep(.1)
         payload = {'fixture': root.name, 'operation': args.op}
     print(json.dumps(payload, separators=(',', ':')), flush=True)
 
