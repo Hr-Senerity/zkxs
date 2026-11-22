@@ -199,6 +199,11 @@ def run(h):
     h.member("B",binding=binding("B","2"))
     states={m["vehicle_id"]:m for m in h.call("/snapshot")[0]["view"]["members"]}
     assert states["B"]["registration"]["status"]!="VALID" and states["C"]["registration"]["status"]=="STALE"
+    late={"vehicle_id":"B","online":True,"binding":binding("B"),"pose":None}
+    assert h.post("/members",late,expect=409)["error"]["code"]=="STALE_CONTEXT"
+    paused=h.member("A",binding=None)
+    assert paused["binding"] is None and paused["registration"]["transform"] is None
+    assert h.member("A")["registration"]["status"]=="VALID"
     print("PASS leader fencing, durable registrations/receipt, restart never resurrects live peers, dependent invalidation")
 
 

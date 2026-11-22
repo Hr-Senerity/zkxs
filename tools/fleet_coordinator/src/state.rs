@@ -114,6 +114,10 @@ pub struct Member {
     seen_unix_ms: u64,
     #[serde(default)]
     continuous_follow: bool,
+    #[serde(default)]
+    binding_unavailable: bool,
+    #[serde(default)]
+    retired_bindings: std::collections::BTreeSet<String>,
 }
 impl Member {
     pub fn transform(&self) -> Option<Pose> {
@@ -123,7 +127,12 @@ impl Member {
         let mut v = json!({"vehicle_id":self.vehicle_id,"online":self.online,"binding":self.binding,"pose":self.pose,
             "registration":self.registration,"seen_unix_ms":self.seen_unix_ms,"pose_sample_unix_ms":self.pose_sample_unix_ms,
             "pose_seq":self.pose_seq,"grid":null,"grid_ref":null,"capabilities":{"fleet_continuous_follow":self.continuous_follow}});
-        if !self.grid.is_null() {
+        if self.online && self.binding_unavailable {
+            v["binding"] = Value::Null;
+            v["registration"]["status"] = json!("PENDING");
+            v["registration"]["reason"] = json!("LOCAL_BINDING_UNAVAILABLE");
+            v["registration"]["transform"] = Value::Null;
+        } else if !self.grid.is_null() {
             v["grid_ref"] = json!({"vehicle_id":self.vehicle_id,"binding":self.binding,"grid_revision":self.grid["grid_revision"]});
             if include_grid {
                 v["grid"] = self.grid.clone()
@@ -144,6 +153,8 @@ impl Member {
             pose_sample_unix_ms: None,
             seen_unix_ms: 0,
             continuous_follow: false,
+            binding_unavailable: false,
+            retired_bindings: Default::default(),
         }
     }
 }
@@ -204,7 +215,7 @@ impl State {
             .members
             .get(id)
             .ok_or_else(|| err("NOT_FOUND", "vehicle"))?;
-        if m.grid.is_null() || m.grid["grid_revision"] != revision {
+        if m.binding_unavailable || m.grid.is_null() || m.grid["grid_revision"] != revision {
             return Err(err("STALE_CONTEXT", "grid changed"));
         }
         Ok(&m.grid)
@@ -284,8 +295,20 @@ impl State {
             .get(&name)
             .cloned()
             .unwrap_or_else(|| Member::new(&name));
-        let changed = online && m.binding != key;
+        let changed = online && !key.is_null() && m.binding != key;
         if changed {
+            if m.retired_bindings.contains(&hash(&key.to_string())) {
+                return Err(err(
+                    "STALE_CONTEXT",
+                    "delayed sample belongs to a retired map frame",
+                ));
+            }
+            if !m.binding.is_null() {
+                if m.retired_bindings.len() >= 4096 {
+                    return Err(err("LIMIT", "retired binding limit reached"));
+                }
+                m.retired_bindings.insert(hash(&m.binding.to_string()));
+            }
             m.registration = Registration::pending();
             m.registration.registration_revision = (self.revision + 1).to_string();
             m.grid = Value::Null;
@@ -300,6 +323,28 @@ impl State {
                 || binding(&blob["binding"])? != key
             {
                 return Err(err("STALE_CONTEXT", "grid binding mismatch"));
+            }
+            let rev = dec(&blob["grid_revision"])
+                .ok_or_else(|| err("INVALID_ARGUMENT", "invalid grid revision"))?;
+            if let Some(old) = dec(&m.grid["grid_revision"]) {
+                if rev < old
+                    || rev == old
+                        && [
+                            "origin",
+                            "width_px",
+                            "height_px",
+                            "resolution_m",
+                            "encoding",
+                            "png_base64",
+                        ]
+                        .iter()
+                        .any(|k| m.grid[k] != blob[k])
+                {
+                    return Err(err(
+                        "STALE_CONTEXT",
+                        "grid revision regressed or changed content",
+                    ));
+                }
             }
             if blob != &m.grid {
                 Grid::read(blob).map_err(|s| err("INVALID_ARGUMENT", s))?;
@@ -324,6 +369,7 @@ impl State {
         }
         let at = now();
         m.online = online;
+        m.binding_unavailable = online && key.is_null();
         m.seen_unix_ms = at;
         if changed || !online || b.get("capabilities").is_some() {
             m.continuous_follow = online && b["capabilities"]["fleet_continuous_follow"] == true;
@@ -354,7 +400,7 @@ impl State {
         if changed {
             self.invalidate(&name);
         }
-        if self.anchor_id.is_none() && online && !m.binding.is_null() {
+        if self.anchor_id.is_none() && online && !m.binding_unavailable && !m.binding.is_null() {
             self.anchor_id = Some(name.clone());
             m.registration = Registration::accepted(
                 self.revision + 1,
@@ -387,11 +433,15 @@ impl State {
             .get(name)
             .cloned()
             .ok_or_else(|| err("NOT_FOUND", "source member"))?;
-        if !m.online || m.binding.is_null() || binding(&b["binding"])? != m.binding {
+        if !m.online
+            || m.binding_unavailable
+            || m.binding.is_null()
+            || binding(&b["binding"])? != m.binding
+        {
             return Err(err("STALE_CONTEXT", "source binding or availability"));
         }
         if m.registration.status == "VALID" {
-            return Ok(json!(m));
+            return Ok(m.view(false));
         }
         let via = self
             .members
@@ -507,7 +557,8 @@ impl State {
         if !m.online || now().saturating_sub(m.seen_unix_ms) > 5500 {
             return Err(err("OFFLINE", "vehicle offline"));
         }
-        if m.registration.status != "VALID"
+        if m.binding_unavailable
+            || m.registration.status != "VALID"
             || g["registration_revision"] != m.registration.registration_revision
             || binding(&g["binding"])? != m.binding
         {
