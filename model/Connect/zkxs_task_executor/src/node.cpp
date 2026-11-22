@@ -164,6 +164,11 @@ void TaskExecutor::configure_maps()
   using Map = srv::BeginMapJob;
   map_server_ = create_service<Map>("~/begin_map_job",
     [this](Map::Request::SharedPtr request, Map::Response::SharedPtr response) {
+      const bool change_binding = request->job.type == "map_load" ||
+        request->job.type == "initial_pose" || request->job.type == "localization_mode";
+      const bool stopped_route = change_binding && attempt_ && task().status == Task::BLOCKED &&
+        attempt_->settled && accepted_arbiter(attempt_->revoke) && stopped() &&
+        arbiter_->message.standstill_confirmed;
       if (request->vehicle_id != vehicle_id_) {
         response->error_code = "INVALID_ARGUMENT";
       } else if (maps_->knows(request->job.job_id)) {
@@ -180,13 +185,19 @@ void TaskExecutor::configure_maps()
         response->error_code = "LEASE_EXPIRED";
       } else if (lease_->message.revision != request->expected_revision) {
         response->error_code = "STALE_REVISION";
-      } else if (teleop_ || attempt_ || (!journal_.latest_id.empty() && !finished(task()))) {
+      } else if (teleop_ || (!stopped_route &&
+        (attempt_ || (!journal_.latest_id.empty() && !finished(task())))))
+      {
         response->error_code = "TASK_BUSY";
       } else {
         try {
           response->error_code = maps_->begin(request->job);
           response->accepted = response->error_code.empty();
           if (response->accepted) {
+            if (stopped_route) {
+              attempt_.reset();
+              transition(Task::FAILED, "MAP_BINDING_MISMATCH");
+            }
             update(readiness_, maps_->publish(), readiness_timeout_);
           }
         } catch (const std::exception & error) {

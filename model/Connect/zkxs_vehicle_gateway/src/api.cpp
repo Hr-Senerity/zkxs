@@ -1008,7 +1008,9 @@ Reply Api::map_write(std::unique_lock<std::mutex> & lock, const std::string & pa
     return error("NOT_READY", id);
   }
   sync_job();
-  if (!prior && (maps_.busy() || !state_.at("active_task").is_null())) {
+  const auto & active = state_.at("active_task");
+  const bool stopped_route = path != "/maps/save" && active.is_object() && active["status"] == "BLOCKED";
+  if (!prior && (maps_.busy() || (!active.is_null() && !stopped_route))) {
     return error("TASK_BUSY", id);
   }
   VehicleMaps::Begin::Request request;
