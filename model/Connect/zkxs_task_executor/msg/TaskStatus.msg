@@ -33,3 +33,5 @@ zkxs_task_executor/GoalPose[<=256] path
 uint16 path_segment
 float64 path_fraction
 float64 controller_speed_mps
+bool continuous_follow
+uint64 reference_seq

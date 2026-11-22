@@ -375,6 +375,9 @@ void TaskExecutor::dispatch(Attempt & execution)
     } else if (task().goals.empty()) {
       Nav::Goal goal;
       goal.pose = pose(task().x_m, task().y_m, task().yaw_rad);
+      if (task().continuous_follow) {
+        goal.behavior_tree = fleet_tree_;
+      }
       send_goal(*nav_, goal);
     } else {
       Through::Goal goal;
@@ -434,6 +437,8 @@ void TaskExecutor::goal_reply(const std::string & id, uint64_t generation, Activ
     advance_stop();
   } else if (estop()) {
     start_stop(Task::WAIT_ESTOP, "ESTOP_ACTIVE");
+  } else if (const auto guard = follow_guard_error()) {
+    start_stop(Task::BLOCKED, guard);
   } else if (const auto error = start_error(task().binding, !task().goals.empty(), !task().path.empty())) {
     start_stop(Task::FAILED, error);
   } else {
@@ -445,7 +450,10 @@ void TaskExecutor::goal_reply(const std::string & id, uint64_t generation, Activ
     highest_epoch_ = execution.grant;
     execution.granted_at = Clock::now();
     transition(Task::RUNNING, "NAV2_GOAL_ACCEPTED");
-    if (!storage_failed_) {
+    // Journal fsync may outlive a short reference. Recheck before issuing motion authority.
+    if (const auto guard = follow_guard_error()) {
+      start_stop(Task::BLOCKED, guard);
+    } else if (!storage_failed_) {
       authorize(execution.grant, Authorization::NAVIGATION);
     }
   }
@@ -585,7 +593,7 @@ void TaskExecutor::advance_stop()
     return;
   }
   if (execution.stop_result == Task::BLOCKED) {
-    transition(Task::BLOCKED, "PATH_BLOCKED");
+    transition(Task::BLOCKED, execution.stop_reason);
     return;
   }
   const auto outcome = execution.stop_result;
@@ -627,6 +635,8 @@ void TaskExecutor::tick()
   const auto since = Clock::now();
   if (estop()) {
     start_stop(Task::WAIT_ESTOP, "ESTOP_ACTIVE");
+  } else if (const auto guard = follow_guard_error()) {
+    start_stop(Task::BLOCKED, guard);
   } else if (storage_failed_ || !fresh(drive_, drive_timeout_) || !drive_->message.healthy ||
     !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh)
   {
@@ -772,7 +782,8 @@ void TaskExecutor::get(const Get::Request & req, Get::Response & out) const
   }
 }
 
-void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
+void TaskExecutor::mutate(
+  const Mutate::Request & req, Mutate::Response & out, const Fleet::Request * fleet)
 {
   using Request = Mutate::Request;
   static const std::regex uuid("[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}");
@@ -795,7 +806,12 @@ void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
       return static_cast<char>(std::tolower(c));
     });
   const auto key = req.principal + "/" + request_id;
-  const auto hash = fingerprint(req);
+  auto hash = fingerprint(req);
+  if (fleet) {
+    hash += nlohmann::json::array({"fleet", fleet->fleet_session_id, fleet->leader_epoch,
+      fleet->reference_version, fleet->registration_revision, fleet->reference_seq, fleet->ttl_ms,
+      fleet->expires_at_unix_ms}).dump();
+  }
   journal_.prune();
   if (auto prior = journal_.requests.find(key); prior != journal_.requests.end()) {
     if (prior->second.fingerprint == hash) {
@@ -808,6 +824,14 @@ void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
   if (req.lookup_only) {
     out.error_code = "NOT_FOUND";
     return;
+  }
+  std::optional<Clock::time_point> deadline;
+  if (fleet) {
+    deadline = reference_deadline(*fleet);
+    if (!deadline) {
+      out.error_code = "REFERENCE_EXPIRED";
+      return;
+    }
   }
   if (recovery_required_) {
     out.error_code = "RECOVERY_REQUIRED";
@@ -874,6 +898,10 @@ void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
     next.revision = 1;
     next.execution_epoch = 1;
     next.status = Task::ACCEPTED;
+    next.continuous_follow = fleet != nullptr;
+    if (fleet) {
+      next.reference_seq = fleet->reference_seq;
+    }
     next.binding = req.binding;
     next.x_m = req.x_m;
     next.y_m = req.y_m;
@@ -902,6 +930,20 @@ void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
         start_stop(Task::CANCELED, "CANCEL_REQUESTED", false);
       }
     } else if (req.operation == Request::RESUME) {
+      if (selected.continuous_follow != (fleet != nullptr)) {
+        out.error_code = "FLEET_REFERENCE_REQUIRED";
+        return;
+      }
+      if (fleet && (!fleet_reference_ || selected.binding != fleet->binding ||
+        fleet->fleet_session_id != fleet_reference_->last.fleet_session_id ||
+        fleet->leader_epoch != fleet_reference_->last.leader_epoch ||
+        fleet->reference_version != fleet_reference_->last.reference_version ||
+        fleet->registration_revision != fleet_reference_->last.registration_revision ||
+        fleet->reference_seq <= selected.reference_seq))
+      {
+        out.error_code = "STALE_CONTEXT";
+        return;
+      }
       if (const auto error = resume_error(selected)) {
         out.error_code = error;
         return;
@@ -916,11 +958,20 @@ void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
       selected.remaining_poses = -1;
       selected.nav2_error_code = 0;
       selected.nav2_error_message.clear();
+      if (fleet) {
+        selected.reference_seq = fleet->reference_seq;
+        selected.x_m = fleet->goal.x_m;
+        selected.y_m = fleet->goal.y_m;
+        selected.yaw_rad = fleet->goal.yaw_rad;
+      }
     } else {
       out.error_code = "INVALID_ARGUMENT";
       return;
     }
     out.task = selected;
+  }
+  if (fleet) {
+    fleet_reference_.emplace(FleetReference{*fleet, *deadline});
   }
   out.accepted = true;
   const auto created = std::chrono::duration_cast<std::chrono::seconds>(

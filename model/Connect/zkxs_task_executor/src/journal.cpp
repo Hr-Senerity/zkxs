@@ -1,6 +1,7 @@
 #include "zkxs_task_executor/journal.hpp"
 #include "zkxs_task_executor/msg/legacy_mutate_reply.hpp"
 #include "zkxs_task_executor/msg/ordered_mutate_reply.hpp"
+#include "zkxs_task_executor/msg/route_mutate_reply.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -74,6 +75,12 @@ msg::TaskStatus upgrade(const Previous & previous)
     task.next_goal_index = previous.next_goal_index;
     task.remaining_poses = previous.remaining_poses;
   }
+  if constexpr (requires { previous.path; }) {
+    task.path = previous.path;
+    task.path_segment = previous.path_segment;
+    task.path_fraction = previous.path_fraction;
+    task.controller_speed_mps = previous.controller_speed_mps;
+  }
   return task;
 }
 
@@ -132,13 +139,14 @@ void Journal::load()
   std::ifstream input(path_, std::ios::binary);
   const auto data = Json::from_cbor(input);
   const auto schema = data.at("schema").get<int>();
-  if (schema < 1 || schema > 3) {
+  if (schema < 1 || schema > 4) {
     throw std::runtime_error("Unsupported task journal schema");
   }
   latest_id = data.at("latest_id").get<std::string>();
   for (const auto & [id, value] : data.at("tasks").items()) {
     tasks.emplace(id, schema == 1 ? upgrade(decode<msg::LegacyTaskStatus>(value)) :
-      schema == 2 ? upgrade(decode<msg::OrderedTaskStatus>(value)) : decode<msg::TaskStatus>(value));
+      schema == 2 ? upgrade(decode<msg::OrderedTaskStatus>(value)) :
+      schema == 3 ? upgrade(decode<msg::RouteTaskStatus>(value)) : decode<msg::TaskStatus>(value));
   }
   for (const auto & [key, value] : data.at("requests").items()) {
     srv::MutateTask::Response response;
@@ -149,6 +157,11 @@ void Journal::load()
       response.task = upgrade(previous.task);
     } else if (schema == 2) {
       const auto previous = decode<msg::OrderedMutateReply>(value.at("response"));
+      response.accepted = previous.accepted;
+      response.error_code = previous.error_code;
+      response.task = upgrade(previous.task);
+    } else if (schema == 3) {
+      const auto previous = decode<msg::RouteMutateReply>(value.at("response"));
       response.accepted = previous.accepted;
       response.error_code = previous.error_code;
       response.task = upgrade(previous.task);
@@ -187,7 +200,7 @@ void Journal::save() const
     request_data[key] = {{"fingerprint", entry.fingerprint}, {"response", encode(entry.response)},
       {"created_s", entry.created_s}};
   }
-  const auto bytes = Json::to_cbor(Json{{"schema", 3}, {"latest_id", latest_id},
+  const auto bytes = Json::to_cbor(Json{{"schema", 4}, {"latest_id", latest_id},
         {"tasks", task_data}, {"requests", request_data}});
   if (bytes.size() > 32 * 1024 * 1024) {
     throw std::runtime_error("Task journal exceeds its storage limit");

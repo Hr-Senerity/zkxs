@@ -1,0 +1,25 @@
+uint8 START=1
+uint8 UPDATE=2
+uint8 RESUME=3
+uint8 operation
+string vehicle_id
+string principal
+string request_id
+string lease_id
+string task_id
+string fleet_session_id
+uint64 lease_epoch
+uint64 expected_revision
+uint64 leader_epoch
+uint64 reference_version
+uint64 registration_revision
+uint64 reference_seq
+zkxs_task_executor/MapBinding binding
+uint32 ttl_ms
+uint64 expires_at_unix_ms
+zkxs_task_executor/GoalPose goal
+bool lookup_only
+---
+bool accepted
+string error_code
+zkxs_task_executor/TaskStatus task

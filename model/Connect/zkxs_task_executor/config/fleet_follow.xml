@@ -1,0 +1,15 @@
+<!-- The incoming reference is already the vehicle's slot in its own map. -->
+<root BTCPP_format="4" main_tree_to_execute="FleetFollow">
+  <BehaviorTree ID="FleetFollow">
+    <PipelineSequence>
+      <RateController hz="2.0">
+        <GoalUpdater input_goal="{goal}" output_goal="{updated_goal}">
+          <ComputePathToPose goal="{updated_goal}" path="{path}" planner_id="GridBased" error_code_id="{compute_path_error_code}"/>
+        </GoalUpdater>
+      </RateController>
+      <KeepRunningUntilFailure>
+        <FollowPath path="{path}" controller_id="FollowPath" error_code_id="{follow_path_error_code}"/>
+      </KeepRunningUntilFailure>
+    </PipelineSequence>
+  </BehaviorTree>
+</root>

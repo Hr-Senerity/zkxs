@@ -21,6 +21,7 @@
 #include "zkxs_task_executor/srv/get_task.hpp"
 #include "zkxs_task_executor/srv/begin_map_job.hpp"
 #include "zkxs_task_executor/srv/teleop.hpp"
+#include "zkxs_task_executor/srv/fleet_follow.hpp"
 #include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
 #include "zkxs_velocity_arbiter/msg/authorized_twist.hpp"
 #include "zkxs_velocity_arbiter/msg/direct_motion_guard.hpp"
@@ -36,6 +37,7 @@ public:
   void configure_maps();
   void configure_teleop();
   void configure_follow_path();
+  void configure_fleet_follow();
 
 private:
   using Nav = nav2_msgs::action::NavigateToPose;
@@ -48,6 +50,7 @@ private:
     FollowHandle::SharedPtr>;
   using Task = msg::TaskStatus;
   using Mutate = srv::MutateTask;
+  using Fleet = srv::FleetFollow;
   using Get = srv::GetTask;
   using Arbiter = zkxs_velocity_arbiter::msg::ArbiterStatus;
   using Drive = zkxs_velocity_arbiter::msg::DriveSafety;
@@ -85,7 +88,12 @@ private:
   void tick_teleop();
   void stop_teleop();
   const char * teleop_request(const srv::Teleop::Request & request);
-  void mutate(const Mutate::Request & req, Mutate::Response & out);
+  void mutate(const Mutate::Request & req, Mutate::Response & out,
+    const Fleet::Request * fleet = nullptr);
+  void fleet_request(const Fleet::Request & req, Fleet::Response & out);
+  const char * follow_guard_error() const;
+  static std::optional<Clock::time_point> reference_deadline(const Fleet::Request & req);
+  void publish_follow_goal();
   void get(const Get::Request & req, Get::Response & out) const;
   void dispatch(Attempt & execution);
   template<class Action>
@@ -143,6 +151,16 @@ private:
   std::optional<Input<Drive>> drive_;
   std::optional<Input<Arbiter>> arbiter_;
   std::optional<Attempt> attempt_;
+  struct FleetReference
+  {
+    Fleet::Request last;
+    Clock::time_point deadline;
+  };
+  std::optional<FleetReference> fleet_reference_;
+  std::string fleet_tree_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr follow_goal_;
+  rclcpp::Service<Fleet>::SharedPtr fleet_server_;
+  rclcpp::TimerBase::SharedPtr fleet_watchdog_;
   uint64_t highest_epoch_{0};
   int64_t last_ros_ns_{0};
   rclcpp_action::Client<Nav>::SharedPtr nav_;
