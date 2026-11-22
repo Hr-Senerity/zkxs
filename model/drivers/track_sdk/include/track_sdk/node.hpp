@@ -54,7 +54,7 @@ private:
   State state_;
   bool transmitting_{}, was_permitted_{};
   uint64_t epoch_floor_{};
-  int64_t permit_stamp_{}, sent_stamp_{};
+  int64_t permit_stamp_{}, sent_stamp_{}, last_poll_stamp_{};
 
   std::optional<odom_all_model::DifferentialDrive> drive_;
   odom_all_model::Pose2D pose_;

@@ -401,19 +401,26 @@ void Driver::poll()
 {
   const auto time = Clock::now();
   const auto stamp = now();
+  if (last_poll_stamp_ && stamp.nanoseconds() < last_poll_stamp_) {
+    reset_samples();
+    status_.reset();
+    sent_stamp_ = 0;
+  }
+  last_poll_stamp_ = stamp.nanoseconds();
   if (fd_ < 0) {
     open_serial(time);
   }
   if (fd_ >= 0 && generation_ && time - heartbeat_at_ >= heartbeat_timeout) {
     disconnect();
   }
-  if (fd_ >= 0 && state_sequence_ && time - state_at_ >= state_timeout) {
+  const bool state_expired = fd_ >= 0 && state_sequence_ && time - state_at_ >= state_timeout;
+  if (state_expired) {
     reset_samples();
     parser_ = {};
     tcflush(fd_, TCIFLUSH);
   }
   const auto previous_state_at = state_at_;
-  if (fd_ >= 0) {
+  if (fd_ >= 0 && !state_expired) {
     pollfd ready{fd_, POLLIN, 0};
     if (::poll(&ready, 1, 0) < 0 || (ready.revents & (POLLERR | POLLHUP | POLLNVAL))) {
       disconnect();
@@ -427,7 +434,13 @@ void Driver::poll()
         size_t states = 0;
         for (const auto & frame : frames) {
           if (frame.type == heartbeat_type) {
+            const auto previous = generation_;
             handle_heartbeat(frame, time);
+            if (previous && previous != generation_) {
+              parser_ = {};
+              tcflush(fd_, TCIFLUSH);
+              break;
+            }
           } else {
             handle_state(frame, time);
             ++states;
