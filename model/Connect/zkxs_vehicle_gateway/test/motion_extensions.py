@@ -190,6 +190,7 @@ def exercise(client, directory, fixture):
             break
         time.sleep(.04)
     assert_zero()
+    assert post('/teleop/start', 409)['error']['code'] == 'TELEOP_BLOCKED'
     fixture.scan_live = True
     time.sleep(.1)
 
