@@ -1,5 +1,7 @@
 #include "zkxs_task_executor/journal.hpp"
+#include "zkxs_task_executor/msg/legacy_mutate_reply.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -40,6 +42,31 @@ Message decode(const Json & value)
   Message message;
   rclcpp::Serialization<Message>().deserialize_message(&data, &message);
   return message;
+}
+
+msg::TaskStatus upgrade(const msg::LegacyTaskStatus & previous)
+{
+  msg::TaskStatus task;
+  task.vehicle_id = previous.vehicle_id;
+  task.task_id = previous.task_id;
+  task.revision = previous.revision;
+  task.execution_epoch = previous.execution_epoch;
+  task.status = previous.status;
+  task.binding = previous.binding;
+  task.x_m = previous.x_m;
+  task.y_m = previous.y_m;
+  task.yaw_rad = previous.yaw_rad;
+  task.updated_at = previous.updated_at;
+  task.has_feedback = previous.has_feedback;
+  task.feedback_seq = previous.feedback_seq;
+  task.feedback_at = previous.feedback_at;
+  task.distance_remaining_m = previous.distance_remaining_m;
+  task.eta_s = previous.eta_s;
+  task.recoveries = previous.recoveries;
+  task.reason = previous.reason;
+  task.nav2_error_code = previous.nav2_error_code;
+  task.nav2_error_message = previous.nav2_error_message;
+  return task;
 }
 
 void synced(const fs::path & path, int flags)
@@ -96,19 +123,35 @@ void Journal::load()
   }
   std::ifstream input(path_, std::ios::binary);
   const auto data = Json::from_cbor(input);
-  if (data.at("schema") != 1) {
+  const auto schema = data.at("schema").get<int>();
+  if (schema != 1 && schema != 2) {
     throw std::runtime_error("Unsupported task journal schema");
   }
   latest_id = data.at("latest_id").get<std::string>();
   for (const auto & [id, value] : data.at("tasks").items()) {
-    tasks.emplace(id, decode<msg::TaskStatus>(value));
+    tasks.emplace(id, schema == 1 ? upgrade(decode<msg::LegacyTaskStatus>(value)) :
+      decode<msg::TaskStatus>(value));
   }
   for (const auto & [key, value] : data.at("requests").items()) {
+    srv::MutateTask::Response response;
+    if (schema == 1) {
+      const auto previous = decode<msg::LegacyMutateReply>(value.at("response"));
+      response.accepted = previous.accepted;
+      response.error_code = previous.error_code;
+      response.task = upgrade(previous.task);
+    } else {
+      response = decode<srv::MutateTask::Response>(value.at("response"));
+    }
     requests.emplace(key, RequestRecord{value.at("fingerprint").get<std::string>(),
-        decode<srv::MutateTask::Response>(value.at("response")), value.at("created_s")});
+        std::move(response), value.at("created_s")});
   }
   if ((!latest_id.empty() && !tasks.contains(latest_id)) ||
-    tasks.size() > 4096 || requests.size() > 4096)
+    tasks.size() > 4096 || requests.size() > 4096 ||
+    std::ranges::any_of(tasks, [](const auto & entry) {
+      const auto & task = entry.second;
+      return task.goals.empty() ? task.next_goal_index != 0 :
+             task.goals.size() < 2 || task.next_goal_index >= task.goals.size();
+    }))
   {
     throw std::runtime_error("Invalid task journal contents");
   }
@@ -125,7 +168,7 @@ void Journal::save() const
     request_data[key] = {{"fingerprint", entry.fingerprint}, {"response", encode(entry.response)},
       {"created_s", entry.created_s}};
   }
-  const auto bytes = Json::to_cbor(Json{{"schema", 1}, {"latest_id", latest_id},
+  const auto bytes = Json::to_cbor(Json{{"schema", 2}, {"latest_id", latest_id},
         {"tasks", task_data}, {"requests", request_data}});
   if (bytes.size() > 32 * 1024 * 1024) {
     throw std::runtime_error("Task journal exceeds its storage limit");

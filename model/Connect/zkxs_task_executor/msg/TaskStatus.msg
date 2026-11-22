@@ -25,3 +25,6 @@ int16 recoveries
 string reason
 uint16 nav2_error_code
 string nav2_error_message
+zkxs_task_executor/GoalPose[<=64] goals
+uint16 next_goal_index
+int16 remaining_poses -1

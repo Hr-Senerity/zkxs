@@ -1,0 +1,9 @@
+string job_id
+string type
+string status
+string stage
+string error_code
+string map_id
+string version
+zkxs_task_executor/MapBinding binding
+zkxs_task_executor/GoalPose pose

@@ -221,7 +221,7 @@ def test(client, identity, args, sim, gateway):
     assert lan_client.request('GET', '/state', 200, token=observer)['vehicle_id'] == vehicle
     assert client.request('POST', '/control/leases', 403,
         write(denied['control']['revision']), observer)['error']['code'] == 'FORBIDDEN'
-    assert denied['capabilities'] == {'navigate_to_pose': True, 'map_preview': False,
+    assert denied['capabilities'] == {'navigate_to_pose': True, 'navigate_through_poses': True, 'map_preview': False,
                                       'media_profiles': [], 'estop_reset': True, 'task_resume': True,
                                       'map_management': False, 'initial_pose': False}
     refresh = {'vehicle_id': vehicle, 'refresh_token': a_session['refresh_token']}

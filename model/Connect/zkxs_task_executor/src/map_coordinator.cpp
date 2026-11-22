@@ -1,0 +1,550 @@
+#include "zkxs_task_executor/map_coordinator.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <deque>
+#include <mutex>
+#include <numbers>
+#include <thread>
+
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
+#include <map_msgs/msg/occupancy_grid_update.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <zkxs_velocity_arbiter/msg/arbiter_status.hpp>
+#include <zkxs_velocity_arbiter/msg/drive_safety.hpp>
+#include <zkxs_velocity_arbiter/msg/speed_authorization.hpp>
+#include <mola_msgs/srv/mola_runtime_param_set.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
+#include <zkxs_mola_grid/srv/map_version.hpp>
+
+namespace zkxs_task_executor
+{
+namespace
+{
+using namespace std::chrono_literals;
+using Binding = msg::MapBinding;
+using Grid = nav_msgs::msg::OccupancyGrid;
+using Odom = nav_msgs::msg::Odometry;
+using Drive = zkxs_velocity_arbiter::msg::DriveSafety;
+using Arbiter = zkxs_velocity_arbiter::msg::ArbiterStatus;
+using Version = zkxs_mola_grid::srv::MapVersion;
+using Mode = mola_msgs::srv::MolaRuntimeParamSet;
+using Time = builtin_interfaces::msg::Time;
+namespace fs = std::filesystem;
+
+std::int64_t ns(const Time & stamp)
+{
+  return static_cast<std::int64_t>(stamp.sec) * 1000000000 + stamp.nanosec;
+}
+
+bool map_part(std::string_view value)
+{
+  return !value.empty() && value.size() <= 64 && std::ranges::all_of(value, [](unsigned char c) {
+      return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+             (c >= '0' && c <= '9') || c == '-' || c == '_';
+    });
+}
+
+bool bundle(const fs::path & path)
+{
+  if (!fs::is_directory(path) || fs::is_symlink(path)) {
+    return false;
+  }
+  for (const auto * name : {"map.yaml", "map.pgm", "mola.mm", "mola.simplemap", "manifest.json"}) {
+    const auto item = path / name;
+    if (fs::is_symlink(item) || !fs::is_regular_file(item)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+template<class Service>
+bool request(rclcpp::Client<Service> & service,
+  std::shared_ptr<typename Service::Request> value, std::stop_token stop)
+{
+  if (!service.service_is_ready()) {
+    throw std::runtime_error("UPSTREAM_UNAVAILABLE");
+  }
+  auto future = service.async_send_request(value);
+  const auto deadline = std::chrono::steady_clock::now() + 35s;
+  while (!stop.stop_requested() && rclcpp::ok() && std::chrono::steady_clock::now() < deadline) {
+    if (future.wait_for(100ms) == std::future_status::ready) {
+      return future.get()->success;
+    }
+  }
+  service.remove_pending_request(future);
+  throw std::runtime_error("UPSTREAM_TIMEOUT");
+}
+
+}
+
+struct MapCoordinator::Impl
+{
+  explicit Impl(rclcpp::Node & node) : ros(node),
+    root(node.declare_parameter("map_root", std::string("/workspace/zkxs/maps/mola_grid")))
+  {
+    if (!root.is_absolute()) {
+      throw std::invalid_argument("map_root must be absolute");
+    }
+    binding.coordinate_epoch = static_cast<std::uint64_t>(ros.now().nanoseconds());
+    tf = std::make_shared<tf2_ros::Buffer>(ros.get_clock());
+    listener = std::make_unique<tf2_ros::TransformListener>(*tf, ros.shared_from_this(), false);
+    session = ros.create_subscription<msg::Readiness>(
+      "/localization/session_readiness", rclcpp::QoS(1).reliable(),
+      [this](msg::Readiness::ConstSharedPtr message) {
+        const auto & scope = message->binding;
+        const auto age = age_ms(message->stamp);
+        if (!age || *age > 1000 || scope.kind != Binding::LOCALIZATION_SESSION ||
+          !scope.coordinate_epoch || scope.coordinate_epoch >
+          static_cast<std::uint64_t>(ns(message->stamp)) || scope.localization_session_id.empty() ||
+          scope.localization_session_id.size() > 64 ||
+          !scope.map_id.empty() || !scope.version.empty())
+        {
+          return;
+        }
+        std::lock_guard lock(mutex);
+        if (session_closed || (session_ready && ns(message->stamp) <= ns(session_ready->stamp))) {
+          return;
+        }
+        if (!session_ready || session_ready->binding != scope) {
+          if (running) {
+            return;
+          }
+          ++binding.coordinate_epoch;
+          binding.kind = scope.kind;
+          binding.localization_session_id = scope.localization_session_id;
+          // The session authority uses its ROS start time as the source epoch.
+          pose_after = map_after = static_cast<std::int64_t>(scope.coordinate_epoch);
+          if (grid && ns(grid->header.stamp) <= map_after) {
+            grid.reset();
+          }
+        }
+        session_ready = std::move(message);
+      });
+    map = ros.create_subscription<Grid>("/map", rclcpp::QoS(1).reliable().transient_local(),
+      [this](Grid::ConstSharedPtr message) {
+        std::lock_guard lock(mutex);
+        if (message->header.frame_id == "map" &&
+          (binding.kind != Binding::LOCALIZATION_SESSION || ns(message->header.stamp) > map_after))
+        {
+          grid = std::move(message);
+        }
+      });
+    scans = ros.create_subscription<sensor_msgs::msg::PointCloud2>(
+      "/lidar_odometry/deskewed_scan_points", rclcpp::SensorDataQoS(),
+      [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr message) {
+        if (message->header.frame_id == "map" && message->width && message->height) {
+          std::lock_guard lock(mutex);
+          samples.push_back(message->header.stamp);
+          if (samples.size() > 8) {
+            samples.pop_front();
+          }
+        }
+      });
+    for (const auto * name : {"global", "local"}) {
+      const std::string prefix = "/" + std::string(name) + "_costmap/";
+      const bool global = std::string_view(name) == "global";
+      maps.push_back(ros.create_subscription<Grid>(prefix + "costmap",
+          rclcpp::QoS(1).reliable().transient_local(), [this, global](Grid::ConstSharedPtr msg) {
+            std::lock_guard lock(mutex);
+            (global ? global_cost : local_cost) = msg->header.stamp;
+          }));
+      updates.push_back(ros.create_subscription<map_msgs::msg::OccupancyGridUpdate>(
+          prefix + "costmap_updates", rclcpp::QoS(4).reliable(),
+          [this, global](map_msgs::msg::OccupancyGridUpdate::ConstSharedPtr msg) {
+            std::lock_guard lock(mutex);
+            (global ? global_cost : local_cost) = msg->header.stamp;
+          }));
+    }
+    pose_sub = ros.create_subscription<Odom>("/state_estimation/pose", rclcpp::SensorDataQoS(),
+      [this](Odom::ConstSharedPtr value) {std::lock_guard lock(mutex); pose = std::move(value);});
+    drive_sub = ros.create_subscription<Drive>("/control/drive_safety", rclcpp::QoS(10).reliable(),
+      [this](Drive::ConstSharedPtr value) {std::lock_guard lock(mutex); drive = std::move(value);});
+    arbiter_sub = ros.create_subscription<Arbiter>("/control/arbiter_status", rclcpp::QoS(10).reliable(),
+      [this](Arbiter::ConstSharedPtr value) {std::lock_guard lock(mutex); arbiter = std::move(value);});
+    ready_pub = ros.create_publisher<msg::Readiness>("/task_executor/readiness", 1);
+    view_pub = ros.create_publisher<msg::MapView>(
+      "/task_executor/map_view", rclcpp::QoS(1).reliable().transient_local());
+    initial = ros.create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
+      "/initialpose", rclcpp::QoS(1).reliable());
+    save = ros.create_client<Version>("/zkxs_mola_grid/save_map");
+    load = ros.create_client<Version>("/zkxs_mola_grid/load_map");
+    mode = ros.create_client<Mode>("/mola_runtime_param_set");
+  }
+
+  ~Impl()
+  {
+    worker.request_stop();
+    if (worker.joinable()) {
+      worker.join();
+    }
+  }
+
+  std::optional<std::int64_t> age_ms(const Time & stamp) const
+  {
+    const auto value = ns(stamp);
+    const auto age = ros.now().nanoseconds() - value;
+    return value > 0 && age >= 0 ? std::optional<std::int64_t>(age / 1000000) : std::nullopt;
+  }
+
+  bool safely_stopped_locked() const
+  {
+    if (!drive || !arbiter || !drive->healthy || drive->emergency_stop ||
+      !arbiter->health_fresh || arbiter->estop_latched || !arbiter->standstill_confirmed ||
+      !drive->standstill || arbiter->state != Arbiter::LOCKED ||
+      arbiter->source != zkxs_velocity_arbiter::msg::SpeedAuthorization::NONE)
+    {
+      return false;
+    }
+    const auto drive_age = age_ms(drive->stamp);
+    const auto arbiter_age = age_ms(arbiter->stamp);
+    return drive_age && *drive_age < 250 && arbiter_age && *arbiter_age < 250;
+  }
+
+  template<class Predicate>
+  static void wait(std::stop_token token, std::chrono::seconds duration, Predicate predicate,
+    const char * error)
+  {
+    auto until = std::chrono::steady_clock::now() + duration;
+    do {
+      if (token.stop_requested() || !rclcpp::ok()) {
+        throw std::runtime_error("INTERRUPTED");
+      }
+      if (predicate()) {
+        return;
+      }
+      std::this_thread::sleep_for(70ms);
+    } while (std::chrono::steady_clock::now() < until);
+    throw std::runtime_error(error);
+  }
+
+  void configure(std::stop_token stop, std::string settings)
+  {
+    auto value = std::make_shared<Mode::Request>();
+    value->parameters = "'mola::LidarOdometry:lidar_odom':\n" + std::move(settings);
+    if (!request(*mode, value, stop)) {
+      throw std::runtime_error("MOLA_MODE_REFUSED");
+    }
+  }
+
+  void stage(std::string_view value)
+  {
+    std::lock_guard lock(mutex);
+    status.stage = std::string(value);
+  }
+
+  msg::Readiness readiness_locked(bool initializing)
+  {
+    msg::Readiness output;
+    output.binding = binding;
+    const bool live = live_session_locked();
+    if ((!live && (binding.kind != Binding::SAVED_MAP || !localized)) || !grid ||
+      (running && !initializing))
+    {
+      return output;
+    }
+    const auto fresh = [this](const Time & t, std::int64_t limit) {
+        auto age = age_ms(t);
+        return age && *age <= limit;
+      };
+    const bool pose_ready = pose && pose->header.frame_id == "map" &&
+      pose->child_frame_id == "base_link" && ns(pose->header.stamp) > pose_after &&
+      fresh(pose->header.stamp, 1000);
+    unsigned matching{};
+    bool newest_fresh{};
+    std::int64_t last_matching{};
+    for (const auto & stamp : samples) {
+      if (ns(stamp) > pose_after && ns(stamp) > last_matching && fresh(stamp, 2000) &&
+        tf->canTransform("map", "base_link", rclcpp::Time(stamp)) &&
+        tf->canTransform("map", "rslidar", rclcpp::Time(stamp)))
+      {
+        last_matching = ns(stamp);
+        newest_fresh |= fresh(stamp, 1300);
+        ++matching;
+      }
+    }
+    output.tf_ready = newest_fresh && matching >= 2;
+    output.localization_ready = pose_ready && output.tf_ready;
+    output.costmap_ready = fresh(local_cost, 3000) && fresh(global_cost, 3500) &&
+      ns(global_cost) > map_after && ns(local_cost) > pose_after;
+    output.navigation_ready = output.localization_ready && output.costmap_ready;
+    return output;
+  }
+
+  bool live_session_locked() const
+  {
+    if (binding.kind != Binding::LOCALIZATION_SESSION || !session_ready ||
+      !session_ready->localization_ready)
+    {
+      return false;
+    }
+    const auto age = age_ms(session_ready->stamp);
+    return age && *age <= 1000;
+  }
+
+  bool grid_scope_locked() const
+  {
+    return binding.kind == Binding::SAVED_MAP || live_session_locked();
+  }
+
+  bool usable_grid_locked() const
+  {
+    return grid_scope_locked() && grid && std::ranges::any_of(grid->data, [](auto cell) {
+      return cell >= 0;
+    });
+  }
+
+  void run(std::stop_token stop, const msg::MapJob & work)
+  {
+    const auto type = work.type;
+    auto outcome = std::string("SUCCEEDED");
+    std::string error;
+    {
+      std::lock_guard lock(mutex);
+      status.status = "RUNNING";
+      status.stage = "WAITING_FOR_STANDSTILL";
+    }
+    try {
+      wait(stop, 10s, [this] {
+          std::lock_guard lock(mutex);
+          return safely_stopped_locked();
+        }, "STOP_UNCONFIRMED");
+
+      if (type == "initial_pose") {
+        stage("PUBLISHING_INITIAL_POSE");
+        wait(stop, 5s, [this] {return initial->get_subscription_count() != 0;},
+          "INITIAL_POSE_SUBSCRIBER_UNAVAILABLE");
+        configure(stop, "  active: false\n  mapping_enabled: false\n");
+        geometry_msgs::msg::PoseWithCovarianceStamped pose;
+        pose.header.stamp = ros.now();
+        pose.header.frame_id = "map";
+        pose.pose.pose.position.x = work.pose.x_m;
+        pose.pose.pose.position.y = work.pose.y_m;
+        const auto heading = work.pose.yaw_rad;
+        pose.pose.pose.orientation.z = std::sin(heading / 2);
+        pose.pose.pose.orientation.w = std::cos(heading / 2);
+        auto & covariance = pose.pose.covariance;
+        covariance[0] = covariance[7] = .25;
+        covariance[14] = .04;
+        covariance[21] = covariance[28] = .01;
+        covariance[35] = .12;
+        {
+          std::lock_guard lock(mutex);
+          pose_after = ns(pose.header.stamp);
+          samples.clear();
+        }
+        initial->publish(pose);
+        // Let the Bridge enqueue the Topic callback before resuming scan processing.
+        std::this_thread::sleep_for(150ms);
+        configure(stop, "  active: true\n");
+        {
+          std::lock_guard lock(mutex);
+          localized = true;
+        }
+        stage("WAITING_FOR_LOCALIZATION");
+        wait(stop, 30s, [this] {
+            std::lock_guard lock(mutex);
+            return readiness_locked(true).localization_ready;
+          }, "LOCALIZATION_UNCONFIRMED");
+      } else {
+        bool restore = false;
+        if (type == "map_save") {
+          std::lock_guard lock(mutex);
+          if (!usable_grid_locked()) {
+            throw std::runtime_error("GRID_UNCONFIRMED");
+          }
+          restore = localized || live_session_locked();
+        }
+        stage(type == "map_load" ? "LOADING_PAIR" : "SAVING_PAIR");
+        configure(stop, "  active: false\n");
+        const auto started = ros.now().nanoseconds();
+        auto value = std::make_shared<Version::Request>();
+        value->map_id = work.map_id;
+        value->version = work.version;
+        if (type == "map_load") {
+          configure(stop, "  mapping_enabled: false\n");
+          if (!request(*load, value, stop)) {
+            throw std::runtime_error("MAP_LOAD_FAILED");
+          }
+          stage("WAITING_FOR_GRID");
+          wait(stop, 7s, [this, started] {
+              std::lock_guard lock(mutex);
+              return grid && ns(grid->info.map_load_time) >= started;
+            }, "GRID_UNCONFIRMED");
+          std::lock_guard lock(mutex);
+          binding.kind = Binding::SAVED_MAP;
+          binding.map_id = value->map_id;
+          binding.version = value->version;
+          map_after = ns(grid->info.map_load_time);
+          status.binding = binding;
+        } else {
+          bool saved = false;
+          try {
+            saved = request(*save, value, stop);
+          } catch (...) {
+            if (restore && !stop.stop_requested()) {
+              configure(stop, "  active: true\n");
+            }
+            throw;
+          }
+          if (restore) {
+            configure(stop, "  active: true\n");
+          }
+          if (!saved) {
+            throw std::runtime_error("MAP_SAVE_FAILED");
+          }
+        }
+      }
+    } catch (const std::exception & exception) {
+      outcome = "FAILED";
+      error = exception.what();
+    }
+    std::lock_guard lock(mutex);
+    if (outcome == "FAILED" && type != "map_save") {
+      localized = false;
+    }
+    status.status = outcome;
+    if (outcome == "SUCCEEDED") {
+      status.stage = type == "map_load" ? "AWAITING_INITIAL_POSE" : "COMPLETE";
+    }
+    status.error_code = std::move(error);
+    running = false;
+  }
+
+  rclcpp::Node & ros;
+  const fs::path root;
+  mutable std::mutex mutex;
+  bool running{}, localized{}, session_closed{};
+  Binding binding;
+  msg::Readiness::ConstSharedPtr session_ready;
+  Grid::ConstSharedPtr grid;
+  std::deque<Time> samples;
+  Time local_cost, global_cost;
+  std::int64_t map_after{}, pose_after{};
+  msg::MapJob status;
+  Odom::ConstSharedPtr pose;
+  Drive::ConstSharedPtr drive;
+  Arbiter::ConstSharedPtr arbiter;
+  rclcpp::Subscription<Odom>::SharedPtr pose_sub;
+  rclcpp::Subscription<Drive>::SharedPtr drive_sub;
+  rclcpp::Subscription<Arbiter>::SharedPtr arbiter_sub;
+  rclcpp::Publisher<msg::Readiness>::SharedPtr ready_pub;
+  rclcpp::Publisher<msg::MapView>::SharedPtr view_pub;
+  std::shared_ptr<tf2_ros::Buffer> tf;
+  std::unique_ptr<tf2_ros::TransformListener> listener;
+  rclcpp::Subscription<msg::Readiness>::SharedPtr session;
+  rclcpp::Subscription<Grid>::SharedPtr map;
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr scans;
+  std::vector<rclcpp::Subscription<Grid>::SharedPtr> maps;
+  std::vector<rclcpp::Subscription<map_msgs::msg::OccupancyGridUpdate>::SharedPtr> updates;
+  rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial;
+  rclcpp::Client<Version>::SharedPtr save, load;
+  rclcpp::Client<Mode>::SharedPtr mode;
+  std::jthread worker;
+};
+
+MapCoordinator::MapCoordinator(rclcpp::Node & node) : impl_(std::make_unique<Impl>(node)) {}
+MapCoordinator::~MapCoordinator() = default;
+
+bool MapCoordinator::busy() const
+{
+  std::lock_guard lock(impl_->mutex);
+  return impl_->running;
+}
+
+bool MapCoordinator::knows(const std::string & id) const
+{
+  std::lock_guard lock(impl_->mutex);
+  return !id.empty() && impl_->status.job_id == id;
+}
+
+std::string MapCoordinator::begin(const msg::MapJob & job)
+{
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->running) {
+      return "TASK_BUSY";
+    }
+    if (job.job_id.size() != 36) {
+      return "INVALID_ARGUMENT";
+    }
+    if (job.type == "initial_pose") {
+      if (impl_->binding.kind != Binding::SAVED_MAP || impl_->binding != job.binding) {
+        return "MAP_BINDING_MISMATCH";
+      }
+      if (!std::isfinite(job.pose.x_m) || !std::isfinite(job.pose.y_m) ||
+        !std::isfinite(job.pose.yaw_rad) || job.pose.yaw_rad < -std::numbers::pi ||
+        job.pose.yaw_rad >= std::numbers::pi)
+      {
+        return "INVALID_ARGUMENT";
+      }
+    } else {
+      if ((job.type != "map_load" && job.type != "map_save") ||
+        !map_part(job.map_id) || !map_part(job.version))
+      {
+        return "INVALID_ARGUMENT";
+      }
+      const auto folder = impl_->root / job.map_id;
+      const bool exists = !fs::is_symlink(folder) && bundle(folder / job.version);
+      if (job.type == "map_load" && !exists) {
+        return "NOT_FOUND";
+      }
+      if (job.type == "map_save" && exists) {
+        return "MAP_VERSION_EXISTS";
+      }
+      if (job.type == "map_save" && !impl_->usable_grid_locked()) {
+        return "NOT_READY";
+      }
+    }
+  }
+  if (impl_->worker.joinable()) {
+    impl_->worker.join();
+  }
+  {
+    std::lock_guard lock(impl_->mutex);
+    if (job.type != "map_save") {
+      impl_->localized = false;
+      ++impl_->binding.coordinate_epoch;
+      if (job.type == "map_load") {
+        impl_->session_closed = true;
+        impl_->binding.kind = 0;
+        impl_->binding.localization_session_id.clear();
+      }
+    }
+    impl_->status = job;
+    impl_->status.status = "ACCEPTED";
+    impl_->status.stage = "QUEUED";
+    impl_->status.error_code.clear();
+    impl_->running = true;
+  }
+  impl_->worker = std::jthread([this, job](std::stop_token stop) {impl_->run(stop, job);});
+  return {};
+}
+
+msg::Readiness MapCoordinator::publish()
+{
+  std::lock_guard lock(impl_->mutex);
+  auto ready = impl_->readiness_locked(false);
+  ready.stamp = impl_->ros.now();
+  msg::MapView view;
+  view.stamp = ready.stamp;
+  view.binding = impl_->binding;
+  view.busy = impl_->running;
+  view.mode = impl_->running ? "SWITCHING" :
+    (impl_->localized || impl_->live_session_locked()) ? "LOCALIZING" : "STANDBY";
+  view.preview_available = (!impl_->running || impl_->status.type == "map_save") &&
+    impl_->usable_grid_locked();
+  if (view.preview_available) {
+    view.grid_stamp = impl_->grid->header.stamp;
+  }
+  view.job = impl_->status;
+  impl_->ready_pub->publish(ready);
+  impl_->view_pub->publish(view);
+  return ready;
+}
+}

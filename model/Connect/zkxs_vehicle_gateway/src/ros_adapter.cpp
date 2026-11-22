@@ -46,14 +46,8 @@ void update_odom(std::optional<nav_msgs::msg::Odometry> & current,
 RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
 {
   const auto reliable = rclcpp::QoS(10).reliable();
-  if (declare_parameter("enable_map_management", false)) {
-    ready_output_ = create_publisher<Ready>("/task_executor/readiness", reliable);
-  }
   readiness_ = create_subscription<Ready>("/task_executor/readiness", reliable,
     [this](Ready::ConstSharedPtr incoming) {
-      if (ready_output_) {
-        return;
-      }
       std::lock_guard lock(mutex_);
       if (state_.ready &&
         (incoming->binding.coordinate_epoch < state_.ready->binding.coordinate_epoch ||
@@ -139,23 +133,6 @@ void RosAdapter::publish_lease(Lease lease)
   if (rclcpp::ok()) {
     leases_->publish(lease);
   }
-}
-
-void RosAdapter::publish_readiness(Ready ready)
-{
-  if (!ready_output_ || !rclcpp::ok()) {
-    return;
-  }
-  ready.stamp = now();
-  {
-    std::lock_guard lock(mutex_);
-    if (!state_.ready || ready.binding != state_.ready->binding) {
-      state_.binding_since_ns = nanoseconds(ready.stamp);
-      state_.pose.reset();
-    }
-    state_.ready = ready;
-  }
-  ready_output_->publish(ready);
 }
 
 std::shared_ptr<RosAdapter::Mutate::Response> RosAdapter::mutate(const Mutate::Request & request)

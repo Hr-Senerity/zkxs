@@ -3,7 +3,9 @@
 int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<zkxs_task_executor::TaskExecutor>());
+  auto executor = std::make_shared<zkxs_task_executor::TaskExecutor>();
+  executor->configure_maps();
+  rclcpp::spin(executor);
   rclcpp::shutdown();
   return 0;
 }

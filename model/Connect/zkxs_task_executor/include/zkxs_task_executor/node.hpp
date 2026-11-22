@@ -2,15 +2,19 @@
 
 #include <chrono>
 #include <optional>
+#include <variant>
 
 #include "nav2_msgs/action/navigate_to_pose.hpp"
+#include "nav2_msgs/action/navigate_through_poses.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "zkxs_task_executor/journal.hpp"
+#include "zkxs_task_executor/map_coordinator.hpp"
 #include "zkxs_task_executor/msg/control_lease.hpp"
 #include "zkxs_task_executor/msg/readiness.hpp"
 #include "zkxs_task_executor/msg/task_view.hpp"
 #include "zkxs_task_executor/srv/get_task.hpp"
+#include "zkxs_task_executor/srv/begin_map_job.hpp"
 #include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
 #include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
 #include "zkxs_velocity_arbiter/msg/speed_authorization.hpp"
@@ -21,10 +25,14 @@ class TaskExecutor : public rclcpp::Node
 {
 public:
   TaskExecutor();
+  void configure_maps();
 
 private:
   using Nav = nav2_msgs::action::NavigateToPose;
   using GoalHandle = rclcpp_action::ClientGoalHandle<Nav>;
+  using Through = nav2_msgs::action::NavigateThroughPoses;
+  using ThroughHandle = rclcpp_action::ClientGoalHandle<Through>;
+  using ActiveGoal = std::variant<std::monostate, GoalHandle::SharedPtr, ThroughHandle::SharedPtr>;
   using Task = msg::TaskStatus;
   using Mutate = srv::MutateTask;
   using Get = srv::GetTask;
@@ -45,7 +53,8 @@ private:
   {
     Clock::time_point started{Clock::now()}, sent_at{}, granted_at{}, stopped_at{}, cancel_at{};
     int64_t last_feedback_ns{-1}, zero_confirm_ns{0};
-    GoalHandle::SharedPtr goal;
+    ActiveGoal goal;
+    std::size_t first_goal{};
     uint64_t grant{0}, revoke{0};
     bool sent{false}, settled{false};
     uint8_t stop_result{0};
@@ -57,9 +66,13 @@ private:
   void mutate(const Mutate::Request & req, Mutate::Response & out);
   void get(const Get::Request & req, Get::Response & out) const;
   void dispatch(Attempt & execution);
-  void goal_reply(const std::string & id, uint64_t generation, GoalHandle::SharedPtr goal);
-  void feedback(const std::string & id, uint64_t generation, const Nav::Feedback & fb);
-  void result(const std::string & id, uint64_t generation, const GoalHandle::WrappedResult & result);
+  template<class Action>
+  void send_goal(rclcpp_action::Client<Action> & client, const typename Action::Goal & goal);
+  void goal_reply(const std::string & id, uint64_t generation, ActiveGoal goal);
+  template<class Feedback>
+  void feedback(const std::string & id, uint64_t generation, const Feedback & fb);
+  void result(const std::string & id, uint64_t generation, rclcpp_action::ResultCode code,
+    bool has_result, uint16_t error, std::string message);
   void start_stop(uint8_t outcome, const char * reason, bool record = true);
   void advance_stop();
   void authorize(uint64_t epoch, uint8_t source);
@@ -68,8 +81,8 @@ private:
   bool matches(const std::string & id, uint64_t generation) const;
   bool estop() const;
   bool stopped() const;
-  const char * readiness_error(const msg::MapBinding & binding) const;
-  const char * start_error(const msg::MapBinding & binding) const;
+  const char * readiness_error(const msg::MapBinding & binding, bool through) const;
+  const char * start_error(const msg::MapBinding & binding, bool through) const;
   bool lease_matches(const Mutate::Request & req) const;
   template<class Message>
   bool fresh(const std::optional<Input<Message>> & input, Millis limit) const;
@@ -96,6 +109,7 @@ private:
   uint64_t highest_epoch_{0};
   int64_t last_ros_ns_{0};
   rclcpp_action::Client<Nav>::SharedPtr nav_;
+  rclcpp_action::Client<Through>::SharedPtr through_;
   rclcpp::Publisher<Authorization>::SharedPtr authorization_;
   rclcpp::Publisher<Task>::SharedPtr status_;
   rclcpp::Publisher<msg::TaskView>::SharedPtr view_;
@@ -107,5 +121,7 @@ private:
   rclcpp::Service<Mutate>::SharedPtr mutate_server_;
   rclcpp::Service<Get>::SharedPtr get_server_;
   rclcpp::TimerBase::SharedPtr timer_;
+  std::unique_ptr<MapCoordinator> maps_;
+  rclcpp::Service<srv::BeginMapJob>::SharedPtr map_server_;
 };
 }

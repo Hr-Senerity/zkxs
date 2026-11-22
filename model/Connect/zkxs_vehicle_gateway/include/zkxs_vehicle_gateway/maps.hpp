@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <zkxs_task_executor/srv/begin_map_job.hpp>
 
 #include "zkxs_vehicle_gateway/ros_adapter.hpp"
 
@@ -12,6 +13,7 @@ using Json = nlohmann::json;
 class VehicleMaps
 {
 public:
+  using Begin = zkxs_task_executor::srv::BeginMapJob;
   using Grid = nav_msgs::msg::OccupancyGrid;
   explicit VehicleMaps(RosAdapter & ros);
   ~VehicleMaps();
@@ -19,11 +21,10 @@ public:
   bool enabled() const;
   bool busy() const;
   std::string mode() const;
-  RosAdapter::Ready readiness();
   Json list() const;
-  Grid::ConstSharedPtr grid() const;
   Json preview();
-  void start(Json job);
+  std::shared_ptr<Begin::Response> start(const Begin::Request & request);
+  bool ready() const;
   Json job() const;
 
 private:

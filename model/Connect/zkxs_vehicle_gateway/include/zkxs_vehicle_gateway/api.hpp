@@ -96,8 +96,9 @@ private:
     const Json & body, const Actor & actor, const std::string & id,
     const std::string & digest, std::uint64_t expected, const std::optional<Store::Row> & prior);
   Reply get_task(const std::string & id);
-  Reply map_write(const std::string & path, const Json & body, const Actor & actor,
-    const std::string & id, const std::string & digest, std::uint64_t expected);
+  Reply map_write(std::unique_lock<std::mutex> & lock, const std::string & path,
+    const Json & body, const Actor & actor, const std::string & id, const std::string & digest,
+    std::uint64_t expected, const std::optional<Store::Row> & prior);
   Reply map_preview(const Actor & actor, std::string_view etag);
   void sync_job();
   bool consume_media(const std::string & principal, std::size_t bytes);

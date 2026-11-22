@@ -192,6 +192,33 @@ Json velocity_source(std::uint8_t source)
   }
 }
 
+double finite(const Json & object, const char * key)
+{
+  const auto value = object.at(key).get<double>();
+  if (!std::isfinite(value)) {
+    throw std::invalid_argument("Non-finite goal");
+  }
+  return value == 0 ? 0. : value;
+}
+
+Json goal_json(double x, double y, double yaw)
+{
+  return {{"x_m", x}, {"y_m", y}, {"yaw_rad", yaw}};
+}
+
+bool normalize_goal(Json & goal)
+{
+  if (!goal.is_object() || goal.size() != 3) {
+    return false;
+  }
+  const auto yaw = finite(goal, "yaw_rad");
+  if (yaw < -std::numbers::pi || yaw >= std::numbers::pi) {
+    return false;
+  }
+  goal = goal_json(finite(goal, "x_m"), finite(goal, "y_m"), yaw);
+  return true;
+}
+
 Json task_json(const Task & task, bool resume_allowed = false,
   std::string_view resume_block_reason = "TASK_NOT_WAITING_ESTOP")
 {
@@ -209,17 +236,29 @@ Json task_json(const Task & task, bool resume_allowed = false,
   if (task.has_feedback) {
     feedback = {{"distance_remaining_m", task.distance_remaining_m}, {"eta_s", task.eta_s},
       {"recoveries", task.recoveries}, {"sampled_at", datetime(task.feedback_at)}};
+    if (!task.goals.empty() && task.remaining_poses >= 0) {
+      feedback["remaining_poses"] = task.remaining_poses;
+    }
   }
   if (terminal(task)) {
     result = {{"finished_at", datetime(task.updated_at)}, {"status", status}, {"error", error}};
   }
-  return {{"task_id", task.task_id}, {"revision", std::to_string(task.revision)}, {"status", status},
-    {"type", "navigate_to_pose"}, {"execution_epoch", std::to_string(task.execution_epoch)},
+  Json value = {{"task_id", task.task_id}, {"revision", std::to_string(task.revision)}, {"status", status},
+    {"type", task.goals.empty() ? "navigate_to_pose" : "navigate_through_poses"}, {"execution_epoch", std::to_string(task.execution_epoch)},
     {"binding", public_binding(task.binding)}, {"updated_at", datetime(task.updated_at)},
-    {"goal", {{"x_m", task.x_m}, {"y_m", task.y_m}, {"yaw_rad", task.yaw_rad}}},
     {"feedback", feedback}, {"result", result}, {"error", error}, {"reason", task.reason},
     {"resume_allowed", resume_allowed},
     {"resume_block_reason", resume_allowed ? Json(nullptr) : Json(resume_block_reason)}};
+  if (task.goals.empty()) {
+    value["goal"] = goal_json(task.x_m, task.y_m, task.yaw_rad);
+  } else {
+    auto goals = Json::array();
+    for (const auto & pose : task.goals) {
+      goals.push_back(goal_json(pose.x_m, pose.y_m, pose.yaw_rad));
+    }
+    value["goals"] = std::move(goals);
+  }
+  return value;
 }
 
 std::string bearer(std::string_view field)
@@ -244,14 +283,7 @@ std::string operation_id(std::string_view path, std::string_view base, std::stri
   return std::string(id);
 }
 
-double finite(const Json & object, const char * key)
-{
-  const auto value = object.at(key).get<double>();
-  if (!std::isfinite(value)) {
-    throw std::invalid_argument("Non-finite goal");
-  }
-  return value == 0 ? 0. : value;
-}
+
 }
 
 Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
@@ -277,7 +309,7 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
   safety_revision_ = counter("safety_revision");
   set_counter("control_revision", control_revision_);
   tx.commit();
-  state_ = {{"capabilities", {{"navigate_to_pose", true}, {"estop_reset", true},
+  state_ = {{"capabilities", {{"navigate_to_pose", true}, {"navigate_through_poses", true}, {"estop_reset", true},
       {"task_resume", true}, {"map_preview", maps_.enabled()},
       {"map_management", maps_.enabled()}, {"initial_pose", maps_.enabled()},
       {"media_profiles", media_.profiles()}}},
@@ -371,16 +403,17 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
     if (method == "GET" && maps_.enabled() && path.starts_with("/jobs/")) {
       sync_job();
       const auto job_id = operation_id(path, "/jobs/", "");
-      const auto value = store_.one("SELECT body FROM jobs WHERE id=?", {job_id});
+      const auto value = store_.one("SELECT body,created FROM jobs WHERE id=?", {job_id});
       if (!value) {
         return error("NOT_FOUND");
       }
       auto job = Json::parse(value->front());
       if ((job["status"] == "ACCEPTED" || job["status"] == "RUNNING") &&
-        (last_job_.is_null() || last_job_["job_id"] != job_id))
+        seconds_now() - std::stoll(value->at(1)) >= 3 &&
+        (last_job_.is_null() || last_job_["job_id"] != job_id || !maps_.ready()))
       {
         job["status"] = "FAILED";
-        job["error"] = {{"code","INTERRUPTED"},{"message","Gateway restarted"},{"retryable",false}};
+        job["error"] = {{"code","INTERRUPTED"},{"message","Map coordinator no longer reports the job"},{"retryable",false}};
       }
       return {200,{{"vehicle_id",vehicle_id},{"job",std::move(job)}}};
     }
@@ -520,12 +553,20 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   auto normalized = body;
   normalized["request_id"] = id;
   if (path == "/tasks") {
-    const auto & goal = body.at("goal");
-    if (goal.size() != 3) {
+    const auto type = string(body, "type");
+    if (type == "navigate_to_pose" && !body.contains("goals")) {
+      if (!normalize_goal(normalized.at("goal"))) {
+        return error("INVALID_ARGUMENT", id);
+      }
+    } else if (type == "navigate_through_poses" && !body.contains("goal")) {
+      auto & goals = normalized.at("goals");
+      if (!goals.is_array() || goals.size() < 2 || goals.size() > 64 ||
+        !std::ranges::all_of(goals, normalize_goal))
+      {
+        return error("INVALID_ARGUMENT", id);
+      }
+    } else {
       return error("INVALID_ARGUMENT", id);
-    }
-    for (const auto * field : {"x_m", "y_m", "yaw_rad"}) {
-      normalized["goal"][field] = finite(goal, field);
     }
   }
   const auto digest = sha256(Json::array({"POST", path, normalized}).dump());
@@ -560,9 +601,9 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
     return reset_write(lock, body, *actor, id, digest, expected, prior);
   }
   if (is_map) {
-    return map_write(path, body, *actor, id, digest, expected);
+    return map_write(lock, path, body, *actor, id, digest, expected, prior);
   }
-  return task_write(lock, path, body, *actor, id, digest, expected, prior);
+  return task_write(lock, path, normalized, *actor, id, digest, expected, prior);
 }
 
 bool Api::held(const Actor & actor, const Json & body) const
@@ -646,10 +687,9 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
     if (!prior && maps_.enabled() && maps_.busy()) {
       return error("NOT_READY", id);
     }
-    if (string(body, "type") != "navigate_to_pose") {
-      return error("INVALID_ARGUMENT", id);
-    }
-    request.operation = RosAdapter::Mutate::Request::NAVIGATE_TO_POSE;
+    const bool through = string(body, "type") == "navigate_through_poses";
+    request.operation = through ? RosAdapter::Mutate::Request::NAVIGATE_THROUGH_POSES :
+      RosAdapter::Mutate::Request::NAVIGATE_TO_POSE;
     request.binding = parse_binding(body.at("binding"));
     request.binding.coordinate_epoch = prior ? decimal(prior->at(1)) :
       (binding_ ? binding_->coordinate_epoch : 0);
@@ -659,12 +699,19 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
     if (!prior && expected != control_revision_) {
       return error("STALE_REVISION", id, {{"control", control()}});
     }
-    const auto & goal = body.at("goal");
-    request.x_m = finite(goal, "x_m");
-    request.y_m = finite(goal, "y_m");
-    request.yaw_rad = finite(goal, "yaw_rad");
-    if (goal.size() != 3 || request.yaw_rad < -std::numbers::pi || request.yaw_rad >= std::numbers::pi) {
-      return error("INVALID_ARGUMENT", id);
+    if (through) {
+      for (const auto & goal : body.at("goals")) {
+        zkxs_task_executor::msg::GoalPose pose;
+        pose.x_m = finite(goal, "x_m");
+        pose.y_m = finite(goal, "y_m");
+        pose.yaw_rad = finite(goal, "yaw_rad");
+        request.goals.push_back(std::move(pose));
+      }
+    } else {
+      const auto & goal = body.at("goal");
+      request.x_m = finite(goal, "x_m");
+      request.y_m = finite(goal, "y_m");
+      request.yaw_rad = finite(goal, "yaw_rad");
     }
   } else {
     const bool resume = path.ends_with("/resume");
@@ -781,81 +828,109 @@ Reply Api::reset_write(std::unique_lock<std::mutex> & lock, const Json & body, c
   return reply;
 }
 
-Reply Api::map_write(const std::string & path, const Json & body, const Actor & actor,
-  const std::string & id, const std::string & digest, std::uint64_t expected)
+Reply Api::map_write(std::unique_lock<std::mutex> & lock, const std::string & path,
+  const Json & body, const Actor & actor, const std::string & id, const std::string & digest,
+  std::uint64_t expected, const std::optional<Store::Row> & prior)
 {
-  if (!held(actor,body)) {
-    return error("LEASE_EXPIRED",id);
+  if (!prior && !held(actor, body)) {
+    return error("LEASE_EXPIRED", id);
   }
-  if (expected != control_revision_) {
-    return error("STALE_REVISION",id,{{"control",control()}});
+  if (!prior && expected != control_revision_) {
+    return error("STALE_REVISION", id, {{"control", control()}});
+  }
+  if (!maps_.ready()) {
+    return error("NOT_READY", id);
   }
   sync_job();
-  if (maps_.busy() || !state_.at("active_task").is_null()) {
-    return error("TASK_BUSY",id);
+  if (!prior && (maps_.busy() || !state_.at("active_task").is_null())) {
+    return error("TASK_BUSY", id);
   }
+  VehicleMaps::Begin::Request request;
+  request.vehicle_id = vehicle_id;
+  request.principal = actor.principal;
+  request.lease_id = string(body, "lease_id");
+  request.lease_epoch = number(body, "lease_epoch");
+  request.expected_revision = expected;
+  request.lookup_only = prior.has_value();
+  auto & wire = request.job;
+  wire.job_id = prior ? prior->at(1) : uuid();
   const bool initial = path == "/localization/initial_pose";
-  const bool load = path == "/maps/load";
-  Json job = {{"job_id",uuid()},{"type",initial ? "initial_pose" : load ? "map_load" : "map_save"},
-    {"status","ACCEPTED"},{"stage","QUEUED"},{"error",nullptr}};
+  wire.type = initial ? "initial_pose" : path == "/maps/load" ? "map_load" : "map_save";
+  Json job = {{"job_id",wire.job_id},{"type",wire.type},{"status","ACCEPTED"},
+    {"stage","QUEUED"},{"error",nullptr}};
   if (initial) {
-    auto supplied = parse_binding(body.at("binding"));
+    wire.binding = parse_binding(body.at("binding"));
     if (binding_) {
-      supplied.coordinate_epoch = binding_->coordinate_epoch;
+      wire.binding.coordinate_epoch = binding_->coordinate_epoch;
     }
-    const auto & pose = body.at("pose");
-    if (!binding_ || public_binding(supplied) != current_binding() ||
-      binding_->kind != Binding::SAVED_MAP)
-    {
-      return error("MAP_BINDING_MISMATCH",id,{{"current_binding",current_binding()}});
+    if (!prior && (!binding_ || wire.binding != *binding_ || binding_->kind != wire.binding.SAVED_MAP)) {
+      return error("MAP_BINDING_MISMATCH", id, {{"current_binding", current_binding()}});
     }
-    const auto yaw = finite(pose,"yaw_rad");
-    if (pose.size() != 3 || yaw < -std::numbers::pi || yaw >= std::numbers::pi) {
-      return error("INVALID_ARGUMENT",id);
+    auto pose = body.at("pose");
+    if (!normalize_goal(pose)) {
+      return error("INVALID_ARGUMENT", id);
     }
-    job["binding"] = current_binding();
-    job["pose"] = {{"x_m",finite(pose,"x_m")},{"y_m",finite(pose,"y_m")},{"yaw_rad",yaw}};
+    wire.pose.x_m = finite(pose, "x_m");
+    wire.pose.y_m = finite(pose, "y_m");
+    wire.pose.yaw_rad = finite(pose, "yaw_rad");
+    job["binding"] = binding_json(wire.binding);
+    job["pose"] = std::move(pose);
   } else {
-    const auto map_id = string(body,"map_id");
-    const auto version = string(body,"version");
-    const auto valid = [](std::string_view key) {
-        return identifier(key) && key.find('.') == std::string_view::npos;
-      };
-    if (!valid(map_id) || !valid(version)) {
-      return error("INVALID_ARGUMENT",id);
-    }
-    Json item = {{"map_id",map_id},{"version",version}};
-    const auto known = maps_.list();
-    const bool exists = std::ranges::find(known,item) != known.end();
-    if (load && !exists) {
-      return error("NOT_FOUND",id);
-    }
-    if (!load && exists) {
-      return error("MAP_VERSION_EXISTS",id);
-    }
-    if (!load && !maps_.grid()) {
-      return error("NOT_READY",id);
-    }
-    job.update(item);
+    wire.map_id = string(body, "map_id");
+    wire.version = string(body, "version");
+    job.update({{"map_id",wire.map_id},{"version",wire.version}});
   }
   Reply reply{202,{{"vehicle_id",vehicle_id},{"job",job}}};
-  const auto job_id = job.at("job_id").get<std::string>();
-  const auto created = std::to_string(seconds_now());
-  Transaction tx(store_);
-  store_.execute("DELETE FROM jobs WHERE created<=?",{std::to_string(seconds_now()-request_window)});
-  store_.execute("INSERT INTO jobs VALUES (?,?,?)",{job_id,job.dump(),created});
-  store_.execute("INSERT INTO requests VALUES (?,?,?,'job',202,?,?)",
-    {actor.principal,id,digest,reply.body.dump(),created});
-  tx.commit();
-  maps_.start(job);
-  ros_.publish_readiness(maps_.readiness());
-  read_binding(ros_.sample());
+  if (prior) {
+    reply.body = Json::parse(prior->at(3));
+  } else {
+    const auto created = std::to_string(seconds_now());
+    Transaction tx(store_);
+    store_.execute("DELETE FROM jobs WHERE created<=?",{std::to_string(seconds_now()-request_window)});
+    store_.execute("INSERT INTO jobs VALUES (?,?,?)",{wire.job_id,job.dump(),created});
+    store_.execute("INSERT INTO requests VALUES (?,?,?,?,0,?,?)",
+      {actor.principal,id,digest,wire.job_id,reply.body.dump(),created});
+    tx.commit();
+  }
+  lock.unlock();
+  auto response = maps_.start(request);
+  for (int attempt = 0; attempt < 4 && response && !request.lookup_only &&
+    response->error_code == "LEASE_EXPIRED"; ++attempt)
+  {
+    std::this_thread::sleep_for(40ms);
+    lock.lock();
+    const bool authorized = held(actor, body) && control_revision_ == expected;
+    lock.unlock();
+    if (!authorized) {
+      break;
+    }
+    response = maps_.start(request);
+  }
+  lock.lock();
+  if (!response) {
+    return error("TIMEOUT", id);
+  }
+  if (!response->accepted && !prior) {
+    Transaction tx(store_);
+    store_.execute("DELETE FROM jobs WHERE id=?", {wire.job_id});
+    store_.execute("DELETE FROM requests WHERE principal=? AND id=?", {actor.principal,id});
+    tx.commit();
+    return error(response->error_code.empty() ? "UPSTREAM_FAILED" : response->error_code, id);
+  }
+  if (!response->accepted && response->error_code != "NOT_FOUND") {
+    return error(response->error_code.empty() ? "UPSTREAM_FAILED" : response->error_code, id);
+  }
+  store_.execute("UPDATE requests SET status=202 WHERE principal=? AND id=?", {actor.principal,id});
+  sync_job();
   return reply;
 }
 
 void Api::sync_job()
 {
   auto job = maps_.job();
+  if (job.is_null() && maps_.ready()) {
+    last_job_ = nullptr;
+  }
   if (!job.is_null() && job != last_job_) {
     store_.execute("UPDATE jobs SET body=? WHERE id=?",
       {job.dump(),job.at("job_id").get<std::string>()});
@@ -1142,7 +1217,6 @@ Json Api::update_safety(const RosAdapter::State & sample)
 void Api::reconcile()
 {
   if (maps_.enabled()) {
-    ros_.publish_readiness(maps_.readiness());
     sync_job();
   }
   auto sample = ros_.sample(true);

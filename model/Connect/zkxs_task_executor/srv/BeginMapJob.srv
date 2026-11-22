@@ -1,0 +1,10 @@
+string vehicle_id
+string principal
+string lease_id
+uint64 lease_epoch
+uint64 expected_revision
+bool lookup_only
+zkxs_task_executor/MapJob job
+---
+bool accepted
+string error_code
