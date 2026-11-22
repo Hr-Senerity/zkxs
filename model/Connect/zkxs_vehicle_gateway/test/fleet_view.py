@@ -52,6 +52,26 @@ def exercise(client, identity, args, sim, provision, gateway):
     assert data['stale'] and stale_tag != tag and state()['localization']['ready']
     client.request('PUT',uri,200,snap,pub)
     assert not read(200,stale_tag)[1]['stale']
+    grid = dict(vehicle_id=args.vehicle, binding=binding,grid_revision='9',width_px=1,height_px=1,
+                resolution_m=.1,origin=dict(x_m=0,y_m=0,yaw_rad=0),encoding='occupancy_png8',
+                png_base64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==')
+    layer_uri = '/fleet/grids/'+args.vehicle
+    client.request('PUT',layer_uri,403,grid,reader)
+    ref = client.request('PUT',layer_uri,200,grid,pub)
+    snap['revision'] = '5'
+    member['grid_ref'] = ref
+    client.request('PUT',uri,200,snap,pub)
+    light = client.request('GET',uri+'?layers=refs',200,token=reader)
+    assert light['view']['members'][0]['grid'] is None
+    assert light['view']['members'][0]['grid_ref'] == ref
+    assert read(200)[1]['view']['members'][0]['grid'] == grid
+    assert client.request('GET',layer_uri+'?revision=9',200,token=reader) == grid
+    client.request('GET',layer_uri+'?revision=8',404,token=reader)
+    client.request('GET',layer_uri+'?revision=9',403,token=writer)
+    # A legacy full snapshot and its lightweight representation have the same revision and contents.
+    inline = dict(snap,view=dict(snap['view'],members=[dict(member,grid=grid)]))
+    client.request('PUT',uri,200,inline,pub)
+    print('PASS authorized reads of cached layers and metadata-only projection/heartbeat', flush=True)
     print('PASS read ACL, writer separation, replay fencing, ETag, feed loss, local state and reconnection',flush=True)
 
     def write(**extra):

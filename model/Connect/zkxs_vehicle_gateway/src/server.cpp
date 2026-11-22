@@ -283,7 +283,8 @@ struct Https : std::enable_shared_from_this<Https>
       transfer_slot = std::make_unique<Admission>(transfers);
       beast::get_lowest_layer(stream).expires_after(60s);
     } else {
-      const bool fleet = method == http::verb::put && target == "/api/v1/fleet/view";
+      const bool fleet = method == http::verb::put && (target == "/api/v1/fleet/view" ||
+        std::string_view(target.data(),target.size()).starts_with("/api/v1/fleet/grids/"));
       if (fleet) {
         const auto auth = message[http::field::authorization];
         if (auto denied = api.fleet_publish_access({auth.data(), auth.size()})) {

@@ -397,14 +397,19 @@ Reply Api::http(std::string_view method, const std::string & path,
     if ((method == "GET" || method == "PUT") && bundle_route(path)) {
       return transfer_bundle(method, path, authorization, body);
     }
-    if (method == "PUT" && path == "/api/v1/fleet/view") {
+    constexpr std::string_view grids_prefix = "/api/v1/fleet/grids/";
+    if (method == "PUT" && (path == "/api/v1/fleet/view" || path.starts_with(grids_prefix))) {
       if (auto denied = fleet_publish_access(authorization)) {
         return *denied;
       }
       if (body.size() > fleet_view_limit) {
         return error("INVALID_ARGUMENT");
       }
-      return fleet_publish(authorization, Json::parse(body));
+      const auto id = path.starts_with(grids_prefix) ? path.substr(grids_prefix.size()) : "";
+      if (path.starts_with(grids_prefix) && !identifier(id)) {
+        return error("INVALID_ARGUMENT");
+      }
+      return fleet_publish(authorization, Json::parse(body), id);
     }
     if (method == "POST") {
       parsed = Json::parse(body);
@@ -511,11 +516,15 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
     if (!actor) {
       return error("UNAUTHORIZED");
     }
-    if (method == "GET" && path == "/fleet/view") {
+    if (method == "GET" && (path == "/fleet/view" || path == "/fleet/view?layers=refs" ||
+      path.starts_with("/fleet/grids/"))) {
       if (!fleet_reader(actor->terminal)) {
         return error("FORBIDDEN");
       }
-      return fleet_read(etag);
+      if (path.starts_with("/fleet/grids/")) {
+        return fleet_grid_read(path.substr(std::string_view("/fleet/grids/").size()), etag);
+      }
+      return fleet_read(etag, path.ends_with("?layers=refs"));
     }
     if (method == "GET" && path == "/state") {
       return {200, snapshot()};
@@ -1215,7 +1224,84 @@ std::optional<Reply> Api::fleet_publish_access(std::string_view authorization)
   return std::nullopt;
 }
 
-Reply Api::fleet_publish(std::string_view authorization, const Json & snapshot)
+const Json * Api::fleet_grid(const Json & reference) const
+{
+  const auto found = fleet_grids_.find(string(reference, "vehicle_id"));
+  if (found != fleet_grids_.end()) {
+    for (const auto & grid : found->second) {
+      if (grid.at("binding") == reference.at("binding") &&
+        grid.at("grid_revision") == reference.at("grid_revision")) {
+        return &grid;
+      }
+    }
+  }
+  return nullptr;
+}
+
+Json Api::fleet_store_grid(const std::string & id, const Json & grid)
+{
+  if (!grid.is_object() || grid.value("vehicle_id",id) != id ||
+    string(grid, "encoding") != "occupancy_png8" || !parse_binding(grid.at("binding")).coordinate_epoch ||
+    !grid.at("png_base64").is_string() || grid.at("png_base64").get_ref<const std::string &>().size() > 349528 ||
+    !grid.at("png_base64").get_ref<const std::string &>().starts_with("iVBORw0KGgo") ||
+    !number(grid,"grid_revision") || grid.dump().size() > 360000) {
+    throw std::invalid_argument("Invalid fleet grid");
+  }
+  Json reference = {{"vehicle_id",id},{"binding",grid.at("binding")},{"grid_revision",grid.at("grid_revision")}};
+  if (const auto * known = fleet_grid(reference)) {
+    if (*known != grid) {
+      throw std::invalid_argument("Conflicting immutable fleet grid");
+    }
+    return reference;
+  }
+  if (!fleet_grids_.contains(id) && fleet_grids_.size() >= 128) {
+    throw std::invalid_argument("Fleet grid cache capacity reached");
+  }
+  auto & frames = fleet_grids_[id];
+  if (frames.size() == 2) {
+    const Json * active = nullptr;
+    if (!fleet_view_.is_null()) {
+      for (const auto & member : fleet_view_.at("view").at("members")) {
+        if (member.at("vehicle_id") == id && member.contains("grid_ref") && member.at("grid_ref").is_object()) {
+          active = fleet_grid(member.at("grid_ref"));
+          break;
+        }
+      }
+    }
+    if (active == &frames.front()) {
+      frames.pop_back();
+    } else {
+      frames.pop_front();
+    }
+  }
+  frames.push_back(grid);
+  return reference;
+}
+
+Reply Api::fleet_grid_read(const std::string & path, std::string_view etag)
+{
+  const auto query = path.find("?revision=");
+  if (query == std::string::npos || !identifier(path.substr(0,query))) {
+    return error("INVALID_ARGUMENT");
+  }
+  const auto id = path.substr(0,query);
+  const auto rev = path.substr(query+10);
+  decimal(rev);
+  if (!fleet_view_.is_null()) {
+    for (const auto & member : fleet_view_.at("view").at("members")) {
+      if (member.at("vehicle_id") == id && member.contains("grid_ref") && member["grid_ref"].is_object() &&
+        member["grid_ref"].at("grid_revision") == rev) {
+        if (const auto * grid = fleet_grid(member["grid_ref"])) {
+          const auto tag = "\"" + sha256(member["grid_ref"].dump()) + "\"";
+          return tag == etag ? Reply{304,nullptr,tag} : Reply{200,*grid,tag};
+        }
+      }
+    }
+  }
+  return error("NOT_FOUND");
+}
+
+Reply Api::fleet_publish(std::string_view authorization, Json snapshot, const std::string & grid_vehicle)
 {
   std::lock_guard serial(writes_);
   std::lock_guard lock(mutex_);
@@ -1223,26 +1309,46 @@ Reply Api::fleet_publish(std::string_view authorization, const Json & snapshot)
   if (!actor) {
     return error("UNAUTHORIZED");
   }
-  if (fleet_session_.empty() || actor->terminal != fleet_publisher_ ||
-    string(snapshot, "fleet_session_id") != fleet_session_) {
+  if (fleet_session_.empty() || actor->terminal != fleet_publisher_) {
+    return error("FORBIDDEN");
+  }
+  if (!grid_vehicle.empty()) {
+    return {200,fleet_store_grid(grid_vehicle,snapshot)};
+  }
+  if (string(snapshot, "fleet_session_id") != fleet_session_) {
     return error("FORBIDDEN");
   }
   const auto leader = number(snapshot, "leader_epoch");
   const auto revision = number(snapshot, "revision");
-  const auto & view = snapshot.at("view");
+  auto & view = snapshot.at("view");
   number(view, "reference_version");
-  const auto & members = view.at("members");
+  auto & members = view.at("members");
   if (!leader || !members.is_array() || members.size() > 64 || snapshot.size() != 4) {
     return error("INVALID_ARGUMENT");
   }
+  if (!fleet_digest_.empty() && (leader < fleet_leader_ || (leader == fleet_leader_ && revision < fleet_revision_))) {
+    return error("STALE_FLEET_CONTEXT");
+  }
   std::vector<std::string> ids;
-  for (const auto & member : members) {
+  for (auto & member : members) {
     const auto key = string(member, "vehicle_id");
     if (!identifier(key) || !member.at("online").is_boolean() ||
       !member.at("registration").is_object() || std::ranges::find(ids, key) != ids.end()) {
       return error("INVALID_ARGUMENT");
     }
     ids.push_back(key);
+    if (member.contains("grid") && member.at("grid").is_object()) {
+      if (member.at("grid").at("binding") != member.at("binding")) {
+        return error("INVALID_ARGUMENT");
+      }
+      member["grid_ref"] = fleet_store_grid(key, member.at("grid"));
+      member["grid"] = nullptr;
+    } else if (member.contains("grid_ref") && !member.at("grid_ref").is_null()) {
+      const auto & ref = member.at("grid_ref");
+      if (string(ref,"vehicle_id") != key || !number(ref,"grid_revision") || ref.at("binding") != member.at("binding")) {
+        return error("INVALID_ARGUMENT");
+      }
+    }
   }
   const auto digest = sha256(snapshot.dump());
   if (!fleet_digest_.empty() && (leader < fleet_leader_ ||
@@ -1255,7 +1361,7 @@ Reply Api::fleet_publish(std::string_view authorization, const Json & snapshot)
     store_.execute("INSERT OR REPLACE INTO config(key,value) VALUES(?,?)",
       {"fleet_view:" + fleet_session_, floor.dump()});
   }
-  fleet_view_ = snapshot;
+  fleet_view_ = std::move(snapshot);
   fleet_leader_ = leader;
   fleet_revision_ = revision;
   fleet_digest_ = digest;
@@ -1264,17 +1370,29 @@ Reply Api::fleet_publish(std::string_view authorization, const Json & snapshot)
     {"revision",std::to_string(revision)}}};
 }
 
-Reply Api::fleet_read(std::string_view etag)
+Reply Api::fleet_read(std::string_view etag, bool refs)
 {
   if (fleet_view_.is_null()) {
     return {204,nullptr};
   }
   const bool stale = Clock::now() - fleet_seen_ >= 3s;
-  const auto tag = "\"" + fleet_digest_ + (stale ? "-stale\"" : "-live\"");
+  auto reply = fleet_view_;
+  std::string layer_tag;
+  if (!refs) {
+    for (auto & member : reply.at("view").at("members")) {
+      if (member.contains("grid_ref") && member["grid_ref"].is_object()) {
+        if (const auto * grid = fleet_grid(member["grid_ref"])) {
+          member["grid"] = *grid;
+          layer_tag += string(member,"vehicle_id") + "/";
+        }
+      }
+    }
+  }
+  const auto tag = "\"" + fleet_digest_ + (refs ? "-refs" : "-" + sha256(layer_tag)) +
+    (stale ? "-stale\"" : "-live\"");
   if (tag == etag) {
     return {304,nullptr,tag};
   }
-  auto reply = fleet_view_;
   reply["stale"] = stale;
   return {200,std::move(reply),tag};
 }

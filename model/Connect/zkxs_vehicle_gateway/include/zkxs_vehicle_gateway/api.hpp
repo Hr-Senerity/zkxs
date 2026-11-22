@@ -110,8 +110,11 @@ private:
     std::uint64_t expected, const std::optional<Store::Row> & prior);
   Reply map_preview(const Actor & actor, std::string_view etag);
   bool fleet_reader(const std::string & terminal) const;
-  Reply fleet_publish(std::string_view authorization, const Json & snapshot);
-  Reply fleet_read(std::string_view etag);
+  Reply fleet_publish(std::string_view authorization, Json snapshot, const std::string & grid_vehicle);
+  Reply fleet_read(std::string_view etag, bool refs);
+  Reply fleet_grid_read(const std::string & path, std::string_view etag);
+  Json fleet_store_grid(const std::string & id, const Json & grid);
+  const Json * fleet_grid(const Json & reference) const;
   bool fleet_context_matches(const Json & context, const Json & binding) const;
   Reply transfer_bundle(std::string_view method, std::string_view target,
     std::string_view authorization, std::string_view body);
@@ -144,6 +147,7 @@ private:
   const std::string fleet_session_, fleet_publisher_;
   const std::vector<std::string> fleet_readers_;
   Json fleet_view_;
+  std::unordered_map<std::string, std::deque<Json>> fleet_grids_;
   std::string fleet_digest_;
   std::uint64_t fleet_leader_{}, fleet_revision_{};
   Clock::time_point fleet_seen_{};
