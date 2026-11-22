@@ -76,6 +76,8 @@ local_costmap:
       footprint: "[[0.30,0.235],[0.30,-0.235],[-0.30,-0.235],[-0.30,0.235]]"
       update_frequency: 5.0
       publish_frequency: 2.0
+      # Gateway readiness needs stamped publications even when a stationary grid is unchanged.
+      always_send_full_costmap: true
       plugins: [obstacle_layer, inflation_layer]
       obstacle_layer:
         plugin: nav2_costmap_2d::ObstacleLayer
@@ -106,6 +108,7 @@ global_costmap:
       footprint: "[[0.30,0.235],[0.30,-0.235],[-0.30,-0.235],[-0.30,0.235]]"
       update_frequency: 2.0
       publish_frequency: 1.0
+      always_send_full_costmap: true
       plugins: [static_layer, inflation_layer]
       static_layer:
         plugin: nav2_costmap_2d::StaticLayer

@@ -122,7 +122,8 @@ struct VehicleMaps::Impl
         const auto & scope = message->binding;
         const auto age = ros.age_ms(message->stamp);
         if (!age || *age > 1000 || scope.kind != Binding::LOCALIZATION_SESSION ||
-          !scope.coordinate_epoch || scope.localization_session_id.empty() ||
+          !scope.coordinate_epoch || scope.coordinate_epoch >
+          static_cast<std::uint64_t>(ns(message->stamp)) || scope.localization_session_id.empty() ||
           scope.localization_session_id.size() > 64 ||
           !scope.map_id.empty() || !scope.version.empty())
         {
@@ -139,9 +140,11 @@ struct VehicleMaps::Impl
           ++binding.coordinate_epoch;
           binding.kind = scope.kind;
           binding.localization_session_id = scope.localization_session_id;
-          pose_after = map_after = ns(message->stamp);
-          grid.reset();
-          samples.clear();
+          // The session authority uses its ROS start time as the source epoch.
+          pose_after = map_after = static_cast<std::int64_t>(scope.coordinate_epoch);
+          if (grid && ns(grid->header.stamp) <= map_after) {
+            grid.reset();
+          }
         }
         session_ready = std::move(message);
       });
@@ -245,15 +248,19 @@ struct VehicleMaps::Impl
       state.pose->child_frame_id == "base_link" && ns(state.pose->header.stamp) > pose_after &&
       fresh(state.pose->header.stamp, 1000);
     unsigned matching{};
+    bool newest_fresh{};
+    std::int64_t last_matching{};
     for (const auto & stamp : samples) {
-      if (ns(stamp) > pose_after && fresh(stamp, 1300) &&
+      if (ns(stamp) > pose_after && ns(stamp) > last_matching && fresh(stamp, 2000) &&
         tf->canTransform("map", "base_link", rclcpp::Time(stamp)) &&
         tf->canTransform("map", "rslidar", rclcpp::Time(stamp)))
       {
+        last_matching = ns(stamp);
+        newest_fresh |= fresh(stamp, 1300);
         ++matching;
       }
     }
-    output.tf_ready = matching >= 2;
+    output.tf_ready = newest_fresh && matching >= 2;
     output.localization_ready = pose && output.tf_ready;
     output.costmap_ready = fresh(local_cost, 3000) && fresh(global_cost, 3500) &&
       ns(global_cost) > map_after && ns(local_cost) > pose_after;
