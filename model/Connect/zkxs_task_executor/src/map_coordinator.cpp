@@ -255,6 +255,13 @@ struct MapCoordinator::Impl
     const bool pose_ready = pose && pose->header.frame_id == "map" &&
       pose->child_frame_id == "base_link" && ns(pose->header.stamp) > pose_after &&
       fresh(pose->header.stamp, 1000);
+    bool current_tf = false;
+    try {
+      current_tf = fresh(tf->lookupTransform("map", "base_link", tf2::TimePointZero).header.stamp,
+        500);
+    } catch (const tf2::TransformException &) {
+      // The chain may be absent before the first registered observation.
+    }
     unsigned matching{};
     bool newest_fresh{};
     std::int64_t last_matching{};
@@ -268,8 +275,11 @@ struct MapCoordinator::Impl
         ++matching;
       }
     }
-    output.tf_ready = newest_fresh && matching >= 2;
-    output.localization_ready = pose_ready && output.tf_ready;
+    output.tf_ready = current_tf;
+    // New localization needs two post-request scans. During tracking, one registered scan
+    // within the bounded window still proves registration while the pose and TF stay fresh.
+    const bool registered = initializing ? newest_fresh && matching >= 2 : matching > 0;
+    output.localization_ready = pose_ready && current_tf && registered;
     output.costmap_ready = fresh(local_cost, 3000) && fresh(global_cost, 3500) &&
       ns(global_cost) > map_after && ns(local_cost) > pose_after;
     output.navigation_ready = output.localization_ready && output.costmap_ready;
