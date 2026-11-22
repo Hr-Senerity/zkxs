@@ -5,6 +5,8 @@ int main(int argc, char ** argv)
   rclcpp::init(argc, argv);
   auto executor = std::make_shared<zkxs_task_executor::TaskExecutor>();
   executor->configure_maps();
+  executor->configure_teleop();
+  executor->configure_follow_path();
   rclcpp::spin(executor);
   rclcpp::shutdown();
   return 0;

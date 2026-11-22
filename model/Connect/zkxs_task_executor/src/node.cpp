@@ -15,9 +15,7 @@
 
 namespace zkxs_task_executor
 {
-namespace
-{
-int64_t stamp_ns(const builtin_interfaces::msg::Time & time)
+int64_t TaskExecutor::stamp_ns(const builtin_interfaces::msg::Time & time)
 {
   if (time.sec < 0 || time.nanosec >= 1000000000) {
     return 0;
@@ -25,6 +23,8 @@ int64_t stamp_ns(const builtin_interfaces::msg::Time & time)
   return int64_t{time.sec} * 1000000000 + time.nanosec;
 }
 
+namespace
+{
 bool finished(const msg::TaskStatus & task)
 {
   return task.status == msg::TaskStatus::SUCCEEDED || task.status == msg::TaskStatus::FAILED ||
@@ -62,6 +62,13 @@ std::string fingerprint(const srv::MutateTask::Request & r)
     auto points = nlohmann::json::array();
     for (const auto & goal : r.goals) {
       points.push_back({goal.x_m, goal.y_m, goal.yaw_rad});
+    }
+    value.push_back(std::move(points));
+  }
+  if (!r.path.empty()) {
+    auto points = nlohmann::json::array();
+    for (const auto & point : r.path) {
+      points.push_back({point.x_m, point.y_m, point.yaw_rad});
     }
     value.push_back(std::move(points));
   }
@@ -173,7 +180,7 @@ void TaskExecutor::configure_maps()
         response->error_code = "LEASE_EXPIRED";
       } else if (lease_->message.revision != request->expected_revision) {
         response->error_code = "STALE_REVISION";
-      } else if (attempt_ || (!journal_.latest_id.empty() && !finished(task()))) {
+      } else if (teleop_ || attempt_ || (!journal_.latest_id.empty() && !finished(task()))) {
         response->error_code = "TASK_BUSY";
       } else {
         try {
@@ -197,27 +204,6 @@ TaskExecutor::Millis TaskExecutor::duration(const char * name, int64_t fallback,
     throw std::invalid_argument(std::string("Invalid duration for ") + name);
   }
   return Millis(value);
-}
-
-template<class Message>
-bool TaskExecutor::fresh(const std::optional<Input<Message>> & input, Millis limit) const
-{
-  if (!input || Clock::now() - input->received >= limit) {
-    return false;
-  }
-  const auto stamp = stamp_ns(input->message.stamp);
-  const auto age = now().nanoseconds() - stamp;
-  return stamp > 0 && age >= -25000000 && age < std::chrono::nanoseconds(limit).count();
-}
-
-template<class Message>
-void TaskExecutor::update(std::optional<Input<Message>> & slot, const Message & msg, Millis limit)
-{
-  const auto stamp = stamp_ns(msg.stamp);
-  const std::optional<Input<Message>> sample{Input<Message>{msg, Clock::now()}};
-  if (fresh(sample, limit) && (!slot || stamp > stamp_ns(slot->message.stamp))) {
-    slot = sample;
-  }
 }
 
 bool TaskExecutor::save()
@@ -288,6 +274,46 @@ uint64_t TaskExecutor::allocate_epoch() const
   return highest_epoch_ + 1;
 }
 
+void TaskExecutor::configure_follow_path()
+{
+  if (declare_parameter("enable_follow_path", false)) {
+    configure_motion_tf();
+    follow_ = rclcpp_action::create_client<Follow>(this, "/follow_path");
+  }
+}
+
+void TaskExecutor::confirm_path_progress()
+{
+  auto & route = task();
+  try {
+    const auto pose = guard_tf_->lookupTransform("map", "base_link", tf2::TimePointZero);
+    const auto age = now().nanoseconds() - stamp_ns(pose.header.stamp);
+    if (age < 0 || age > 500000000) {
+      return;
+    }
+    const auto & position = pose.transform.translation;
+    const auto & start = route.path[route.path_segment];
+    const auto & end = route.path[route.path_segment + 1];
+    const auto dx = end.x_m - start.x_m, dy = end.y_m - start.y_m;
+    const auto fraction = std::clamp(((position.x - start.x_m) * dx +
+      (position.y - start.y_m) * dy) / (dx * dx + dy * dy), 0., 1.);
+    const auto deviation = std::hypot(position.x - std::lerp(start.x_m, end.x_m, fraction),
+      position.y - std::lerp(start.y_m, end.y_m, fraction));
+    if (deviation > 0.35 || !std::isfinite(deviation)) {
+      return;
+    }
+    route.path_fraction = std::max(route.path_fraction, fraction);
+    if (static_cast<std::size_t>(route.path_segment) + 2 < route.path.size() &&
+      fraction >= 0.95 && std::hypot(position.x - end.x_m, position.y - end.y_m) <= 0.15)
+    {
+      ++route.path_segment;
+      route.path_fraction = 0;
+    }
+  } catch (const tf2::TransformException &) {
+    // Progress cannot advance without a fresh transform.
+  }
+}
+
 void TaskExecutor::authorize(uint64_t epoch, uint8_t source)
 {
   if (epoch == 0) {
@@ -317,7 +343,25 @@ void TaskExecutor::dispatch(Attempt & execution)
   execution.sent = true;
   execution.sent_at = Clock::now();
   try {
-    if (task().goals.empty()) {
+    if (!task().path.empty()) {
+      Follow::Goal goal;
+      goal.controller_id = "FollowPath";
+      goal.goal_checker_id = "goal_checker";
+      goal.progress_checker_id = "progress_checker";
+      goal.path.header.stamp = stamp;
+      goal.path.header.frame_id = "map";
+      const auto & a = task().path[task().path_segment];
+      const auto & b = task().path[task().path_segment + 1];
+      const auto fraction = std::min(0.999, task().path_fraction);
+      const auto heading = std::remainder(b.yaw_rad - a.yaw_rad, 2 * std::numbers::pi);
+      goal.path.poses.push_back(pose(std::lerp(a.x_m, b.x_m, fraction),
+        std::lerp(a.y_m, b.y_m, fraction), a.yaw_rad + fraction * heading));
+      for (std::size_t index = task().path_segment + 1; index < task().path.size(); ++index) {
+        const auto & point = task().path[index];
+        goal.path.poses.push_back(pose(point.x_m, point.y_m, point.yaw_rad));
+      }
+      send_goal(*follow_, goal);
+    } else if (task().goals.empty()) {
       Nav::Goal goal;
       goal.pose = pose(task().x_m, task().y_m, task().yaw_rad);
       send_goal(*nav_, goal);
@@ -379,7 +423,7 @@ void TaskExecutor::goal_reply(const std::string & id, uint64_t generation, Activ
     advance_stop();
   } else if (estop()) {
     start_stop(Task::WAIT_ESTOP, "ESTOP_ACTIVE");
-  } else if (const auto error = start_error(task().binding, !task().goals.empty())) {
+  } else if (const auto error = start_error(task().binding, !task().goals.empty(), !task().path.empty())) {
     start_stop(Task::FAILED, error);
   } else {
     execution.grant = allocate_epoch();
@@ -402,7 +446,13 @@ void TaskExecutor::feedback(const std::string & id, uint64_t generation, const F
   if (!matches(id, generation) || attempt_->stop_result || task().status != Task::RUNNING) {
     return;
   }
-  const auto elapsed = rclcpp::Duration(fb.navigation_time).nanoseconds();
+  const auto elapsed = [&] {
+      if constexpr (std::is_same_v<Feedback, Follow::Feedback>) {
+        return now().nanoseconds();
+      } else {
+        return rclcpp::Duration(fb.navigation_time).nanoseconds();
+      }
+    }();
   if (elapsed <= attempt_->last_feedback_ns) {
     return;
   }
@@ -410,9 +460,15 @@ void TaskExecutor::feedback(const std::string & id, uint64_t generation, const F
   task().has_feedback = true;
   ++task().feedback_seq;
   task().feedback_at = now();
-  task().distance_remaining_m = fb.distance_remaining;
-  task().eta_s = rclcpp::Duration(fb.estimated_time_remaining).seconds();
-  task().recoveries = fb.number_of_recoveries;
+  if constexpr (std::is_same_v<Feedback, Follow::Feedback>) {
+    task().distance_remaining_m = std::isfinite(fb.distance_to_goal) ? fb.distance_to_goal : 0.;
+    task().controller_speed_mps = std::isfinite(fb.speed) ? fb.speed : 0.;
+    confirm_path_progress();
+  } else {
+    task().distance_remaining_m = fb.distance_remaining;
+    task().eta_s = rclcpp::Duration(fb.estimated_time_remaining).seconds();
+    task().recoveries = fb.number_of_recoveries;
+  }
   if constexpr (std::is_same_v<Feedback, Through::Feedback>) {
     const auto count = task().goals.size();
     const auto remaining = fb.number_of_poses_remaining;
@@ -445,7 +501,12 @@ void TaskExecutor::result(
     task().nav2_error_message = message.substr(0, 1024);
   }
   const bool success = code == rclcpp_action::ResultCode::SUCCEEDED && has_result && error == 0;
-  start_stop(success ? Task::SUCCEEDED : Task::FAILED, success ? "NAV2_SUCCEEDED" : "UPSTREAM_FAILED");
+  const bool blocked = !task().path.empty() && has_result &&
+    code == rclcpp_action::ResultCode::ABORTED &&
+    (error == Follow::Result::PATIENCE_EXCEEDED || error == Follow::Result::FAILED_TO_MAKE_PROGRESS ||
+    error == Follow::Result::NO_VALID_CONTROL || error == Follow::Result::CONTROLLER_TIMED_OUT);
+  start_stop(success ? Task::SUCCEEDED : blocked ? Task::BLOCKED : Task::FAILED,
+    success ? "NAV2_SUCCEEDED" : blocked ? "PATH_BLOCKED" : "UPSTREAM_FAILED");
 }
 
 void TaskExecutor::start_stop(uint8_t outcome, const char * reason, bool record)
@@ -487,8 +548,10 @@ void TaskExecutor::advance_stop()
     try {
       if (const auto single = std::get_if<GoalHandle::SharedPtr>(&execution.goal)) {
         nav_->async_cancel_goal(*single);
+      } else if (const auto through = std::get_if<ThroughHandle::SharedPtr>(&execution.goal)) {
+        through_->async_cancel_goal(*through);
       } else {
-        through_->async_cancel_goal(std::get<ThroughHandle::SharedPtr>(execution.goal));
+        follow_->async_cancel_goal(std::get<FollowHandle::SharedPtr>(execution.goal));
       }
     } catch (const rclcpp_action::exceptions::UnknownGoalHandleError &) {
       // Result may be queued. Stop confirmation still requires the terminal callback.
@@ -510,6 +573,10 @@ void TaskExecutor::advance_stop()
     transition(Task::WAIT_ESTOP, "ESTOP_WAIT_EXPLICIT_RESUME");
     return;
   }
+  if (execution.stop_result == Task::BLOCKED) {
+    transition(Task::BLOCKED, "PATH_BLOCKED");
+    return;
+  }
   const auto outcome = execution.stop_result;
   const auto reason = task().reason == "STOP_UNCONFIRMED" ?
     (outcome == Task::CANCELED ? "CANCELED_AFTER_STOP" : execution.stop_reason) : task().reason;
@@ -521,6 +588,10 @@ void TaskExecutor::tick()
 {
   const auto time = now().nanoseconds();
   if (last_ros_ns_ != 0 && time < last_ros_ns_) {
+    stop_teleop();
+    guard_.reset();
+    guard_costmap_.reset();
+    guard_scan_stamp_ = 0;
     drive_.reset();
     readiness_.reset();
     lease_.reset();
@@ -532,7 +603,8 @@ void TaskExecutor::tick()
   }
   auto & execution = *attempt_;
   if (execution.stop_result) {
-    if (execution.stop_result == Task::WAIT_ESTOP && fresh(readiness_, readiness_timeout_) &&
+    if ((execution.stop_result == Task::WAIT_ESTOP || execution.stop_result == Task::BLOCKED) &&
+      fresh(readiness_, readiness_timeout_) &&
       readiness_->message.binding != task().binding)
     {
       start_stop(Task::FAILED, "MAP_BINDING_MISMATCH");
@@ -548,12 +620,12 @@ void TaskExecutor::tick()
     !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh)
   {
     start_stop(Task::FAILED, storage_failed_ ? "STORAGE_FAILED" : "DRIVE_UNAVAILABLE");
-  } else if (const auto why = readiness_error(task().binding, !task().goals.empty())) {
+  } else if (const auto why = readiness_error(task().binding, !task().goals.empty(), !task().path.empty())) {
     start_stop(Task::FAILED, why);
   } else if (since - execution.started >= task_timeout_) {
     start_stop(Task::FAILED, "TIMEOUT");
   } else if (!execution.sent) {
-    if (const auto error = start_error(task().binding, !task().goals.empty())) {
+    if (const auto error = start_error(task().binding, !task().goals.empty(), !task().path.empty())) {
       start_stop(Task::FAILED, error);
     } else {
       dispatch(execution);
@@ -583,7 +655,7 @@ bool TaskExecutor::stopped() const
   return fresh(drive_, drive_timeout_) && drive_->message.healthy && drive_->message.standstill;
 }
 
-const char * TaskExecutor::readiness_error(const msg::MapBinding & binding, bool through) const
+const char * TaskExecutor::readiness_error(const msg::MapBinding & binding, bool through, bool follow) const
 {
   if (maps_ && maps_->busy()) {
     return "NOT_READY";
@@ -599,16 +671,17 @@ const char * TaskExecutor::readiness_error(const msg::MapBinding & binding, bool
     return "TF_STALE";
   }
   if (!r.localization_ready || !r.costmap_ready || !r.navigation_ready ||
-    !(through ? through_->action_server_is_ready() : nav_->action_server_is_ready()))
+    !(follow ? follow_ && follow_->action_server_is_ready() :
+    through ? through_->action_server_is_ready() : nav_->action_server_is_ready()))
   {
     return "NOT_READY";
   }
   return nullptr;
 }
 
-const char * TaskExecutor::start_error(const msg::MapBinding & binding, bool through) const
+const char * TaskExecutor::start_error(const msg::MapBinding & binding, bool through, bool follow) const
 {
-  if (const auto invalid = readiness_error(binding, through)) {
+  if (const auto invalid = readiness_error(binding, through, follow)) {
     return invalid;
   }
   if (estop()) {
@@ -631,7 +704,8 @@ const char * TaskExecutor::resume_error(const Task & selected) const
   if (selected.status == Task::FAILED && selected.reason == "MAP_BINDING_MISMATCH") {
     return "MAP_BINDING_MISMATCH";
   }
-  if (selected.task_id != journal_.latest_id || selected.status != Task::WAIT_ESTOP || !attempt_) {
+  if (selected.task_id != journal_.latest_id ||
+    (selected.status != Task::WAIT_ESTOP && selected.status != Task::BLOCKED) || !attempt_) {
     return "TASK_NOT_WAITING_ESTOP";
   }
   if (!fresh(drive_, drive_timeout_) || !fresh(arbiter_, drive_timeout_) ||
@@ -648,7 +722,7 @@ const char * TaskExecutor::resume_error(const Task & selected) const
   if (!drive_->message.healthy) {
     return "DRIVE_UNAVAILABLE";
   }
-  if (const auto error = readiness_error(selected.binding, !selected.goals.empty())) {
+  if (const auto error = readiness_error(selected.binding, !selected.goals.empty(), !selected.path.empty())) {
     return error;
   }
   if (!attempt_->settled) {
@@ -737,14 +811,30 @@ void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
     return;
   }
   const bool through = req.operation == Request::NAVIGATE_THROUGH_POSES;
-  if (req.operation == Request::NAVIGATE_TO_POSE || through) {
-    if ((through && (req.goals.size() < 2 || req.goals.size() > 64)) ||
-      (!through && !req.goals.empty()) ||
-      !std::ranges::all_of(req.goals, [](const auto & goal) {
+  const bool follow = req.operation == Request::FOLLOW_PATH;
+  if (teleop_) {
+    out.error_code = "TASK_BUSY";
+    return;
+  }
+  if (req.operation == Request::NAVIGATE_TO_POSE || through || follow) {
+    const auto valid_pose = [](const auto & goal) {
         return std::isfinite(goal.x_m) && std::isfinite(goal.y_m) &&
                std::isfinite(goal.yaw_rad) && goal.yaw_rad >= -std::numbers::pi &&
                goal.yaw_rad < std::numbers::pi;
-      }))
+      };
+    if (follow && !follow_) {
+      out.error_code = "FEATURE_DISABLED";
+      return;
+    }
+    if ((through && (req.goals.size() < 2 || req.goals.size() > 64)) ||
+      (!through && !req.goals.empty()) ||
+      (follow && (req.path.size() < 2 || req.path.size() > 256)) ||
+      (!follow && !req.path.empty()) || !std::ranges::all_of(req.goals, valid_pose) ||
+      !std::ranges::all_of(req.path, valid_pose) ||
+      std::adjacent_find(req.path.begin(), req.path.end(), [](const auto & a, const auto & b) {
+        const auto distance = std::hypot(a.x_m - b.x_m, a.y_m - b.y_m);
+        return !std::isfinite(distance) || distance < 0.001;
+      }) != req.path.end())
     {
       out.error_code = "INVALID_ARGUMENT";
       return;
@@ -763,7 +853,7 @@ void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
       out.error_code = "TASK_BUSY";
       return;
     }
-    if (const auto error = start_error(req.binding, through)) {
+    if (const auto error = start_error(req.binding, through, follow)) {
       out.error_code = error;
       return;
     }
@@ -778,6 +868,7 @@ void TaskExecutor::mutate(const Mutate::Request & req, Mutate::Response & out)
     next.y_m = req.y_m;
     next.yaw_rad = req.yaw_rad;
     next.goals = req.goals;
+    next.path = req.path;
     next.updated_at = now();
     next.reason = "WAITING_FOR_NAV2";
     journal_.latest_id = next.task_id;

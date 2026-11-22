@@ -6,3 +6,4 @@ zkxs_vehicle_gateway:
     port: 8443
     identity_directory: /workspace/zkxs/maps/vehicle_gateway
     enable_map_bundle_transfer: false
+    enable_follow_path: false

@@ -283,11 +283,12 @@ struct Https : std::enable_shared_from_this<Https>
       transfer_slot = std::make_unique<Admission>(transfers);
       beast::get_lowest_layer(stream).expires_after(60s);
     } else {
-      if (size && *size > 16384) {
+      const auto limit = method == http::verb::post && target == "/api/v1/tasks" ? 65536u : 16384u;
+      if (size && *size > limit) {
         respond(api.bundle_http_error("INVALID_ARGUMENT"), false, message.version());
         return;
       }
-      parser->body_limit(16384);
+      parser->body_limit(limit);
     }
     if (parser->is_done()) {
       request(parser->release());

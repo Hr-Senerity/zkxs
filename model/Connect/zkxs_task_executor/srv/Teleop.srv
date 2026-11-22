@@ -1,0 +1,17 @@
+uint8 START=1
+uint8 COMMAND=2
+uint8 STOP=3
+uint8 operation
+bool lookup_only
+string vehicle_id
+string principal
+string lease_id
+uint64 lease_epoch
+uint64 expected_revision
+string teleop_id
+uint64 sequence
+float64 linear_x_mps
+float64 angular_z_radps
+builtin_interfaces/Time stamp
+---
+string error_code

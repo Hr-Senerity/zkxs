@@ -7,3 +7,4 @@ string map_id
 string version
 zkxs_task_executor/MapBinding binding
 zkxs_task_executor/GoalPose pose
+string requested_mode

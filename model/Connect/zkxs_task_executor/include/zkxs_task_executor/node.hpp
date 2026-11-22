@@ -6,8 +6,13 @@
 
 #include "nav2_msgs/action/navigate_to_pose.hpp"
 #include "nav2_msgs/action/navigate_through_poses.hpp"
+#include "nav2_msgs/action/follow_path.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
+#include "nav_msgs/msg/occupancy_grid.hpp"
+#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "tf2_ros/buffer.hpp"
+#include "tf2_ros/transform_listener.hpp"
 #include "zkxs_task_executor/journal.hpp"
 #include "zkxs_task_executor/map_coordinator.hpp"
 #include "zkxs_task_executor/msg/control_lease.hpp"
@@ -15,7 +20,10 @@
 #include "zkxs_task_executor/msg/task_view.hpp"
 #include "zkxs_task_executor/srv/get_task.hpp"
 #include "zkxs_task_executor/srv/begin_map_job.hpp"
+#include "zkxs_task_executor/srv/teleop.hpp"
 #include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
+#include "zkxs_velocity_arbiter/msg/authorized_twist.hpp"
+#include "zkxs_velocity_arbiter/msg/direct_motion_guard.hpp"
 #include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
 #include "zkxs_velocity_arbiter/msg/speed_authorization.hpp"
 
@@ -26,19 +34,26 @@ class TaskExecutor : public rclcpp::Node
 public:
   TaskExecutor();
   void configure_maps();
+  void configure_teleop();
+  void configure_follow_path();
 
 private:
   using Nav = nav2_msgs::action::NavigateToPose;
   using GoalHandle = rclcpp_action::ClientGoalHandle<Nav>;
   using Through = nav2_msgs::action::NavigateThroughPoses;
   using ThroughHandle = rclcpp_action::ClientGoalHandle<Through>;
-  using ActiveGoal = std::variant<std::monostate, GoalHandle::SharedPtr, ThroughHandle::SharedPtr>;
+  using Follow = nav2_msgs::action::FollowPath;
+  using FollowHandle = rclcpp_action::ClientGoalHandle<Follow>;
+  using ActiveGoal = std::variant<std::monostate, GoalHandle::SharedPtr, ThroughHandle::SharedPtr,
+    FollowHandle::SharedPtr>;
   using Task = msg::TaskStatus;
   using Mutate = srv::MutateTask;
   using Get = srv::GetTask;
   using Arbiter = zkxs_velocity_arbiter::msg::ArbiterStatus;
   using Drive = zkxs_velocity_arbiter::msg::DriveSafety;
   using Authorization = zkxs_velocity_arbiter::msg::SpeedAuthorization;
+  using Guard = zkxs_velocity_arbiter::msg::DirectMotionGuard;
+  using DirectCommand = zkxs_velocity_arbiter::msg::AuthorizedTwist;
   using Clock = std::chrono::steady_clock;
   using Millis = std::chrono::milliseconds;
 
@@ -63,6 +78,13 @@ private:
 
   Millis duration(const char * name, int64_t fallback, int64_t maximum);
   void tick();
+  void configure_teleop_guard();
+  void configure_motion_tf();
+  void confirm_path_progress();
+  bool costmap_clear();
+  void tick_teleop();
+  void stop_teleop();
+  const char * teleop_request(const srv::Teleop::Request & request);
   void mutate(const Mutate::Request & req, Mutate::Response & out);
   void get(const Get::Request & req, Get::Response & out) const;
   void dispatch(Attempt & execution);
@@ -81,13 +103,28 @@ private:
   bool matches(const std::string & id, uint64_t generation) const;
   bool estop() const;
   bool stopped() const;
-  const char * readiness_error(const msg::MapBinding & binding, bool through) const;
-  const char * start_error(const msg::MapBinding & binding, bool through) const;
+  const char * readiness_error(const msg::MapBinding & binding, bool through, bool follow) const;
+  const char * start_error(const msg::MapBinding & binding, bool through, bool follow) const;
   bool lease_matches(const Mutate::Request & req) const;
+  static int64_t stamp_ns(const builtin_interfaces::msg::Time & time);
   template<class Message>
-  bool fresh(const std::optional<Input<Message>> & input, Millis limit) const;
+  bool fresh(const std::optional<Input<Message>> & input, Millis limit) const
+  {
+    if (!input || Clock::now() - input->received >= limit) {
+      return false;
+    }
+    const auto stamp = stamp_ns(input->message.stamp);
+    const auto age = now().nanoseconds() - stamp;
+    return stamp > 0 && age >= -25000000 && age < std::chrono::nanoseconds(limit).count();
+  }
   template<class Message>
-  void update(std::optional<Input<Message>> & slot, const Message & message, Millis limit);
+  void update(std::optional<Input<Message>> & slot, const Message & message, Millis limit)
+  {
+    const std::optional<Input<Message>> sample{Input<Message>{message, Clock::now()}};
+    if (fresh(sample, limit) && (!slot || stamp_ns(message.stamp) > stamp_ns(slot->message.stamp))) {
+      slot = sample;
+    }
+  }
   bool save();
   void transition(uint8_t status, const char * reason, bool record = true);
   void publish();
@@ -110,6 +147,7 @@ private:
   int64_t last_ros_ns_{0};
   rclcpp_action::Client<Nav>::SharedPtr nav_;
   rclcpp_action::Client<Through>::SharedPtr through_;
+  rclcpp_action::Client<Follow>::SharedPtr follow_;
   rclcpp::Publisher<Authorization>::SharedPtr authorization_;
   rclcpp::Publisher<Task>::SharedPtr status_;
   rclcpp::Publisher<msg::TaskView>::SharedPtr view_;
@@ -123,5 +161,26 @@ private:
   rclcpp::TimerBase::SharedPtr timer_;
   std::unique_ptr<MapCoordinator> maps_;
   rclcpp::Service<srv::BeginMapJob>::SharedPtr map_server_;
+  struct TeleopSession
+  {
+    std::string id, principal, lease_id;
+    uint64_t lease_epoch{}, control_revision{}, authorization_epoch{}, sequence{};
+    double linear{}, angular{};
+    Clock::time_point deadline;
+  };
+  std::optional<TeleopSession> teleop_;
+  std::optional<Input<Guard>> guard_;
+  rclcpp::Subscription<Guard>::SharedPtr guard_sub_;
+  rclcpp::Publisher<DirectCommand>::SharedPtr teleop_velocity_;
+  rclcpp::Service<srv::Teleop>::SharedPtr teleop_server_;
+  rclcpp::TimerBase::SharedPtr teleop_timer_;
+  rclcpp::Publisher<Guard>::SharedPtr guard_publisher_;
+  std::shared_ptr<tf2_ros::Buffer> guard_tf_;
+  std::unique_ptr<tf2_ros::TransformListener> guard_listener_;
+  nav_msgs::msg::OccupancyGrid::ConstSharedPtr guard_costmap_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr guard_costmap_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr guard_scan_sub_;
+  Clock::time_point guard_costmap_received_{}, guard_scan_received_{};
+  int64_t guard_scan_stamp_{};
 };
 }

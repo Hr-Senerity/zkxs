@@ -9,3 +9,6 @@ zkxs_task_executor:
     stop_confirmation_timeout_ms: 3000
     arbiter_ack_timeout_ms: 1000
     task_timeout_ms: 1800000
+    enable_teleop: false
+    enable_follow_path: false
+    enable_localization_mode_control: false

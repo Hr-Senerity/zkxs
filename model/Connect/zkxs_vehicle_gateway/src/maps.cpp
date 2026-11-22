@@ -127,6 +127,12 @@ VehicleMaps::~VehicleMaps() = default;
 bool VehicleMaps::enabled() const {return impl_->available;}
 bool VehicleMaps::transfer_enabled() const {return impl_->transfer;}
 
+bool VehicleMaps::mode_control() const
+{
+  std::lock_guard lock(impl_->mutex);
+  return impl_->fresh_locked() && impl_->view->mode_control_supported;
+}
+
 std::string VehicleMaps::export_version(const std::string & map_id, const std::string & version) const
 {
   if (!map_part(map_id) || !map_part(version)) {
@@ -270,7 +276,10 @@ Json VehicleMaps::job() const
       {"message",job.error_code},{"retryable",false}}}};
   if (job.type == "initial_pose") {
     value["pose"] = {{"x_m",job.pose.x_m},{"y_m",job.pose.y_m},{"yaw_rad",job.pose.yaw_rad}};
-  } else {
+  } else if (job.type == "localization_mode") {
+    value["requested_mode"] = job.requested_mode;
+  }
+  if (!job.map_id.empty()) {
     value.update({{"map_id",job.map_id},{"version",job.version}});
   }
   if (job.binding.kind != 0) {

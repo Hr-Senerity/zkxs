@@ -12,6 +12,7 @@
 #include <zkxs_task_executor/msg/task_view.hpp>
 #include <zkxs_task_executor/srv/get_task.hpp>
 #include <zkxs_task_executor/srv/mutate_task.hpp>
+#include <zkxs_task_executor/srv/teleop.hpp>
 #include <zkxs_velocity_arbiter/msg/arbiter_status.hpp>
 #include <zkxs_velocity_arbiter/msg/drive_safety.hpp>
 #include <zkxs_velocity_arbiter/srv/reset_estop.hpp>
@@ -31,6 +32,7 @@ public:
   using Arbiter = zkxs_velocity_arbiter::msg::ArbiterStatus;
   using Drive = zkxs_velocity_arbiter::msg::DriveSafety;
   using Reset = zkxs_velocity_arbiter::srv::ResetEstop;
+  using Teleop = zkxs_task_executor::srv::Teleop;
   using Odom = nav_msgs::msg::Odometry;
 
   struct State
@@ -55,6 +57,9 @@ public:
   bool mutate_ready() const;
   std::shared_ptr<Reset::Response> reset_estop(std::uint64_t generation);
   bool reset_ready() const;
+  std::shared_ptr<Teleop::Response> teleop(Teleop::Request request);
+  bool teleop_ready() const;
+  bool follow_path_enabled() const;
 
 private:
   std::mutex mutex_;
@@ -68,5 +73,7 @@ private:
   rclcpp::Client<Mutate>::SharedPtr mutate_;
   rclcpp::Client<Get>::SharedPtr get_;
   rclcpp::Client<Reset>::SharedPtr reset_;
+  rclcpp::Client<Teleop>::SharedPtr teleop_;
+  bool follow_path_enabled_{};
 };
 }

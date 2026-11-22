@@ -5,3 +5,4 @@ string mode
 bool preview_available
 builtin_interfaces/Time grid_stamp
 zkxs_task_executor/MapJob job
+bool mode_control_supported

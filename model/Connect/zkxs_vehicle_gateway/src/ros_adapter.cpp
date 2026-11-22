@@ -11,10 +11,11 @@ using namespace std::chrono_literals;
 
 template<class Service>
 std::shared_ptr<typename Service::Response> call(
-  rclcpp::Client<Service> & client, const typename Service::Request & request)
+  rclcpp::Client<Service> & client, const typename Service::Request & request,
+  std::chrono::milliseconds timeout = 1200ms)
 {
   auto promise = client.async_send_request(std::make_shared<typename Service::Request>(request));
-  if (promise.wait_for(1200ms) != std::future_status::ready) {
+  if (promise.wait_for(timeout) != std::future_status::ready) {
     client.remove_pending_request(promise);
     return {};
   }
@@ -97,6 +98,8 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
   mutate_ = create_client<Mutate>("/zkxs_task_executor/mutate");
   get_ = create_client<Get>("/zkxs_task_executor/get");
   reset_ = create_client<Reset>("/control/reset_estop_checked");
+  teleop_ = create_client<Teleop>("/zkxs_task_executor/teleop");
+  follow_path_enabled_ = declare_parameter("enable_follow_path", false);
 }
 
 RosAdapter::State RosAdapter::sample(bool drain_updates)
@@ -152,6 +155,15 @@ std::shared_ptr<RosAdapter::Get::Response> RosAdapter::get(
 bool RosAdapter::mutate_ready() const {return mutate_->service_is_ready();}
 
 bool RosAdapter::reset_ready() const {return reset_->service_is_ready();}
+
+bool RosAdapter::teleop_ready() const {return teleop_->service_is_ready();}
+bool RosAdapter::follow_path_enabled() const {return follow_path_enabled_;}
+
+std::shared_ptr<RosAdapter::Teleop::Response> RosAdapter::teleop(Teleop::Request request)
+{
+  request.stamp = now();
+  return teleop_->service_is_ready() ? call<Teleop>(*teleop_, request, 160ms) : nullptr;
+}
 
 std::shared_ptr<RosAdapter::Reset::Response> RosAdapter::reset_estop(std::uint64_t generation)
 {

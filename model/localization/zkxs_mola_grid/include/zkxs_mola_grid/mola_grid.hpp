@@ -60,6 +60,7 @@ private:
   void save_map(const MapVersion::Request & request, MapVersion::Response & response);
   void load_map(const MapVersion::Request & request, MapVersion::Response & response);
   void new_map(Trigger::Response & response);
+  void pause_map(Trigger::Response & response);
 
   Geometry initial_geometry_, geometry_;
   ScanLimits limits_;
@@ -87,5 +88,6 @@ private:
   rclcpp::Client<mola_msgs::srv::MapLoad>::SharedPtr load_client_;
   rclcpp::Service<MapVersion>::SharedPtr save_server_, load_server_;
   rclcpp::Service<Trigger>::SharedPtr new_server_;
+  rclcpp::Service<Trigger>::SharedPtr pause_server_;
 };
 }

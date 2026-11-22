@@ -2,6 +2,7 @@ uint8 NAVIGATE_TO_POSE=1
 uint8 CANCEL=2
 uint8 RESUME=3
 uint8 NAVIGATE_THROUGH_POSES=4
+uint8 FOLLOW_PATH=5
 uint8 operation
 string vehicle_id
 string principal
@@ -17,6 +18,7 @@ float64 yaw_rad
 # Return an existing identical acceptance without creating a new mutation.
 bool lookup_only
 zkxs_task_executor/GoalPose[<=64] goals
+zkxs_task_executor/GoalPose[<=256] path
 ---
 bool accepted
 string error_code

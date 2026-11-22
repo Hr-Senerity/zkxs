@@ -16,10 +16,13 @@
 #include <zkxs_velocity_arbiter/msg/drive_safety.hpp>
 #include <zkxs_velocity_arbiter/msg/speed_authorization.hpp>
 #include <mola_msgs/srv/mola_runtime_param_set.hpp>
+#include <mola_msgs/srv/mola_runtime_param_get.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <std_srvs/srv/trigger.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 #include <zkxs_mola_grid/srv/map_version.hpp>
+#include <yaml-cpp/yaml.h>
 
 namespace zkxs_task_executor
 {
@@ -33,6 +36,9 @@ using Drive = zkxs_velocity_arbiter::msg::DriveSafety;
 using Arbiter = zkxs_velocity_arbiter::msg::ArbiterStatus;
 using Version = zkxs_mola_grid::srv::MapVersion;
 using Mode = mola_msgs::srv::MolaRuntimeParamSet;
+using ModeGet = mola_msgs::srv::MolaRuntimeParamGet;
+using Trigger = std_srvs::srv::Trigger;
+constexpr auto lo_module = "mola::LidarOdometry:lidar_odom";
 using Time = builtin_interfaces::msg::Time;
 namespace fs = std::filesystem;
 
@@ -64,7 +70,7 @@ bool bundle(const fs::path & path)
 }
 
 template<class Service>
-bool request(rclcpp::Client<Service> & service,
+auto request_response(rclcpp::Client<Service> & service,
   std::shared_ptr<typename Service::Request> value, std::stop_token stop)
 {
   if (!service.service_is_ready()) {
@@ -74,11 +80,18 @@ bool request(rclcpp::Client<Service> & service,
   const auto deadline = std::chrono::steady_clock::now() + 35s;
   while (!stop.stop_requested() && rclcpp::ok() && std::chrono::steady_clock::now() < deadline) {
     if (future.wait_for(100ms) == std::future_status::ready) {
-      return future.get()->success;
+      return future.get();
     }
   }
   service.remove_pending_request(future);
   throw std::runtime_error("UPSTREAM_TIMEOUT");
+}
+
+template<class Service>
+bool request(rclcpp::Client<Service> & service,
+  std::shared_ptr<typename Service::Request> value, std::stop_token stop)
+{
+  return request_response(service, value, stop)->success;
 }
 
 }
@@ -86,7 +99,8 @@ bool request(rclcpp::Client<Service> & service,
 struct MapCoordinator::Impl
 {
   explicit Impl(rclcpp::Node & node) : ros(node),
-    root(node.declare_parameter("map_root", std::string("/workspace/zkxs/maps/mola_grid")))
+    root(node.declare_parameter("map_root", std::string("/workspace/zkxs/maps/mola_grid"))),
+    mode_control(node.declare_parameter("enable_localization_mode_control", false))
   {
     if (!root.is_absolute()) {
       throw std::invalid_argument("map_root must be absolute");
@@ -175,6 +189,11 @@ struct MapCoordinator::Impl
     save = ros.create_client<Version>("/zkxs_mola_grid/save_map");
     load = ros.create_client<Version>("/zkxs_mola_grid/load_map");
     mode = ros.create_client<Mode>("/mola_runtime_param_set");
+    if (mode_control) {
+      mode_get = ros.create_client<ModeGet>("/mola_runtime_param_get");
+      new_grid = ros.create_client<Trigger>("/zkxs_mola_grid/new_map");
+      pause_grid = ros.create_client<Trigger>("/zkxs_mola_grid/pause_map");
+    }
   }
 
   ~Impl()
@@ -230,6 +249,55 @@ struct MapCoordinator::Impl
     if (!request(*mode, value, stop)) {
       throw std::runtime_error("MOLA_MODE_REFUSED");
     }
+  }
+
+  void confirm_mode(std::stop_token stop, bool active, bool mapping, bool simplemap)
+  {
+    wait(stop, 5s, [this, stop, active, mapping, simplemap] {
+        const auto options = request_response(*mode_get, std::make_shared<ModeGet::Request>(), stop);
+        const auto values = YAML::Load(options->parameters)[lo_module];
+        return values.IsMap() && values["active"].as<bool>(!active) == active &&
+               values["mapping_enabled"].as<bool>(!mapping) == mapping &&
+               values["generate_simplemap"].as<bool>(!simplemap) == simplemap;
+      }, "MAP_MODE_TIMEOUT");
+  }
+
+  void change_session(std::stop_token stop, const msg::MapJob & work)
+  {
+    stage("PAUSING_LOCALIZATION");
+    configure(stop, "  active: false\n  mapping_enabled: false\n  generate_simplemap: false\n");
+    confirm_mode(stop, false, false, false);
+    if (work.requested_mode == "disabled") {
+      if (!request(*pause_grid, std::make_shared<Trigger::Request>(), stop)) {
+        throw std::runtime_error("GRID_PAUSE_FAILED");
+      }
+      return;
+    }
+    stage("RESETTING_SESSION");
+    configure(stop, "  active: false\n  reset_state: true\n");
+    const bool mapping = work.requested_mode == "mapping";
+    configure(stop, mapping ? "  active: false\n  mapping_enabled: true\n  generate_simplemap: true\n" :
+      "  active: false\n  mapping_enabled: true\n  generate_simplemap: false\n");
+    confirm_mode(stop, false, true, mapping);
+    if (!request(*new_grid, std::make_shared<Trigger::Request>(), stop)) {
+      throw std::runtime_error("GRID_RESET_FAILED");
+    }
+    {
+      std::lock_guard lock(mutex);
+      binding.kind = Binding::LOCALIZATION_SESSION;
+      binding.localization_session_id = work.job_id;
+      pose_after = map_after = ros.now().nanoseconds();
+      grid.reset();
+      samples.clear();
+      status.binding = binding;
+    }
+    configure(stop, "  active: true\n");
+    confirm_mode(stop, true, true, mapping);
+    stage("WAITING_FOR_LOCALIZATION");
+    wait(stop, 30s, [this] {
+        std::lock_guard lock(mutex);
+        return usable_grid_locked() && readiness_locked(true).localization_ready;
+      }, "MAP_MODE_TIMEOUT");
   }
 
   void stage(std::string_view value)
@@ -288,8 +356,13 @@ struct MapCoordinator::Impl
 
   bool live_session_locked() const
   {
-    if (binding.kind != Binding::LOCALIZATION_SESSION || !session_ready ||
-      !session_ready->localization_ready)
+    if (binding.kind != Binding::LOCALIZATION_SESSION) {
+      return false;
+    }
+    if (managed_session) {
+      return true;
+    }
+    if (!session_ready || !session_ready->localization_ready)
     {
       return false;
     }
@@ -311,7 +384,8 @@ struct MapCoordinator::Impl
 
   void run(std::stop_token stop, const msg::MapJob & work)
   {
-    const auto type = work.type;
+    const bool mode_job = work.type == "localization_mode";
+    const std::string type = mode_job && work.requested_mode == "saved_map" ? "map_load" : work.type;
     auto outcome = std::string("SUCCEEDED");
     std::string error;
     {
@@ -325,7 +399,9 @@ struct MapCoordinator::Impl
           return safely_stopped_locked();
         }, "STOP_UNCONFIRMED");
 
-      if (type == "initial_pose") {
+      if (type == "localization_mode") {
+        change_session(stop, work);
+      } else if (type == "initial_pose") {
         stage("PUBLISHING_INITIAL_POSE");
         wait(stop, 5s, [this] {return initial->get_subscription_count() != 0;},
           "INITIAL_POSE_SUBSCRIBER_UNAVAILABLE");
@@ -377,7 +453,7 @@ struct MapCoordinator::Impl
         value->map_id = work.map_id;
         value->version = work.version;
         if (type == "map_load") {
-          configure(stop, "  mapping_enabled: false\n");
+          configure(stop, "  mapping_enabled: false\n  generate_simplemap: false\n");
           if (!request(*load, value, stop)) {
             throw std::runtime_error("MAP_LOAD_FAILED");
           }
@@ -413,14 +489,34 @@ struct MapCoordinator::Impl
     } catch (const std::exception & exception) {
       outcome = "FAILED";
       error = exception.what();
+      if (mode_job && !stop.stop_requested()) {
+        try {
+          configure(stop, "  active: false\n  mapping_enabled: false\n  generate_simplemap: false\n");
+        } catch (const std::exception &) {
+          // The readiness and active binding are still cleared below.
+        }
+      }
     }
     std::lock_guard lock(mutex);
     if (outcome == "FAILED" && type != "map_save") {
       localized = false;
+      if (mode_job) {
+        binding = Binding{};
+        binding.coordinate_epoch = static_cast<std::uint64_t>(ros.now().nanoseconds());
+        status.binding = binding;
+        active_mode.clear();
+        grid.reset();
+        error = error.find("TIMEOUT") == std::string::npos ? "MAP_MODE_FAILED" : "MAP_MODE_TIMEOUT";
+      }
     }
     status.status = outcome;
     if (outcome == "SUCCEEDED") {
       status.stage = type == "map_load" ? "AWAITING_INITIAL_POSE" : "COMPLETE";
+      if (mode_job) {
+        active_mode = work.requested_mode;
+      } else if (type == "map_load") {
+        active_mode = "saved_map";
+      }
     }
     status.error_code = std::move(error);
     running = false;
@@ -428,8 +524,10 @@ struct MapCoordinator::Impl
 
   rclcpp::Node & ros;
   const fs::path root;
+  const bool mode_control;
   mutable std::mutex mutex;
-  bool running{}, localized{}, session_closed{};
+  bool running{}, localized{}, session_closed{}, managed_session{};
+  std::string active_mode;
   Binding binding;
   msg::Readiness::ConstSharedPtr session_ready;
   Grid::ConstSharedPtr grid;
@@ -455,6 +553,8 @@ struct MapCoordinator::Impl
   rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial;
   rclcpp::Client<Version>::SharedPtr save, load;
   rclcpp::Client<Mode>::SharedPtr mode;
+  rclcpp::Client<ModeGet>::SharedPtr mode_get;
+  rclcpp::Client<Trigger>::SharedPtr new_grid, pause_grid;
   std::jthread worker;
 };
 
@@ -475,6 +575,8 @@ bool MapCoordinator::knows(const std::string & id) const
 
 std::string MapCoordinator::begin(const msg::MapJob & job)
 {
+  const bool mode_job = job.type == "localization_mode";
+  const bool load_job = job.type == "map_load" || (mode_job && job.requested_mode == "saved_map");
   {
     std::lock_guard lock(impl_->mutex);
     if (impl_->running) {
@@ -482,6 +584,19 @@ std::string MapCoordinator::begin(const msg::MapJob & job)
     }
     if (job.job_id.size() != 36) {
       return "INVALID_ARGUMENT";
+    }
+    if (mode_job) {
+      if (!impl_->mode_control) {
+        return "FEATURE_DISABLED";
+      }
+      if (job.requested_mode != "mapping" && job.requested_mode != "localization_session" &&
+        job.requested_mode != "saved_map" && job.requested_mode != "disabled")
+      {
+        return "INVALID_ARGUMENT";
+      }
+      if (!load_job && (!job.map_id.empty() || !job.version.empty())) {
+        return "INVALID_ARGUMENT";
+      }
     }
     if (job.type == "initial_pose") {
       if (impl_->binding.kind != Binding::SAVED_MAP || impl_->binding != job.binding) {
@@ -493,15 +608,15 @@ std::string MapCoordinator::begin(const msg::MapJob & job)
       {
         return "INVALID_ARGUMENT";
       }
-    } else {
-      if ((job.type != "map_load" && job.type != "map_save") ||
+    } else if (!mode_job || load_job) {
+      if ((!load_job && job.type != "map_save") ||
         !map_part(job.map_id) || !map_part(job.version))
       {
         return "INVALID_ARGUMENT";
       }
       const auto folder = impl_->root / job.map_id;
       const bool exists = !fs::is_symlink(folder) && bundle(folder / job.version);
-      if (job.type == "map_load" && !exists) {
+      if (load_job && !exists) {
         return "NOT_FOUND";
       }
       if (job.type == "map_save" && exists) {
@@ -520,10 +635,17 @@ std::string MapCoordinator::begin(const msg::MapJob & job)
     if (job.type != "map_save") {
       impl_->localized = false;
       ++impl_->binding.coordinate_epoch;
-      if (job.type == "map_load") {
+      if (load_job || mode_job) {
         impl_->session_closed = true;
+        impl_->managed_session = mode_job;
+        impl_->session_ready.reset();
         impl_->binding.kind = 0;
+        impl_->binding.map_id.clear();
+        impl_->binding.version.clear();
         impl_->binding.localization_session_id.clear();
+        impl_->grid.reset();
+        impl_->samples.clear();
+        impl_->active_mode.clear();
       }
     }
     impl_->status = job;
@@ -545,8 +667,10 @@ msg::Readiness MapCoordinator::publish()
   view.stamp = ready.stamp;
   view.binding = impl_->binding;
   view.busy = impl_->running;
+  view.mode_control_supported = impl_->mode_control;
   view.mode = impl_->running ? "SWITCHING" :
-    (impl_->localized || impl_->live_session_locked()) ? "LOCALIZING" : "STANDBY";
+    (impl_->active_mode == "mapping" ? "MAPPING" :
+    (impl_->localized || impl_->live_session_locked()) ? "LOCALIZING" : "STANDBY");
   view.preview_available = (!impl_->running || impl_->status.type == "map_save") &&
     impl_->usable_grid_locked();
   if (view.preview_available) {

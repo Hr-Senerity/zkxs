@@ -5,6 +5,7 @@ uint8 WAIT_ESTOP=4
 uint8 SUCCEEDED=5
 uint8 CANCELED=6
 uint8 FAILED=7
+uint8 BLOCKED=8
 
 string vehicle_id
 string task_id
@@ -28,3 +29,7 @@ string nav2_error_message
 zkxs_task_executor/GoalPose[<=64] goals
 uint16 next_goal_index
 int16 remaining_poses -1
+zkxs_task_executor/GoalPose[<=256] path
+uint16 path_segment
+float64 path_fraction
+float64 controller_speed_mps

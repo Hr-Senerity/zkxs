@@ -16,6 +16,8 @@
   <depend>rclcpp</depend>
   <depend>rclcpp_action</depend>
   <depend>sensor_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>yaml-cpp</depend>
   <depend>tf2_ros</depend>
   <depend>zkxs_mola_grid</depend>
   <depend>zkxs_velocity_arbiter</depend>

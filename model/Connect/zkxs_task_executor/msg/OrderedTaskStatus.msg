@@ -1,0 +1,30 @@
+uint8 ACCEPTED=1
+uint8 RUNNING=2
+uint8 CANCELING=3
+uint8 WAIT_ESTOP=4
+uint8 SUCCEEDED=5
+uint8 CANCELED=6
+uint8 FAILED=7
+
+string vehicle_id
+string task_id
+uint64 revision
+uint64 execution_epoch
+uint8 status
+zkxs_task_executor/MapBinding binding
+float64 x_m
+float64 y_m
+float64 yaw_rad
+builtin_interfaces/Time updated_at
+bool has_feedback
+uint64 feedback_seq
+builtin_interfaces/Time feedback_at
+float64 distance_remaining_m
+float64 eta_s
+int16 recoveries
+string reason
+uint16 nav2_error_code
+string nav2_error_message
+zkxs_task_executor/GoalPose[<=64] goals
+uint16 next_goal_index
+int16 remaining_poses -1

@@ -172,6 +172,7 @@ const char * task_status(std::uint8_t value)
     case Task::SUCCEEDED: return "SUCCEEDED";
     case Task::CANCELED: return "CANCELED";
     case Task::FAILED: return "FAILED";
+    case Task::BLOCKED: return "BLOCKED";
     default: return "UNKNOWN";
   }
 }
@@ -226,10 +227,10 @@ Json task_json(const Task & task, bool resume_allowed = false,
 {
   const auto status = task_status(task.status);
   Json error = nullptr, feedback = nullptr, result = nullptr;
-  if (task.status == Task::FAILED || task.reason == "STOP_UNCONFIRMED" ||
+  if (task.status == Task::FAILED || task.status == Task::BLOCKED || task.reason == "STOP_UNCONFIRMED" ||
     task.reason == "RECOVERY_REQUIRED")
   {
-    error = {{"code", task.reason}, {"message", task.reason}, {"retryable", false}};
+    error = {{"code", task.reason}, {"message", task.reason}, {"retryable", task.status == Task::BLOCKED}};
     if (task.nav2_error_code || !task.nav2_error_message.empty()) {
       error["details"] = {{"nav2_error_code", task.nav2_error_code},
         {"nav2_error_message", task.nav2_error_message}};
@@ -241,17 +242,29 @@ Json task_json(const Task & task, bool resume_allowed = false,
     if (!task.goals.empty() && task.remaining_poses >= 0) {
       feedback["remaining_poses"] = task.remaining_poses;
     }
+    if (!task.path.empty()) {
+      feedback["speed_mps"] = task.controller_speed_mps;
+      feedback.erase("eta_s");
+      feedback.erase("recoveries");
+    }
   }
   if (terminal(task)) {
     result = {{"finished_at", datetime(task.updated_at)}, {"status", status}, {"error", error}};
   }
   Json value = {{"task_id", task.task_id}, {"revision", std::to_string(task.revision)}, {"status", status},
-    {"type", task.goals.empty() ? "navigate_to_pose" : "navigate_through_poses"}, {"execution_epoch", std::to_string(task.execution_epoch)},
+    {"type", !task.path.empty() ? "follow_path" : task.goals.empty() ? "navigate_to_pose" : "navigate_through_poses"},
+    {"execution_epoch", std::to_string(task.execution_epoch)},
     {"binding", public_binding(task.binding)}, {"updated_at", datetime(task.updated_at)},
     {"feedback", feedback}, {"result", result}, {"error", error}, {"reason", task.reason},
     {"resume_allowed", resume_allowed},
     {"resume_block_reason", resume_allowed ? Json(nullptr) : Json(resume_block_reason)}};
-  if (task.goals.empty()) {
+  if (!task.path.empty()) {
+    auto path = Json::array();
+    for (const auto & pose : task.path) {
+      path.push_back(goal_json(pose.x_m, pose.y_m, pose.yaw_rad));
+    }
+    value["path"] = std::move(path);
+  } else if (task.goals.empty()) {
     value["goal"] = goal_json(task.x_m, task.y_m, task.yaw_rad);
   } else {
     auto goals = Json::array();
@@ -314,7 +327,8 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
   state_ = {{"capabilities", {{"navigate_to_pose", true}, {"navigate_through_poses", true}, {"estop_reset", true},
       {"task_resume", true}, {"map_preview", maps_.enabled()},
       {"map_management", maps_.enabled()}, {"initial_pose", maps_.enabled()},
-      {"map_bundle_transfer", maps_.transfer_enabled()},
+      {"map_bundle_transfer", maps_.transfer_enabled()}, {"teleop", false},
+      {"localization_mode_control", false}, {"follow_path", ros_.follow_path_enabled()},
       {"media_profiles", media_.profiles()}}},
     {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}};
   tick();
@@ -612,25 +626,37 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   const bool is_task = path == "/tasks" ||
     (path.starts_with("/tasks/") && (path.ends_with("/cancel") || path.ends_with("/resume")));
   const bool is_reset = path == reset_path;
+  const bool is_teleop = path == "/teleop/start" || path == "/teleop/stop" || path == "/teleop/command";
   const bool is_map = maps_.enabled() &&
-    (path == "/maps/load" || path == "/maps/save" || path == "/localization/initial_pose");
-  if (!is_lease && !is_task && !is_reset && !is_map) {
+    (path == "/maps/load" || path == "/maps/save" || path == "/localization/initial_pose" ||
+    path == "/localization/mode");
+  if (!is_lease && !is_task && !is_reset && !is_map && !is_teleop) {
     return error("NOT_FOUND", id);
   }
   if (is_reset && !actor->estop_reset) {
     return error("FORBIDDEN", id);
   }
+  if (path == "/teleop/command") {
+    expire();
+    return teleop_write(lock, path, body, *actor, id, number(body, "expected_revision"));
+  }
   auto normalized = body;
   normalized["request_id"] = id;
   if (path == "/tasks") {
     const auto type = string(body, "type");
-    if (type == "navigate_to_pose" && !body.contains("goals")) {
+    if (type == "navigate_to_pose" && !body.contains("goals") && !body.contains("path")) {
       if (!normalize_goal(normalized.at("goal"))) {
         return error("INVALID_ARGUMENT", id);
       }
-    } else if (type == "navigate_through_poses" && !body.contains("goal")) {
-      auto & goals = normalized.at("goals");
-      if (!goals.is_array() || goals.size() < 2 || goals.size() > 64 ||
+    } else if ((type == "navigate_through_poses" && !body.contains("goal") && !body.contains("path")) ||
+      (type == "follow_path" && !body.contains("goal") && !body.contains("goals")))
+    {
+      const bool follow = type == "follow_path";
+      if (follow && !ros_.follow_path_enabled()) {
+        return error("FEATURE_DISABLED", id);
+      }
+      auto & goals = normalized.at(follow ? "path" : "goals");
+      if (!goals.is_array() || goals.size() < 2 || goals.size() > (follow ? 256u : 64u) ||
         !std::ranges::all_of(goals, normalize_goal))
       {
         return error("INVALID_ARGUMENT", id);
@@ -673,7 +699,71 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   if (is_map) {
     return map_write(lock, path, body, *actor, id, digest, expected, prior);
   }
+  if (is_teleop) {
+    return teleop_write(lock, path, body, *actor, id, expected, digest, prior);
+  }
   return task_write(lock, path, normalized, *actor, id, digest, expected, prior);
+}
+
+Reply Api::teleop_write(std::unique_lock<std::mutex> & lock, const std::string & path,
+  const Json & body, const Actor & actor, const std::string & id, std::uint64_t expected,
+  const std::string & digest, const std::optional<Store::Row> & prior)
+{
+  if (!ros_.teleop_ready()) {
+    return error("FEATURE_DISABLED", id);
+  }
+  if (fault_) {
+    return error("STORAGE_FAILED", id);
+  }
+  if (!held(actor, body)) {
+    return error("LEASE_EXPIRED", id);
+  }
+  if (expected != control_revision_) {
+    return error("STALE_REVISION", id);
+  }
+  using Request = RosAdapter::Teleop::Request;
+  Request request;
+  const bool start = path == "/teleop/start", command = path == "/teleop/command";
+  request.operation = start ? Request::START : command ? Request::COMMAND : Request::STOP;
+  request.lookup_only = start && prior.has_value();
+  request.vehicle_id = vehicle_id;
+  request.principal = actor.principal;
+  request.lease_id = lease_->id;
+  request.lease_epoch = lease_epoch_;
+  request.expected_revision = expected;
+  request.teleop_id = start ? id : string(body, "teleop_id");
+  if (command) {
+    request.sequence = number(body, "sequence");
+    request.linear_x_mps = body.at("linear_x_mps").get<double>();
+    request.angular_z_radps = body.at("angular_z_radps").get<double>();
+  } else if (!prior) {
+    store_.execute("INSERT INTO requests VALUES (?,?,?,'teleop',0,'',?)",
+      {actor.principal, id, digest, std::to_string(seconds_now())});
+  }
+  lock.unlock();
+  const auto outcome = ros_.teleop(request);
+  lock.lock();
+  if (!outcome) {
+    return error("TIMEOUT", id);
+  }
+  if (!outcome->error_code.empty()) {
+    if (!command && !prior) {
+      store_.execute("DELETE FROM requests WHERE principal=? AND id=?", {actor.principal,id});
+    }
+    return error(outcome->error_code, id);
+  }
+  Reply reply{start ? 201u : 200u, {{"vehicle_id",vehicle_id},{"teleop_id",request.teleop_id}}};
+  if (command) {
+    reply.body["sequence"] = std::to_string(request.sequence);
+  } else {
+    if (start) {
+      reply.body.update({{"ttl_ms",200},{"max_linear_x_mps",0.25},{"max_reverse_x_mps",0.15},
+        {"max_angular_z_radps",0.50}});
+    }
+    store_.execute("UPDATE requests SET status=?,response=? WHERE principal=? AND id=?",
+      {std::to_string(reply.status),reply.body.dump(),actor.principal,id});
+  }
+  return reply;
 }
 
 bool Api::held(const Actor & actor, const Json & body) const
@@ -757,8 +847,10 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
     if (!prior && maps_.enabled() && maps_.busy()) {
       return error("NOT_READY", id);
     }
-    const bool through = string(body, "type") == "navigate_through_poses";
-    request.operation = through ? RosAdapter::Mutate::Request::NAVIGATE_THROUGH_POSES :
+    const auto type = string(body, "type");
+    const bool through = type == "navigate_through_poses", follow = type == "follow_path";
+    request.operation = follow ? RosAdapter::Mutate::Request::FOLLOW_PATH :
+      through ? RosAdapter::Mutate::Request::NAVIGATE_THROUGH_POSES :
       RosAdapter::Mutate::Request::NAVIGATE_TO_POSE;
     request.binding = parse_binding(body.at("binding"));
     request.binding.coordinate_epoch = prior ? decimal(prior->at(1)) :
@@ -769,13 +861,17 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
     if (!prior && expected != control_revision_) {
       return error("STALE_REVISION", id, {{"control", control()}});
     }
-    if (through) {
-      for (const auto & goal : body.at("goals")) {
+    if (through || follow) {
+      for (const auto & goal : body.at(follow ? "path" : "goals")) {
         zkxs_task_executor::msg::GoalPose pose;
         pose.x_m = finite(goal, "x_m");
         pose.y_m = finite(goal, "y_m");
         pose.yaw_rad = finite(goal, "yaw_rad");
-        request.goals.push_back(std::move(pose));
+        if (follow) {
+          request.path.push_back(std::move(pose));
+        } else {
+          request.goals.push_back(std::move(pose));
+        }
       }
     } else {
       const auto & goal = body.at("goal");
@@ -925,7 +1021,12 @@ Reply Api::map_write(std::unique_lock<std::mutex> & lock, const std::string & pa
   auto & wire = request.job;
   wire.job_id = prior ? prior->at(1) : uuid();
   const bool initial = path == "/localization/initial_pose";
-  wire.type = initial ? "initial_pose" : path == "/maps/load" ? "map_load" : "map_save";
+  const bool mode = path == "/localization/mode";
+  if (mode && !maps_.mode_control() && !prior) {
+    return error("FEATURE_DISABLED", id);
+  }
+  wire.type = initial ? "initial_pose" : mode ? "localization_mode" :
+    path == "/maps/load" ? "map_load" : "map_save";
   Json job = {{"job_id",wire.job_id},{"type",wire.type},{"status","ACCEPTED"},
     {"stage","QUEUED"},{"error",nullptr}};
   if (initial) {
@@ -945,6 +1046,16 @@ Reply Api::map_write(std::unique_lock<std::mutex> & lock, const std::string & pa
     wire.pose.yaw_rad = finite(pose, "yaw_rad");
     job["binding"] = binding_json(wire.binding);
     job["pose"] = std::move(pose);
+  } else if (mode) {
+    wire.requested_mode = string(body, "mode");
+    job["requested_mode"] = wire.requested_mode;
+    if (wire.requested_mode == "saved_map") {
+      wire.map_id = string(body, "map_id");
+      wire.version = string(body, "version");
+      job.update({{"map_id",wire.map_id},{"version",wire.version}});
+    } else if (body.contains("map_id") || body.contains("version")) {
+      return error("INVALID_ARGUMENT", id);
+    }
   } else {
     wire.map_id = string(body, "map_id");
     wire.version = string(body, "version");
@@ -1311,6 +1422,12 @@ void Api::reconcile()
   const auto & old_control = state_.at("control");
   if (old_control.at("revision") != std::to_string(control_revision_)) {
     replace["control"] = control();
+  }
+  auto capabilities = state_.at("capabilities");
+  capabilities["teleop"] = ros_.teleop_ready();
+  capabilities["localization_mode_control"] = maps_.mode_control();
+  if (capabilities != state_.at("capabilities")) {
+    replace["capabilities"] = std::move(capabilities);
   }
   const Json next = {{"localization", localization}, {"safety", safety},
         {"mode", maps_.enabled() ? maps_.mode() : ready ? "LOCALIZING" : "STANDBY"},

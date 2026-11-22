@@ -99,6 +99,10 @@ MolaGrid::MolaGrid()
     "~/new_map", [this](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr response) {
       new_map(*response);
     }, rclcpp::ServicesQoS(), operations_);
+  pause_server_ = create_service<Trigger>(
+    "~/pause_map", [this](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr response) {
+      pause_map(*response);
+    }, rclcpp::ServicesQoS(), operations_);
   publish_locked();
 }
 
@@ -373,6 +377,20 @@ void MolaGrid::new_map(Trigger::Response & response)
     load_unconfirmed_ = false;
     response.success = true;
     response.message = "Empty live grid started. MOLA mode is managed separately.";
+  } catch (const std::exception & error) {
+    response.message = error.what();
+  }
+}
+
+void MolaGrid::pause_map(Trigger::Response & response)
+{
+  try {
+    require_idle_mola();
+    Cells cells(initial_geometry_.size(), unknown);
+    std::lock_guard lock(mutex_);
+    replace_grid_locked(initial_geometry_, std::move(cells), true);
+    load_unconfirmed_ = false;
+    response.success = true;
   } catch (const std::exception & error) {
     response.message = error.what();
   }

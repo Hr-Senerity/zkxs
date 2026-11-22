@@ -3,23 +3,25 @@ project(zkxs_task_executor)
 find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 find_package(nlohmann_json REQUIRED)
+find_package(yaml-cpp REQUIRED)
 set(dependencies builtin_interfaces geometry_msgs map_msgs mola_msgs nav_msgs nav2_msgs
-  rclcpp rclcpp_action sensor_msgs tf2_ros zkxs_mola_grid zkxs_velocity_arbiter)
+  rclcpp rclcpp_action sensor_msgs std_srvs tf2_ros zkxs_mola_grid zkxs_velocity_arbiter)
 foreach(dependency IN LISTS dependencies)
   find_package(${dependency} REQUIRED)
 endforeach()
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/GoalPose.msg" "msg/LegacyTaskStatus.msg" "msg/LegacyMutateReply.msg"
+  "msg/OrderedTaskStatus.msg" "msg/OrderedMutateReply.msg"
   "msg/MapBinding.msg" "msg/Readiness.msg" "msg/ControlLease.msg" "msg/TaskStatus.msg" "msg/TaskView.msg"
   "msg/MapJob.msg" "msg/MapView.msg"
-  "srv/MutateTask.srv" "srv/GetTask.srv" "srv/BeginMapJob.srv" DEPENDENCIES builtin_interfaces)
+  "srv/MutateTask.srv" "srv/GetTask.srv" "srv/BeginMapJob.srv" "srv/Teleop.srv" DEPENDENCIES builtin_interfaces)
 ament_export_dependencies(rosidl_default_runtime)
 rosidl_get_typesupport_target(typesupport ${PROJECT_NAME} rosidl_typesupport_cpp)
-add_executable(task_executor_node src/main.cpp src/node.cpp src/journal.cpp src/map_coordinator.cpp)
+add_executable(task_executor_node src/main.cpp src/node.cpp src/journal.cpp src/map_coordinator.cpp src/teleop.cpp)
 target_compile_features(task_executor_node PRIVATE cxx_std_20)
 target_include_directories(task_executor_node PRIVATE include)
 ament_target_dependencies(task_executor_node ${dependencies})
-target_link_libraries(task_executor_node "${typesupport}" nlohmann_json::nlohmann_json)
+target_link_libraries(task_executor_node "${typesupport}" nlohmann_json::nlohmann_json yaml-cpp)
 install(TARGETS task_executor_node DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 install(FILES README.md DESTINATION share/${PROJECT_NAME})
