@@ -182,7 +182,17 @@ def exercise(client, identity, args, sim, provision):
     safety_when(lambda s: s['standstill_confirmed'] and s['estop_latched'])
     renew()
     client.request('POST', reset_uri, 200, reset_body(), operator)
-    task_when(path, lambda t: t['resume_allowed'])
+    renew_at = time.monotonic() + 1.
+
+    def ready_before_binding_change(task_state):
+        nonlocal renew_at
+        if time.monotonic() >= renew_at:
+            renew()
+            renew_at = time.monotonic() + 1.
+        return task_state['resume_allowed']
+
+    # The short-stop window can outlive a single control lease interval.
+    task_when(path, ready_before_binding_change)
     sim.binding = MapBinding(kind=1, map_id='yard-v1', version='9', coordinate_epoch=2)
     failed = task_when(path, lambda t: t['status'] == 'FAILED')
     assert failed['error']['code'] == 'MAP_BINDING_MISMATCH'
