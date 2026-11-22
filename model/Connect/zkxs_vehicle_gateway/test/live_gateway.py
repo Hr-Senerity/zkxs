@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import errno
 import hashlib
 import json
@@ -21,6 +22,7 @@ import rclpy
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 from geometry_msgs.msg import TwistStamped
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import Odometry
@@ -39,13 +41,20 @@ def eventually(callback, timeout=8.0):
 
 
 def stop(process):
-    if process.poll() is None:
+    if process.poll() is not None:
+        return
+    try:
         os.killpg(process.pid, signal.SIGINT)
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=6)
+    except subprocess.TimeoutExpired:
         try:
-            process.wait(timeout=6)
-        except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
-            process.wait(timeout=3)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=3)
 
 
 def provision(root, terminal, role, port, allow_estop_reset=False):
@@ -89,6 +98,16 @@ def setup_identity(directory, bind):
     return hashlib.sha256(leaf).hexdigest()
 
 
+def clean_identity(directory):
+    # Keep logs, task journals, fixture controls and any operator files.
+    if directory.is_symlink():
+        raise RuntimeError('Refusing to clean an identity directory replaced by a symlink')
+    for name in ('private-key.pem', 'gateway.sqlite3', 'gateway.sqlite3-journal',
+                 'gateway.sqlite3-wal', 'gateway.sqlite3-shm', 'certificate.pem',
+                 'gateway.lock'):
+        (directory / name).unlink(missing_ok=True)
+
+
 class Simulation:
     def __init__(self, node):
         self.node = node
@@ -100,6 +119,7 @@ class Simulation:
         self.drive_enabled = True
         self.drive_healthy = True
         self.abort_next = False
+        self.stopping = False
         self.goals = []
         self.completed = []
         self.speeds = []
@@ -144,6 +164,9 @@ class Simulation:
         self.goals.append(goal)
         ticks = 0
         while rclpy.ok() and goal.is_active:
+            if self.stopping:
+                goal.abort()
+                break
             if goal.is_cancel_requested and self.cancel_can_finish:
                 goal.canceled()
                 self.completed.append(goal)
@@ -344,8 +367,10 @@ def test(client, identity, args, sim, gateway):
     print('PASS feedback expiration, lease expiry, crash-window read-only replay and local revocation', flush=True)
 
 
-def wait_https(client):
+def wait_https(client, stopping=lambda: False):
     def connected():
+        if stopping():
+            return True
         try:
             return client.request('GET', '/state', 401)
         except OSError:
@@ -366,77 +391,92 @@ def main():
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
     if args.scenario == 'serve' and args.hold_after_s <= 0:
         parser.error('Serve requires a positive --hold-after-s')
+
+    stop_requested = False
+
+    def request_stop(_signum, _frame):
+        nonlocal stop_requested
+        stop_requested = True
+
+    with ExitStack() as cleanup:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            cleanup.callback(signal.signal, sig, signal.signal(sig, request_stop))
+        run(args, cleanup, lambda: stop_requested)
+
+
+def run(args, cleanup, stopping):
     identity = args.directory / 'identity'
     assert args.directory.is_absolute()
     args.directory.mkdir(mode=0o700)
+    cleanup.callback(clean_identity, identity)
     fingerprint = setup_identity(identity, args.bind)
     client = Client(args.port, fingerprint)
 
-    log = (args.directory / 'process.log').open('w')
+    log = cleanup.enter_context((args.directory / 'process.log').open('w'))
+
     def launch(*arguments):
         name = arguments[0]
         env = dict(os.environ, ROS_LOG_DIR=str(args.directory / ('ros-' + name)))
-        return subprocess.Popen(['ros2', 'launch', *arguments], stdout=log,
-                                stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        process = subprocess.Popen(['ros2', 'launch', *arguments], stdout=log,
+                                   stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        cleanup.callback(stop, process)
+        return process
+
     def config(name, data):
         path = args.directory / (name + '.yaml')
         path.write_text(json.dumps({name: {'ros__parameters': data}}))
         return 'params_file:=' + str(path)
 
-    rclpy.init()
+    # The fixture owns process signals. ROS must not shut the context down underneath it.
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    cleanup.callback(rclpy.try_shutdown)
     node = rclpy.create_node('gateway_v1_sim')
+    cleanup.callback(node.destroy_node)
     sim = Simulation(node)
     executor = MultiThreadedExecutor(num_threads=6)
     executor.add_node(node)
-    worker = ThreadPoolExecutor(1)
+    worker = cleanup.enter_context(ThreadPoolExecutor(1))
+    cleanup.callback(executor.shutdown, timeout_sec=3.)
+    cleanup.callback(setattr, sim, 'stopping', True)
     worker.submit(executor.spin)
-    processes = []
-    gateway = None
-    try:
-        processes.append(launch('zkxs_velocity_arbiter', 'velocity_arbiter.launch.py'))
-        processes.append(launch('zkxs_task_executor', 'task_executor.launch.py',
-            config('zkxs_task_executor', {'vehicle_id': args.vehicle,
-                'state_file': str(args.directory / 'task.cbor')})))
-        gateway_config = config('zkxs_vehicle_gateway', {'vehicle_id': args.vehicle,
-            'vehicle_name': 'Gateway validation', 'bind_addresses': list(dict.fromkeys(
-                ['127.0.0.1', args.bind])), 'port': args.port, 'identity_directory': str(identity)})
-        def start_gateway():
-            return launch('zkxs_vehicle_gateway', 'gateway.launch.py', gateway_config)
-        gateway = [start_gateway(), start_gateway]
-        wait_https(client)
-        print('READY for independent LAN discovery', flush=True)
-        if args.scenario == '2b':
-            from estop_2b import exercise
-            exercise(client, identity, args, sim, provision)
-        elif args.scenario == 'serve':
-            sim.cancel_can_finish = True
-            deadline = time.monotonic() + args.hold_after_s
-            controls = args.directory / 'fixture-controls.json'
-            while time.monotonic() < deadline:
-                if controls.is_file():
-                    try:
-                        settings = json.loads(controls.read_text())
-                        for name in ('estop', 'standstill', 'drive_enabled', 'cancel_can_finish'):
-                            if type(settings.get(name)) is bool:
-                                setattr(sim, name, settings[name])
-                    except (ValueError, OSError, AttributeError):
-                        pass
-                time.sleep(.1)
-        else:
-            test(client, identity, args, sim, gateway)
-        if args.hold_after_s and args.scenario != 'serve':
-            time.sleep(args.hold_after_s)
-    finally:
-        if gateway:
-            stop(gateway[0])
-        for process in reversed(processes):
-            stop(process)
-        rclpy.shutdown()
-        executor.shutdown(timeout_sec=3.)
-        worker.shutdown()
-        node.destroy_node()
-        log.close()
-        (identity / 'private-key.pem').unlink(missing_ok=True)
+    if stopping():
+        return
+    launch('zkxs_velocity_arbiter', 'velocity_arbiter.launch.py')
+    launch('zkxs_task_executor', 'task_executor.launch.py',
+        config('zkxs_task_executor', {'vehicle_id': args.vehicle,
+            'state_file': str(args.directory / 'task.cbor')}))
+    gateway_config = config('zkxs_vehicle_gateway', {'vehicle_id': args.vehicle,
+        'vehicle_name': 'Gateway validation', 'bind_addresses': list(dict.fromkeys(
+            ['127.0.0.1', args.bind])), 'port': args.port, 'identity_directory': str(identity)})
+
+    def start_gateway():
+        return launch('zkxs_vehicle_gateway', 'gateway.launch.py', gateway_config)
+
+    gateway = [start_gateway(), start_gateway]
+    wait_https(client, stopping)
+    if stopping():
+        return
+    print('READY for independent LAN discovery', flush=True)
+    if args.scenario == '2b':
+        from estop_2b import exercise
+        exercise(client, identity, args, sim, provision)
+    elif args.scenario == 'v1':
+        test(client, identity, args, sim, gateway)
+    else:
+        sim.cancel_can_finish = True
+
+    deadline = time.monotonic() + args.hold_after_s
+    controls = args.directory / 'fixture-controls.json'
+    while not stopping() and time.monotonic() < deadline:
+        if args.scenario == 'serve' and controls.is_file():
+            try:
+                settings = json.loads(controls.read_text())
+                for name in ('estop', 'standstill', 'drive_enabled', 'cancel_can_finish'):
+                    if type(settings.get(name)) is bool:
+                        setattr(sim, name, settings[name])
+            except (ValueError, OSError, AttributeError):
+                pass
+        time.sleep(.1)
 
 
 if __name__ == '__main__':
