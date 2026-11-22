@@ -118,10 +118,14 @@ pub struct Member {
     binding_unavailable: bool,
     #[serde(default)]
     retired_bindings: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    match_attempt: Option<String>,
+    #[serde(default)]
+    require_geometry: bool,
 }
 impl Member {
-    pub fn transform(&self) -> Option<Pose> {
-        self.registration.transform
+    pub fn registration_revision(&self) -> &str {
+        &self.registration.registration_revision
     }
     fn view(&self, include_grid: bool) -> Value {
         let mut v = json!({"vehicle_id":self.vehicle_id,"online":self.online,"binding":self.binding,"pose":self.pose,
@@ -155,6 +159,8 @@ impl Member {
             continuous_follow: false,
             binding_unavailable: false,
             retired_bindings: Default::default(),
+            match_attempt: None,
+            require_geometry: false,
         }
     }
 }
@@ -310,6 +316,8 @@ impl State {
                 m.retired_bindings.insert(hash(&m.binding.to_string()));
             }
             m.registration = Registration::pending();
+            m.match_attempt = None;
+            m.require_geometry = false;
             m.registration.registration_revision = (self.revision + 1).to_string();
             m.grid = Value::Null;
             m.pose_seq = None;
@@ -421,6 +429,33 @@ impl State {
         self.members.insert(name, m);
         Ok(view)
     }
+    pub fn invalidate_registration(&mut self, b: &Value) -> Result<Value> {
+        self.check_epoch(b)?;
+        let name = id(&b["vehicle_id"])?;
+        let why = b["reason"]
+            .as_str()
+            .filter(|s| matches!(*s, "DRIFT_CONFIRMED" | "QUALITY_LOST" | "FRAME_RESET"))
+            .ok_or_else(|| err("INVALID_ARGUMENT", "explicit invalidation reason required"))?;
+        let m = self
+            .members
+            .get_mut(name)
+            .ok_or_else(|| err("NOT_FOUND", "vehicle"))?;
+        if dec(&b["reference_version"]) != Some(self.reference_version)
+            || binding(&b["binding"])? != m.binding
+            || b["registration_revision"] != *m.registration_revision()
+        {
+            return Err(err("STALE_CONTEXT", "registration changed"));
+        }
+        m.registration.status = "STALE".into();
+        m.registration.reason = Some(why.into());
+        m.registration.registration_revision = (self.revision + 1).to_string();
+        m.registration.transform = None;
+        m.require_geometry = true;
+        m.match_attempt = None;
+        let view = m.view(false);
+        self.invalidate(name);
+        Ok(view)
+    }
     pub fn register(&mut self, b: &Value) -> Result<Value> {
         self.check_epoch(b)?;
         let name = id(&b["vehicle_id"])?;
@@ -449,14 +484,31 @@ impl State {
             .filter(|v| v.registration.transform.is_some())
             .or_else(|| self.anchor.as_ref().filter(|a| a.vehicle_id == via_id))
             .ok_or_else(|| err("NOT_READY", "via member has no accepted transform"))?;
-        if name == via_id && m.binding == via.binding {
-            return Err(err("INVALID_ARGUMENT", "source equals reference"));
-        }
+        // The original reference is an immutable snapshot, so the anchor itself can
+        // re-register its changed local map against that snapshot after drift.
         let vt = via
             .registration
             .transform
             .ok_or_else(|| err("NOT_READY", "via transform unavailable"))?;
-        let same_archive = m.binding["kind"] == "saved_map"
+        let attempt = hash(
+            &json!([
+                m.binding,
+                m.grid["grid_revision"],
+                m.map_digest,
+                via_id,
+                via.binding,
+                via.grid["grid_revision"],
+                via.registration.registration_revision,
+                b["initial"],
+                m.require_geometry
+            ])
+            .to_string(),
+        );
+        if m.match_attempt.as_ref() == Some(&attempt) {
+            return Ok(m.view(false));
+        }
+        let same_archive = !m.require_geometry
+            && m.binding["kind"] == "saved_map"
             && m.map_digest.is_some()
             && m.map_digest == via.map_digest
             && m.binding["map_id"] == via.binding["map_id"]
@@ -479,7 +531,11 @@ impl State {
                 m.registration = Registration::accepted(
                     self.revision + 1,
                     vt.compose(t),
-                    Some(via_id.into()),
+                    if name == via_id {
+                        None
+                    } else {
+                        Some(via_id.into())
+                    },
                     q,
                 );
             }
@@ -489,8 +545,10 @@ impl State {
                 m.registration.reason = Some(why.into());
             }
         }
-        self.members.insert(name.into(), m.clone());
-        Ok(json!(m))
+        m.match_attempt = Some(attempt);
+        let row = m.view(false);
+        self.members.insert(name.into(), m);
+        Ok(row)
     }
     pub fn prepare(&mut self, b: &Value) -> Result<Value> {
         self.check_epoch(b)?;

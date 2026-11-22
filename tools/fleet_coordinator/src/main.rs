@@ -223,18 +223,18 @@ impl Authority {
         let result = match path {
             "/members" => next.member(b)?,
             "/registrations" => {
-                let accepted = self
+                let previous = self
                     .state
                     .members
                     .get(b["vehicle_id"].as_str().unwrap_or(""))
-                    .and_then(|m| m.transform())
-                    .is_some();
+                    .map(|m| m.registration_revision());
                 let result = next.register(b)?;
-                if accepted {
+                if previous == result["registration"]["registration_revision"].as_str() {
                     return Ok((result, None));
                 }
                 result
             }
+            "/registrations/invalidate" => next.invalidate_registration(b)?,
             "/dispatch/prepare" => next.prepare(b)?,
             "/dispatch/feedback" => next.feedback(b)?,
             "/references/prepare" => next.reference(b)?,

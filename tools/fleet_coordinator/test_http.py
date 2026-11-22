@@ -216,6 +216,7 @@ def ambiguity_and_digest(h):
     h.member("B",preview("B",binding("B"),pose(),"symmetric"))
     reg=h.register("B")["registration"]
     assert reg["status"]=="PENDING" and reg["reason"]=="AMBIGUOUS_MATCH",reg
+    assert h.register("B")["registration"]==reg
     sb={"kind":"saved_map","frame_id":"map","map_id":"hall","version":"v1","coordinate_epoch":"9"}
     # A prior on the same symmetric map selects one bounded, overlapping local basin.
     assert h.register("B",initial=pose())["registration"]["status"]=="VALID"
@@ -224,6 +225,13 @@ def ambiguity_and_digest(h):
     h.member("D",binding=sb,map_digest="a"*64)
     reg=h.register("D",via="C",binding=sb)["registration"]
     assert reg["status"]=="VALID" and reg["quality"]["method"]=="archive_identity",reg
+    src=next(m for m in h.call("/snapshot?layers=refs")[0]["view"]["members"] if m["vehicle_id"]=="C")
+    cmd={"vehicle_id":"C","binding":sb,"reference_version":"1","registration_revision":src["registration"]["registration_revision"],"reason":"DRIFT_CONFIRMED"}
+    assert h.post("/registrations/invalidate",cmd)["registration"]["status"]=="STALE"
+    h.post("/registrations/invalidate",cmd,expect=409)
+    assert next(m for m in h.call("/snapshot?layers=refs")[0]["view"]["members"] if m["vehicle_id"]=="D")["registration"]["status"]=="STALE"
+    rec=h.register("C",via="B",binding=sb,initial=pose())["registration"]
+    assert rec["status"]=="VALID" and "score" in rec["quality"]
     print("PASS symmetry ambiguity, bounded manual prior, shared verified archive identity")
 
 
