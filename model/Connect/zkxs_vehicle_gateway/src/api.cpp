@@ -257,12 +257,16 @@ Json task_json(const Task & task, bool resume_allowed = false,
     result = {{"finished_at", datetime(task.updated_at)}, {"status", status}, {"error", error}};
   }
   Json value = {{"task_id", task.task_id}, {"revision", std::to_string(task.revision)}, {"status", status},
-    {"type", !task.path.empty() ? "follow_path" : task.goals.empty() ? "navigate_to_pose" : "navigate_through_poses"},
+    {"type", task.continuous_follow ? "continuous_follow" :
+        !task.path.empty() ? "follow_path" : task.goals.empty() ? "navigate_to_pose" : "navigate_through_poses"},
     {"execution_epoch", std::to_string(task.execution_epoch)},
     {"binding", public_binding(task.binding)}, {"updated_at", datetime(task.updated_at)},
     {"feedback", feedback}, {"result", result}, {"error", error}, {"reason", task.reason},
     {"resume_allowed", resume_allowed},
     {"resume_block_reason", resume_allowed ? Json(nullptr) : Json(resume_block_reason)}};
+  if (task.continuous_follow) {
+    value["reference_seq"] = std::to_string(task.reference_seq);
+  }
   if (!task.path.empty()) {
     auto path = Json::array();
     for (const auto & pose : task.path) {
@@ -672,10 +676,9 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
     return error("FORBIDDEN");
   }
   const auto id = request_id(body);
-  if (path.ends_with("/reference") || body.contains("continuous_reference") ||
-    (path == "/tasks" && body.value("type", "") == "continuous_follow")) {
-    return error("FEATURE_DISABLED", id);
-  }
+  const bool fleet_follow = (path == "/tasks" && body.value("type","") == "continuous_follow") ||
+    (path.starts_with("/tasks/") && (path.ends_with("/reference") ||
+    (path.ends_with("/resume") && body.contains("fleet_context"))));
   const bool is_lease = path == lease_path ||
     (path.starts_with("/control/leases/") && (path.ends_with("/renew") || path.ends_with("/release")));
   const bool is_task = path == "/tasks" ||
@@ -685,7 +688,7 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   const bool is_map = maps_.enabled() &&
     (path == "/maps/load" || path == "/maps/save" || path == "/localization/initial_pose" ||
     path == "/localization/mode");
-  if (!is_lease && !is_task && !is_reset && !is_map && !is_teleop) {
+  if (!is_lease && !is_task && !is_reset && !is_map && !is_teleop && !fleet_follow) {
     return error("NOT_FOUND", id);
   }
   if (is_reset && !actor->estop_reset) {
@@ -697,7 +700,19 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   }
   auto normalized = body;
   normalized["request_id"] = id;
-  if (path == "/tasks") {
+  if (fleet_follow) {
+    if (fleet_session_.empty() || !ros_.fleet_follow_ready()) {
+      return error("FEATURE_DISABLED",id);
+    }
+    if (body.contains("goals") || body.contains("path") || !normalize_goal(normalized.at("goal"))) {
+      return error("INVALID_ARGUMENT",id);
+    }
+    if (path.ends_with("/reference")) {
+      read_binding(ros_.sample());
+      expire();
+      return fleet_follow_write(lock,path,normalized,*actor,id,{},std::nullopt);
+    }
+  } else if (path == "/tasks") {
     const auto type = string(body, "type");
     if (type == "navigate_to_pose" && !body.contains("goals") && !body.contains("path")) {
       if (!normalize_goal(normalized.at("goal"))) {
@@ -747,6 +762,9 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   expire();
   if (is_lease) {
     return lease_write(path, body, *actor, id, digest, expected);
+  }
+  if (fleet_follow) {
+    return fleet_follow_write(lock,path,normalized,*actor,id,digest,prior);
   }
   if (is_reset) {
     return reset_write(lock, body, *actor, id, digest, expected, prior);
@@ -1348,6 +1366,9 @@ Reply Api::fleet_publish(std::string_view authorization, Json snapshot, const st
       if (string(ref,"vehicle_id") != key || !number(ref,"grid_revision") || ref.at("binding") != member.at("binding")) {
         return error("INVALID_ARGUMENT");
       }
+      if (!fleet_grid(ref)) {
+        return error("FLEET_GRID_REQUIRED");
+      }
     }
   }
   const auto digest = sha256(snapshot.dump());
@@ -1368,6 +1389,84 @@ Reply Api::fleet_publish(std::string_view authorization, Json snapshot, const st
   fleet_seen_ = Clock::now();
   return {200, {{"fleet_session_id",fleet_session_},{"leader_epoch",std::to_string(leader)},
     {"revision",std::to_string(revision)}}};
+}
+
+Reply Api::fleet_follow_write(std::unique_lock<std::mutex> & lock, const std::string & path,
+  const Json & body, const Actor & actor, const std::string & id, const std::string & digest,
+  const std::optional<Store::Row> & prior)
+{
+  using Request = RosAdapter::FleetFollow::Request;
+  const bool start = path == "/tasks";
+  const bool update = path.ends_with("/reference");
+  const auto & ctx = body.at("fleet_context");
+  Request request;
+  request.operation = start ? Request::START : update ? Request::UPDATE : Request::RESUME;
+  request.vehicle_id = vehicle_id;
+  request.principal = actor.principal;
+  request.request_id = id;
+  request.lease_id = string(body,"lease_id");
+  request.lease_epoch = number(body,"lease_epoch");
+  request.expected_revision = number(body,"expected_revision");
+  request.task_id = start ? "" : operation_id(path,"/tasks/",update ? "/reference" : "/resume");
+  request.binding = parse_binding(body.at("binding"));
+  request.fleet_session_id = string(ctx,"fleet_session_id");
+  request.leader_epoch = number(ctx,"leader_epoch");
+  request.reference_version = number(ctx,"reference_version");
+  request.registration_revision = number(ctx,"registration_revision");
+  request.reference_seq = number(body,"reference_seq");
+  request.expires_at_unix_ms = number(body,"expires_at_unix_ms");
+  const auto & ttl = body.at("ttl_ms");
+  if (!ttl.is_number_unsigned() || ttl < 1 || ttl > 600 || !request.reference_seq || !request.binding.coordinate_epoch) {
+    return error("INVALID_ARGUMENT",id);
+  }
+  request.ttl_ms = ttl.get<std::uint32_t>();
+  const auto & goal = body.at("goal");
+  request.goal.x_m = finite(goal,"x_m");
+  request.goal.y_m = finite(goal,"y_m");
+  request.goal.yaw_rad = finite(goal,"yaw_rad");
+  const auto now_ms = static_cast<std::uint64_t>(
+    std::chrono::duration_cast<std::chrono::milliseconds>(Wall::now().time_since_epoch()).count());
+  const char * denied = nullptr;
+  if (!held(actor,body)) {
+    denied = "LEASE_EXPIRED";
+  } else if (!binding_ || *binding_ != request.binding) {
+    denied = "MAP_BINDING_MISMATCH";
+  } else if (!fleet_context_matches(ctx,body.at("binding"))) {
+    denied = "STALE_FLEET_CONTEXT";
+  } else if (request.expires_at_unix_ms <= now_ms || request.expires_at_unix_ms > now_ms + request.ttl_ms + 25) {
+    denied = "STALE_REFERENCE";
+  } else if ((start || update) && request.expected_revision != control_revision_) {
+    denied = "STALE_REVISION";
+  } else if (!update && maps_.enabled() && maps_.busy()) {
+    denied = "NOT_READY";
+  }
+  if (denied && !prior) {
+    return error(denied,id);
+  }
+  request.lookup_only = prior && denied;
+  if (!update && !prior) {
+    store_.execute("INSERT INTO requests VALUES (?,?,?,?,0,'',?)",
+      {actor.principal,id,digest,std::to_string(request.binding.coordinate_epoch),std::to_string(seconds_now())});
+  }
+  lock.unlock();
+  auto result = ros_.fleet_follow(request);
+  lock.lock();
+  if (!result) {
+    return error("TIMEOUT",id);
+  }
+  if (!result->accepted) {
+    const auto & code = result->error_code;
+    if (!update && code != "STORAGE_FAILED" && code != "RECOVERY_REQUIRED") {
+      store_.execute("DELETE FROM requests WHERE principal=? AND id=?", {actor.principal,id});
+    }
+    return error(request.lookup_only && code == "NOT_FOUND" ? denied : code,id);
+  }
+  Reply reply{update ? 200u : 202u, {{"vehicle_id",vehicle_id},{"task",task_json(result->task)}}};
+  if (!update) {
+    store_.execute("UPDATE requests SET status=?,response=? WHERE principal=? AND id=?",
+      {std::to_string(reply.status),reply.body.dump(),actor.principal,id});
+  }
+  return reply;
 }
 
 Reply Api::fleet_read(std::string_view etag, bool refs)
@@ -1706,6 +1805,7 @@ void Api::reconcile()
   }
   auto capabilities = state_.at("capabilities");
   capabilities["teleop"] = ros_.teleop_ready();
+  capabilities["fleet_continuous_follow"] = !fleet_session_.empty() && ros_.fleet_follow_ready();
   capabilities["localization_mode_control"] = maps_.mode_control();
   if (capabilities != state_.at("capabilities")) {
     replace["capabilities"] = std::move(capabilities);

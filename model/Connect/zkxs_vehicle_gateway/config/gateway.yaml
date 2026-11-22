@@ -7,6 +7,7 @@ zkxs_vehicle_gateway:
     identity_directory: /workspace/zkxs/maps/vehicle_gateway
     enable_map_bundle_transfer: false
     enable_follow_path: false
+    enable_fleet_follow: false
     # Set the same session and a locally paired publisher on each participating gateway.
     fleet_session_id: ''
     fleet_view_publisher: ''

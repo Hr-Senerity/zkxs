@@ -100,5 +100,7 @@ def exercise(client, identity, args, sim, provision, gateway):
     wait_https(client)
     read(204)
     client.request('PUT',uri,409,dict(snap,revision='3'),pub)
+    assert client.request('PUT',uri,409,snap,pub)['error']['code'] == 'FLEET_GRID_REQUIRED'
+    client.request('PUT',layer_uri,200,grid,pub)
     client.request('PUT',uri,200,snap,pub)
     print('PASS durable fencing after receiver restart',flush=True)

@@ -116,6 +116,9 @@ private:
   Json fleet_store_grid(const std::string & id, const Json & grid);
   const Json * fleet_grid(const Json & reference) const;
   bool fleet_context_matches(const Json & context, const Json & binding) const;
+  Reply fleet_follow_write(std::unique_lock<std::mutex> & lock, const std::string & path,
+    const Json & body, const Actor & actor, const std::string & id, const std::string & digest,
+    const std::optional<Store::Row> & prior);
   Reply transfer_bundle(std::string_view method, std::string_view target,
     std::string_view authorization, std::string_view body);
   void sync_job();

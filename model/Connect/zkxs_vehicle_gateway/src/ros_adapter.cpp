@@ -100,6 +100,19 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
   reset_ = create_client<Reset>("/control/reset_estop_checked");
   teleop_ = create_client<Teleop>("/zkxs_task_executor/teleop");
   follow_path_enabled_ = declare_parameter("enable_follow_path", false);
+  if (declare_parameter("enable_fleet_follow", false)) {
+    fleet_follow_ = create_client<FleetFollow>("/zkxs_task_executor/fleet_follow");
+  }
+}
+
+bool RosAdapter::fleet_follow_ready() const
+{
+  return fleet_follow_ && fleet_follow_->service_is_ready();
+}
+
+std::shared_ptr<RosAdapter::FleetFollow::Response> RosAdapter::fleet_follow(const FleetFollow::Request & request)
+{
+  return fleet_follow_ready() ? call(*fleet_follow_, request) : nullptr;
 }
 
 RosAdapter::State RosAdapter::sample(bool drain_updates)
