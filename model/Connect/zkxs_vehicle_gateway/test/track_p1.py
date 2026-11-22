@@ -14,6 +14,7 @@ import struct
 import subprocess
 import threading
 import time
+import tty
 import uuid
 
 import rclpy
@@ -66,6 +67,7 @@ class Board:
 
     def open(self):
         self.master, self.slave = pty.openpty()
+        tty.setraw(self.slave)
         os.set_blocking(self.master, False)
         target = self.path.with_suffix('.new')
         target.symlink_to(os.ttyname(self.slave))
@@ -102,16 +104,16 @@ class Board:
 
     def loop(self):
         heartbeat_at = 0.
-        while not self.shutdown.wait(.015):
+        while not self.shutdown.wait(.01):
             with self.lock:
                 if self.master is None:
                     continue
                 instant = time.monotonic()
                 if self.heartbeat_enabled and (instant >= heartbeat_at or self.pending_heartbeat):
                     body = struct.pack('<II', self.boot, self.model)
-                    os.write(self.master, frame(0x23, self.heartbeat_sequence, body))
+                    self.emit(frame(0x23, self.heartbeat_sequence, body))
                     self.heartbeat_sequence = (self.heartbeat_sequence + 1) % 65536
-                    heartbeat_at = instant + .4
+                    heartbeat_at = instant + 1.
                     self.pending_heartbeat = False
                 if self.state_enabled or self.requested_state is not None:
                     if self.skip:
@@ -122,12 +124,19 @@ class Board:
                         self.requested_state = None
                     values = (self.left, self.right, 128, -64, 5460, 66, -131, 328,
                               0x1ff, self.safety, self.valid, 24000, 500, -520, 38, 40, 0, 0x7f)
-                    os.write(self.master, frame(0x22, self.sequence, struct.pack('<ff6hHBBHhhBBBB', *values)))
+                    self.emit(frame(0x22, self.sequence, struct.pack('<ff6hHBBHhhBBBB', *values)))
                     self.transmitted.append((self.sequence, instant))
                     self.sequence = (self.sequence + 1) % 65536
                     if self.step:
                         self.state_enabled = False
                 self.read_commands(instant)
+
+    def emit(self, data):
+        try:
+            os.write(self.master, data)
+        except BlockingIOError:
+            # The driver may briefly leave the PTY unopened while it reconnects.
+            pass
 
     def read_commands(self, instant):
         try:
@@ -410,7 +419,15 @@ def exercise(client, root, args, sim, board):
     safe(lambda info: info['drive_mode'] is None)
     board.reconnect()
     safe(lambda info: info['drive_mode'] == 'AUTO')
-    print('PASS manual mode, invalid source, wrong model, new boot and PTY reconnect', flush=True)
+    with board.lock:
+        board.heartbeat_enabled = False
+    safe(lambda info: info['drive_mode'] is None)
+    with board.lock:
+        board.heartbeat_enabled = True
+        board.pending_heartbeat = True
+    safe(lambda info: info['drive_mode'] == 'AUTO')
+    print('PASS manual mode, invalid source, wrong model, restart, reconnect and independent heartbeat timeout',
+          flush=True)
 
 
 def run(args, cleanup, stopping):
