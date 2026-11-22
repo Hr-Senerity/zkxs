@@ -257,11 +257,16 @@ struct MapCoordinator::Impl
            new_grid->service_is_ready() && pause_grid->service_is_ready() && load->service_is_ready();
   }
 
+  YAML::Node mode_values(std::stop_token stop)
+  {
+    const auto options = request_response(*mode_get, std::make_shared<ModeGet::Request>(), stop);
+    return YAML::Load(options->parameters)[lo_module];
+  }
+
   void confirm_mode(std::stop_token stop, bool active, bool mapping, bool simplemap)
   {
     wait(stop, 5s, [this, stop, active, mapping, simplemap] {
-        const auto options = request_response(*mode_get, std::make_shared<ModeGet::Request>(), stop);
-        const auto values = YAML::Load(options->parameters)[lo_module];
+        const auto values = mode_values(stop);
         return values.IsMap() && values["active"].as<bool>(!active) == active &&
                values["mapping_enabled"].as<bool>(!mapping) == mapping &&
                values["generate_simplemap"].as<bool>(!simplemap) == simplemap;
@@ -281,6 +286,12 @@ struct MapCoordinator::Impl
     }
     stage("RESETTING_SESSION");
     configure(stop, "  active: false\n  reset_state: true\n");
+    // MOLA acknowledges the parameter write before its worker performs reset().
+    // Only initialize() republishes reset_state=false, after restoring startup flags.
+    wait(stop, 8s, [this, stop] {
+        const auto values = mode_values(stop);
+        return values.IsMap() && !values["reset_state"].as<bool>(true);
+      }, "MAP_MODE_TIMEOUT");
     const bool mapping = work.requested_mode == "mapping";
     configure(stop, mapping ? "  active: false\n  mapping_enabled: true\n  generate_simplemap: true\n" :
       "  active: false\n  mapping_enabled: true\n  generate_simplemap: false\n");
