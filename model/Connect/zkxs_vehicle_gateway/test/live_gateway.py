@@ -225,7 +225,8 @@ def test(client, identity, args, sim, gateway):
                                       'media_profiles': [], 'estop_reset': True, 'task_resume': True,
                                       'map_management': False, 'initial_pose': False,
                                       'map_bundle_transfer': False, 'teleop': False,
-                                      'localization_mode_control': False, 'follow_path': False}
+                                      'localization_mode_control': False, 'follow_path': False,
+                                      'fleet_view': False, 'fleet_continuous_follow': False}
     refresh = {'vehicle_id': vehicle, 'refresh_token': a_session['refresh_token']}
     a = client.request('POST', '/session/refresh', 200, refresh)['access_token']
     client.request('POST', '/session/refresh', 401, refresh)
@@ -303,8 +304,11 @@ def test(client, identity, args, sim, gateway):
 
     sim.binding = MapBinding(kind=1, map_id='yard-v1', version='9', coordinate_epoch=2)
     state = eventually(lambda: s if (s := get_state(observer))['control']['revision'] != rev else None)
-    assert client.request('POST', '/tasks', 409, navigation(rev, correct, fields),
-                          b)['error']['code'] == 'STALE_REVISION'
+    assert client.request('POST', '/tasks', 409, navigation(state['control']['revision'], correct, fields),
+                          b)['error']['code'] == 'MAP_BINDING_MISMATCH'
+    correct = state['localization']['binding']
+    assert correct['coordinate_epoch'] == '2'
+    assert client.request('POST', '/tasks', 409, navigation(rev, correct, fields), b)['error']['code'] == 'STALE_REVISION'
     rev = state['control']['revision']
     client.request('POST', base + '/renew', 200, write(rev, **fields), b)
     submit = navigation(rev, correct, fields)
@@ -388,7 +392,7 @@ def main():
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--vehicle', default='zkxs-gw-check')
     parser.add_argument('--hold-after-s', type=int, default=0)
-    parser.add_argument('--scenario', choices=('v1', '2b', 'serve'), default='v1')
+    parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'serve'), default='v1')
     args = parser.parse_args()
     assert os.environ.get('ROS_DOMAIN_ID') in ('189', '191')
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
@@ -448,9 +452,13 @@ def run(args, cleanup, stopping):
     launch('zkxs_task_executor', 'task_executor.launch.py',
         config('zkxs_task_executor', {'vehicle_id': args.vehicle,
             'state_file': str(args.directory / 'task.cbor')}))
-    gateway_config = config('zkxs_vehicle_gateway', {'vehicle_id': args.vehicle,
+    params = {'vehicle_id': args.vehicle,
         'vehicle_name': 'Gateway validation', 'bind_addresses': list(dict.fromkeys(
-            ['127.0.0.1', args.bind])), 'port': args.port, 'identity_directory': str(identity)})
+            ['127.0.0.1', args.bind])), 'port': args.port, 'identity_directory': str(identity)}
+    if args.scenario == 'fleet':
+        params.update(fleet_session_id='test-fleet',fleet_view_publisher='fleet-publisher',
+                      fleet_view_readers=['radio-reader'])
+    gateway_config = config('zkxs_vehicle_gateway', params)
 
     def start_gateway():
         return launch('zkxs_vehicle_gateway', 'gateway.launch.py', gateway_config)
@@ -463,6 +471,9 @@ def run(args, cleanup, stopping):
     if args.scenario == '2b':
         from estop_2b import exercise
         exercise(client, identity, args, sim, provision)
+    elif args.scenario == 'fleet':
+        from fleet_view import exercise
+        exercise(client, identity, args, sim, provision, gateway)
     elif args.scenario == 'v1':
         test(client, identity, args, sim, gateway)
     else:

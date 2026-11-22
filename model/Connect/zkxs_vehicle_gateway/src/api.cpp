@@ -886,6 +886,7 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
   request.operation = RosAdapter::Mutate::Request::CANCEL;
   const bool submitting = path == "/tasks";
   const bool has_lease = held(actor, body);
+  bool current_fleet = true;
   if (!prior && !has_lease) {
     return error("LEASE_EXPIRED", id);
   }
@@ -899,9 +900,12 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
       through ? RosAdapter::Mutate::Request::NAVIGATE_THROUGH_POSES :
       RosAdapter::Mutate::Request::NAVIGATE_TO_POSE;
     request.binding = parse_binding(body.at("binding"));
-    if (body.contains("fleet_context") &&
-      (!request.binding.coordinate_epoch || !fleet_context_matches(body.at("fleet_context"), body.at("binding")))) {
-      return error("STALE_FLEET_CONTEXT", id);
+    if (body.contains("fleet_context")) {
+      current_fleet = request.binding.coordinate_epoch &&
+        fleet_context_matches(body.at("fleet_context"), body.at("binding"));
+      if (!prior && !current_fleet) {
+        return error("STALE_FLEET_CONTEXT", id);
+      }
     }
     if (!request.binding.coordinate_epoch) {
       request.binding.coordinate_epoch = prior ? decimal(prior->at(1)) :
@@ -940,7 +944,7 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
   if (!ros_.mutate_ready()) {
     return error("NOT_READY", id);
   }
-  request.lookup_only = prior && (!has_lease || (submitting &&
+  request.lookup_only = prior && (!has_lease || !current_fleet || (submitting &&
     (expected != control_revision_ || !binding_ || request.binding != *binding_)));
   if (!prior) {
     store_.execute("INSERT INTO requests VALUES (?,?,?,?,0,'',?)",
@@ -956,7 +960,8 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
     std::this_thread::sleep_for(40ms);
     lock.lock();
     expire();
-    const bool still_held = held(actor, body) &&
+    const bool still_held = held(actor, body) && (!submitting || !body.contains("fleet_context") ||
+      fleet_context_matches(body.at("fleet_context"), body.at("binding"))) &&
       (!submitting || (expected == control_revision_ && binding_ && request.binding == *binding_));
     lock.unlock();
     if (!still_held) {
@@ -971,7 +976,7 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
   if (!outcome->accepted) {
     auto code = outcome->error_code.empty() ? std::string("UPSTREAM_FAILED") : outcome->error_code;
     if (request.lookup_only && code == "NOT_FOUND") {
-      code = has_lease ? "STALE_REVISION" : "LEASE_EXPIRED";
+      code = !current_fleet ? "STALE_FLEET_CONTEXT" : has_lease ? "STALE_REVISION" : "LEASE_EXPIRED";
     }
     // Keep uncertain intents until the executor can prove their prior result.
     if (!prior || (code != "RECOVERY_REQUIRED" && code != "STORAGE_FAILED")) {
