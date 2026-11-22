@@ -71,7 +71,16 @@ def exercise(client, identity, args, sim, provision):
         body = write(current['control']['revision'], **fields, type='navigate_to_pose',
                      binding=current['localization']['binding'],
                      goal={'x_m': 1.25, 'y_m': -.4, 'yaw_rad': .3})
-        return client.request('POST', '/tasks', 202, body, operator)['task']
+
+        def submit_when_ready():
+            reply = client.request('POST', '/tasks', (202, 503), body, operator)
+            if 'task' in reply:
+                return reply['task']
+            assert reply['error']['code'] == 'NOT_READY'
+            return None
+
+        # DDS action discovery can complete after the first drive health sample.
+        return eventually(submit_when_ready, timeout=2.)
 
     def task(path):
         return client.request('GET', path, 200, token=observer)['task']
