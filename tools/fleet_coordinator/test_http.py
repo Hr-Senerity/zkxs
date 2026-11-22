@@ -1,0 +1,236 @@
+"""Exercise two native HTTP clients against an isolated real coordinator binary."""
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import json
+import math
+from pathlib import Path
+import secrets
+import struct
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zlib
+
+
+def pose(x=0, y=0, yaw=0):
+    return {"x_m": x, "y_m": y, "yaw_rad": yaw}
+
+
+def binding(name, epoch="1"):
+    return {"kind": "localization_session", "frame_id": "map",
+            "localization_session_id": name, "coordinate_epoch": epoch}
+
+
+def preview(name, bind, origin, kind="feature"):
+    w, h = 84, 72
+    data = []
+    for y in range(h):
+        for x in range(w):
+            wall = (16 <= x <= 19 and 8 <= y <= 60
+                    or 17 <= x <= 66 and 8 <= y <= 10
+                    or 23 <= x <= 62 and 34 <= y <= 36
+                    or 43 <= x <= 45 and 33 <= y <= 52
+                    or (x-62)**2 + (y-53)**2 <= 12)
+            data.append(0 if wall else 254)
+    if kind == "symmetric":
+        data = [0 if min(abs(i % w-18),abs(i % w-65)) <= 1 or min(abs(i//w-14),abs(i//w-57)) <= 1 else 254 for i in range(w*h)]
+    if kind == "empty":
+        data = [205] * (w*h)
+    raw = b"".join(b"\0" + bytes(data[i:i+w]) for i in range(0,len(data),w))
+    def chunk(name, content):
+        return struct.pack(">I",len(content)) + name + content + struct.pack(">I", zlib.crc32(name+content))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,0,0,0,0))
+           + chunk(b"IDAT",zlib.compress(raw)) + chunk(b"IEND",b""))
+    return {"vehicle_id":name,"binding":bind,"grid_revision":"1","width_px":w,"height_px":h,
+            "resolution_m":0.1,"origin":origin,"encoding":"occupancy_png8","png_base64":base64.b64encode(png).decode()}
+
+
+class Harness:
+    def __init__(self, exe, directory):
+        self.exe = exe
+        self.dir = Path(directory)
+        self.reader, self.writer = secrets.token_hex(32), secrets.token_hex(32)
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.epoch = "1"
+        self.config = self.dir / "config.json"
+        self.config.write_text(json.dumps({"listen":"127.0.0.1:0","state_dir":str(self.dir / "ledger"),
+             "fleet_session_id":"review","reader_token":self.reader,"writer_token":self.writer}), encoding="utf8")
+        self.start()
+
+    def start(self):
+        self.p = subprocess.Popen([self.exe,self.config],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
+        banner = self.p.stderr.readline().strip()
+        if "listening on " not in banner:
+            raise RuntimeError(banner)
+        self.url = "http://" + banner.split()[-1] + "/fleet/v1"
+
+    def stop(self):
+        self.p.terminate()
+        self.p.wait(timeout=8)
+        self.p.stderr.close()
+
+    def call(self,path,body=None,*,token=None,expect=200,headers=None):
+        data=None if body is None else json.dumps(body).encode()
+        request=urllib.request.Request(self.url+path,data=data,headers={
+            "Authorization":"Bearer " + (token or self.reader), "Content-Type":"application/json",**(headers or {})})
+        try:
+            reply=self.opener.open(request,timeout=12)
+        except urllib.error.HTTPError as error:
+            reply=error
+        with reply:
+            raw=reply.read()
+            assert reply.status==expect,(path,reply.status,raw[:350])
+            return json.loads(raw) if raw else None, reply.headers.get("ETag")
+
+    def post(self,path,body,**opts):
+        return self.call(path,{"leader_epoch":self.epoch,**body},token=opts.pop("token",self.writer),**opts)[0]
+
+    def member(self,v,grid=None,**kw):
+        return self.post("/members",{"vehicle_id":v,"online":True,"binding":binding(v),"pose":pose(),
+                         "pose_age_ms":2,"pose_seq":"1",**({"grid":grid} if grid else {}),**kw})
+
+    def register(self,v,via="A",**kw):
+        return self.post("/registrations",{"vehicle_id":v,"via_vehicle_id":via,"binding":binding(v),
+                         "reference_version":"1",**kw})
+
+
+def run(h):
+    a=preview("A",binding("A"),pose())
+    # Same occupied structure in distinct map frames: T_fleet_from_B = (-3,2,+90deg).
+    b=preview("B",binding("B"),pose(-2,-3,-math.pi/2))
+    assert h.member("A",a)["registration"]["status"]=="VALID"
+    assert h.member("B",b)["registration"]["status"]=="PENDING"
+    h.post("/members",{"vehicle_id":"bad"},token=h.reader,expect=403)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        matched=list(pool.map(lambda _:h.register("B"),range(2)))
+    reg=matched[0]["registration"]
+    assert reg["status"]=="VALID",reg
+    assert reg["registration_revision"]==matched[1]["registration"]["registration_revision"]
+    loc=reg["transform"]
+    assert math.hypot(loc["x_m"]+3,loc["y_m"]-2)<0.25 and abs(loc["yaw_rad"]-math.pi/2)<0.08, loc
+    print("PASS two requests, one spatial registration and correct nonzero SE(2)",reg["quality"])
+    snap,etag=h.call("/snapshot?layers=refs")
+    assert snap["view"]["members"][0]["grid"] is None
+    h.call("/snapshot?layers=refs",headers={"If-None-Match":etag},expect=304)
+    layer,gridtag=h.call("/grids/B?revision=1")
+    assert layer==b
+    h.call("/grids/B?revision=1",headers={"If-None-Match":gridtag},expect=304)
+    old_mtime=(h.dir/"ledger"/"session.json").stat().st_mtime_ns
+    h.member("B")
+    assert old_mtime==(h.dir/"ledger"/"session.json").stat().st_mtime_ns
+    snap2=h.call("/snapshot?layers=refs")[0]
+    assert snap2["view"]["members"][1]["pose_sample_unix_ms"]==snap["view"]["members"][1]["pose_sample_unix_ms"]
+    print("PASS conditional reader, per-layer content, no hot ledger write, repeated samples keep age")
+    goal={"vehicle_id":"B","binding":binding("B"),"registration_revision":reg["registration_revision"],
+          "type":"navigate_through_poses","points":[pose(-3,4,math.pi/2),pose(-3,5,math.pi/2)]}
+    prep={"fleet_session_id":"review","reference_version":"1","dispatch_id":"test1","groups":[goal]}
+    res=h.post("/dispatch/prepare",prep); row=res["groups"][0]
+    assert row["status"]=="READY" and len(row["points"])==2,row
+    assert abs(row["points"][0]["x_m"]-2)<.3 and abs(row["points"][1]["x_m"]-3)<.3 and abs(row["points"][0]["yaw_rad"])<.1
+    assert h.post("/dispatch/prepare",prep)==res
+    print("PASS duplicate prepare uses stable vehicle request ID; order, position and yaw preserved")
+    def group(kind, did, **kw):
+        return h.post("/dispatch/prepare",{**prep,"dispatch_id":did,"groups":[{**goal,"type":kind,**kw}]})["groups"][0]
+    slots=group("navigate_to_pose","slot",points=[pose(-3,2,math.pi/2)],slot=pose(1,0))
+    assert abs(slots["points"][0]["x_m"]-1)<.3 and abs(slots["points"][0]["y_m"])<.3
+    parallel=group("follow_path","parallel",points=[pose(-3,2,math.pi/2),pose(-3,4,math.pi/2)],parallel_offset_m=1)
+    assert abs(parallel["points"][0]["y_m"]-1)<.3
+    print("PASS heading-relative slots and tangent-relative parallel path offset")
+    anchor=h.member("A",pose=pose(-3,2,math.pi/2),pose_seq="20")["registration"]
+    leader={"vehicle_id":"A","binding":binding("A"),"registration_revision":anchor["registration_revision"]}
+    follower={**{k:goal[k] for k in ("vehicle_id","registration_revision","binding")},"slot":pose(1,0)}
+    def follow(**kw):
+        return {"fleet_session_id":"review","reference_version":"1","stream_id":"s1","start":True,
+                "reference_seq":"1","issued_at_unix_ms":str(int(time.time()*1000)),"ttl_ms":600,
+                "leader":leader,"followers":[follower],**kw}
+    assert h.post("/references/prepare",follow(),expect=400)["error"]["code"]=="FOLLOW_GUARD_REQUIRED"
+    h.member("B",capabilities={"fleet_continuous_follow":True})
+    formed=h.post("/references/prepare",follow())
+    cmd=formed["groups"][0]
+    assert cmd["operation"]=="start" and isinstance(cmd["expires_at_unix_ms"],str)
+    assert cmd["expires_at_unix_ms"]==formed["expires_at_unix_ms"] and abs(cmd["goal"]["x_m"]-1)<.3
+    update=follow(start=False,reference_seq="2",followers=[{**follower,"task_id":"waiting-B"}])
+    assert h.post("/references/prepare",update)["groups"][0]["operation"]=="reference"
+    assert h.post("/references/prepare",update,expect=400)["error"]["code"]=="STALE_REFERENCE"
+    poisoned=follow(start=False,reference_seq="3",followers=[{**follower,"task_id":"other-B"}])
+    assert h.post("/references/prepare",poisoned,expect=409)["error"]["code"]=="STALE_CONTEXT"
+    assert h.post("/references/prepare",{**update,"reference_seq":"4"},expect=400)["error"]["code"]=="FOLLOW_WAIT"
+    h.member("A",pose=pose(-3,2,math.pi/2),pose_seq="21")
+    recovered=h.post("/references/prepare",follow(stream_id="s2",resume=True,followers=[{**follower,"task_id":"waiting-B"}]))
+    assert recovered["groups"][0]["operation"]=="resume"
+    time.sleep(.62)
+    assert h.post("/references/prepare",{**update,"stream_id":"s2"},expect=400)["error"]["code"]=="FOLLOW_WAIT"
+    print("PASS guarded follow start/update/explicit resume, sequence, absolute deadline and whole-group rearming")
+    task={"dispatch_id":"test1","vehicle_id":"B","request_id":row["request_id"],"task_id":"tB"}
+    h.post("/dispatch/feedback",{**task,"status":"ACCEPTED"})
+    h.post("/dispatch/feedback",{**task,"status":"SUCCEEDED"})
+    h.post("/dispatch/feedback",{**task,"status":"RUNNING"},expect=409)
+    h.member("A",online=False)
+    h.member("C",preview("C",binding("C"),b["origin"]))
+    regc=h.register("C",via="B",initial=pose())["registration"]
+    assert regc["status"]=="VALID",regc
+    h.member("D",preview("D",binding("D"),pose(),"empty"))
+    assert h.register("D",via="B",initial=pose())["registration"]["status"]=="PENDING"
+    # The two asymmetric maps geometrically match; explicitly wrong prior has zero common known area.
+    h.member("E",preview("E",binding("E"),pose()))
+    assert h.register("E",via="B",initial=pose(500,500))["registration"]["status"]=="PENDING"
+    print("PASS A offline, C via B; no usable geometry and nonoverlapping prior stay pending")
+    replacement=secrets.token_hex(32)
+    h.post("/handover",{"new_writer_token":replacement})
+    h.post("/members",{"vehicle_id":"B"},expect=401)
+    h.writer=replacement
+    h.post("/members",{"vehicle_id":"B"},expect=409)
+    h.epoch="2"
+    assert h.post("/dispatch/prepare",{**prep,"dispatch_id":"fence"},expect=409)["error"]["code"]=="FENCED"
+    after_handover=h.call("/snapshot?layers=refs")[0]
+    acks=[{"vehicle_id":m["vehicle_id"],"leader_epoch":"2","fleet_session_id":"review","revision":after_handover["revision"]}
+          for m in after_handover["view"]["members"]]
+    assert h.post("/handover/confirm",{"acknowledgements":acks})["waiting_for"]==[]
+    old=h.call("/snapshot")[0]
+    h.stop();h.start()
+    new=h.call("/snapshot")[0]
+    assert int(new["revision"])>int(old["revision"]) and new["leader_epoch"]=="2"
+    assert all(not m["online"] for m in new["view"]["members"])
+    assert old["view"]["members"][1]["registration"]==new["view"]["members"][1]["registration"]
+    assert h.call("/dispatch/test1")[0]["groups"][0]["status"]=="SUCCEEDED"
+    h.member("B",binding=binding("B","2"))
+    states={m["vehicle_id"]:m for m in h.call("/snapshot")[0]["view"]["members"]}
+    assert states["B"]["registration"]["status"]!="VALID" and states["C"]["registration"]["status"]=="STALE"
+    print("PASS leader fencing, durable registrations/receipt, restart never resurrects live peers, dependent invalidation")
+
+
+def ambiguity_and_digest(h):
+    h.member("A",preview("A",binding("A"),pose(),"symmetric"))
+    h.member("B",preview("B",binding("B"),pose(),"symmetric"))
+    reg=h.register("B")["registration"]
+    assert reg["status"]=="PENDING" and reg["reason"]=="AMBIGUOUS_MATCH",reg
+    sb={"kind":"saved_map","frame_id":"map","map_id":"hall","version":"v1","coordinate_epoch":"9"}
+    # A prior on the same symmetric map selects one bounded, overlapping local basin.
+    assert h.register("B",initial=pose())["registration"]["status"]=="VALID"
+    h.member("C",preview("C",sb,pose(),"symmetric"),binding=sb,map_digest="a"*64)
+    assert h.register("C",binding=sb,initial=pose())["registration"]["status"]=="VALID"
+    h.member("D",binding=sb,map_digest="a"*64)
+    reg=h.register("D",via="C",binding=sb)["registration"]
+    assert reg["status"]=="VALID" and reg["quality"]["method"]=="archive_identity",reg
+    print("PASS symmetry ambiguity, bounded manual prior, shared verified archive identity")
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser()
+    parser.add_argument("exe",type=Path)
+    args=parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        h=Harness(args.exe.resolve(),tmp)
+        try:
+            run(h)
+        finally:
+            h.stop()
+    with tempfile.TemporaryDirectory() as tmp:
+        h=Harness(args.exe.resolve(),tmp)
+        try:
+            ambiguity_and_digest(h)
+        finally:
+            h.stop()

@@ -1,0 +1,306 @@
+use crate::geometry::{angle, Pose};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+use std::{collections::HashMap, io::Cursor};
+
+type Point = (f64, f64);
+pub struct Grid {
+    width: usize,
+    height: usize,
+    res: f64,
+    origin: Pose,
+    cells: Vec<u8>,
+    walls: Vec<Point>,
+    free: Vec<Point>,
+}
+
+fn sample(points: &[Point], n: usize) -> Vec<Point> {
+    let count = n.min(points.len());
+    (0..count)
+        .map(|i| points[i * points.len() / count])
+        .collect()
+}
+
+impl Grid {
+    pub fn read(v: &Value) -> Result<Self, &'static str> {
+        let w = v["width_px"].as_u64().ok_or("invalid grid dimensions")? as usize;
+        let h = v["height_px"].as_u64().ok_or("invalid grid dimensions")? as usize;
+        let res = v["resolution_m"]
+            .as_f64()
+            .ok_or("invalid grid resolution")?;
+        let origin: Pose =
+            serde_json::from_value(v["origin"].clone()).map_err(|_| "invalid grid origin")?;
+        if w == 0
+            || h == 0
+            || w > 1024
+            || h > 1024
+            || !(0.001..=20.).contains(&res)
+            || !origin.valid()
+            || v["encoding"] != "occupancy_png8"
+        {
+            return Err("unsupported grid metadata");
+        }
+        let data = v["png_base64"].as_str().ok_or("missing PNG")?;
+        if data.len() > 349528 {
+            return Err("PNG too large");
+        }
+        let bytes = STANDARD.decode(data).map_err(|_| "invalid base64 PNG")?;
+        let mut reader = png::Decoder::new(Cursor::new(bytes))
+            .read_info()
+            .map_err(|_| "invalid PNG")?;
+        let info = reader.info();
+        if info.width != w as u32
+            || info.height != h as u32
+            || info.color_type != png::ColorType::Grayscale
+            || info.bit_depth != png::BitDepth::Eight
+        {
+            return Err("expected grayscale 8-bit map PNG");
+        }
+        let mut cells = vec![0; w * h];
+        reader
+            .next_frame(&mut cells)
+            .map_err(|_| "invalid PNG frame")?;
+        let mut walls = Vec::new();
+        let mut free = Vec::new();
+        // Sample evenly in the original map order while bounding coordinate allocations.
+        let nwall = cells.iter().filter(|&&v| v < 64).count();
+        let nfree = cells.iter().filter(|&&v| v >= 240).count();
+        let (mut iw, mut ifree) = (0, 0);
+        for (i, &val) in cells.iter().enumerate() {
+            let take = if val < 64 {
+                iw += 1;
+                iw == 1 || iw * 512 / nwall != (iw - 1) * 512 / nwall
+            } else if val >= 240 {
+                ifree += 1;
+                ifree == 1 || ifree * 256 / nfree != (ifree - 1) * 256 / nfree
+            } else {
+                false
+            };
+            if !take {
+                continue;
+            }
+            let p = origin.apply(
+                (i % w) as f64 * res + res / 2.,
+                (h - i / w) as f64 * res - res / 2.,
+            );
+            if val < 64 {
+                walls.push(p)
+            } else {
+                free.push(p)
+            }
+        }
+        Ok(Self {
+            width: w,
+            height: h,
+            res,
+            origin,
+            cells,
+            walls,
+            free,
+        })
+    }
+    fn pixel(&self, x: f64, y: f64) -> Option<(isize, isize)> {
+        let (dx, dy) = self.origin.inverse().apply(x, y);
+        let col = (dx / self.res).floor() as isize;
+        let row = self.height as isize - 1 - (dy / self.res).floor() as isize;
+        (col >= 0 && row >= 0 && col < self.width as isize && row < self.height as isize)
+            .then_some((col, row))
+    }
+    fn cell(&self, c: isize, r: isize) -> u8 {
+        if c < 0 || r < 0 || c >= self.width as isize || r >= self.height as isize {
+            205
+        } else {
+            self.cells[r as usize * self.width + c as usize]
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+struct Quality {
+    score: f64,
+    overlap: f64,
+    matched: usize,
+    residual: f64,
+}
+
+fn assess(target: &Grid, walls: &[Point], free: &[Point], t: Pose) -> Quality {
+    let (mut known, mut hits, mut conflicts, mut tested) = (0, 0, 0, 0);
+    let mut sum = 0.;
+    for &(x, y) in walls {
+        let p = t.apply(x, y);
+        let Some((c, r)) = target.pixel(p.0, p.1) else {
+            continue;
+        };
+        let val = target.cell(c, r);
+        if val == 205 {
+            continue;
+        }
+        known += 1;
+        let mut best = 9;
+        for dr in -1..=1 {
+            for dc in -1..=1 {
+                if dc * dc + dr * dr < best && target.cell(c + dc, r + dr) < 64 {
+                    best = dc * dc + dr * dr
+                }
+            }
+        }
+        if best <= 2 {
+            hits += 1;
+            sum += best as f64
+        }
+    }
+    for &(x, y) in free {
+        let p = t.apply(x, y);
+        if let Some((c, r)) = target.pixel(p.0, p.1) {
+            let val = target.cell(c, r);
+            if val != 205 {
+                tested += 1;
+                if val < 64 {
+                    conflicts += 1
+                }
+            }
+        }
+    }
+    if known == 0 || hits == 0 {
+        return Quality::default();
+    }
+    let overlap = known as f64 / walls.len() as f64;
+    let residual = (sum / hits as f64).sqrt() * target.res;
+    let score = (hits as f64 / known as f64) * (0.3 + 0.7 * overlap)
+        - 0.16 * sum / hits as f64
+        - 0.25 * conflicts as f64 / tested.max(1) as f64;
+    Quality {
+        score,
+        overlap,
+        matched: hits,
+        residual,
+    }
+}
+
+fn informative(points: &[Point], res: f64) -> bool {
+    if points.len() < 12 {
+        return false;
+    }
+    let n = points.len() as f64;
+    let (x, y) = points
+        .iter()
+        .fold((0., 0.), |(x, y), p| (x + p.0 / n, y + p.1 / n));
+    let (xx, yy, xy) = points.iter().fold((0., 0., 0.), |(xx, yy, xy), p| {
+        let (a, b) = (p.0 - x, p.1 - y);
+        (xx + a * a / n, yy + b * b / n, xy + a * b / n)
+    });
+    xx * yy - xy * xy > res * res * (xx + yy)
+}
+
+// Transform the incoming vehicle's map into the registered via member's map.
+pub fn align(
+    source: &Grid,
+    target: &Grid,
+    initial: Option<Pose>,
+) -> Result<(Pose, Value), &'static str> {
+    if !informative(&source.walls, source.res) || !informative(&target.walls, target.res) {
+        return Err("INSUFFICIENT_GEOMETRY");
+    }
+    let walls = sample(&source.walls, 96);
+    let free = sample(&source.free, 64);
+    let source_seed = sample(&source.walls, 36);
+    let target_seed = sample(&target.walls, 70);
+    let bin = 3. * source.res.max(target.res);
+    let mut candidates: Vec<(Pose, Quality)> = Vec::new();
+    if let Some(initial) = initial {
+        if !initial.valid() {
+            return Err("INVALID_INITIAL");
+        }
+        for degrees in [-8f64, -4., 0., 4., 8.] {
+            for ix in -2..=2 {
+                for iy in -2..=2 {
+                    let t = Pose {
+                        x_m: initial.x_m + ix as f64 * bin,
+                        y_m: initial.y_m + iy as f64 * bin,
+                        yaw_rad: angle(initial.yaw_rad + degrees.to_radians()),
+                    };
+                    candidates.push((t, assess(target, &walls, &free, t)));
+                }
+            }
+        }
+    } else {
+        // Translation voting on occupied samples, followed by occupancy/free-space scoring.
+        for k in 0..36 {
+            let rot = Pose {
+                yaw_rad: angle((k as f64 * 10.).to_radians()),
+                ..Pose::default()
+            };
+            let mut votes: HashMap<(i64, i64), (usize, f64, f64)> = HashMap::new();
+            for p in &source_seed {
+                let (x, y) = rot.apply(p.0, p.1);
+                for q in &target_seed {
+                    let (dx, dy) = (q.0 - x, q.1 - y);
+                    let entry = votes
+                        .entry(((dx / bin).round() as i64, (dy / bin).round() as i64))
+                        .or_default();
+                    entry.0 += 1;
+                    entry.1 += dx;
+                    entry.2 += dy;
+                }
+            }
+            let mut votes: Vec<_> = votes.into_iter().collect();
+            votes.sort_by_key(|(key, v)| (std::cmp::Reverse(v.0), *key));
+            for (_, v) in votes.into_iter().take(10) {
+                let t = Pose {
+                    x_m: v.1 / v.0 as f64,
+                    y_m: v.2 / v.0 as f64,
+                    ..rot
+                };
+                candidates.push((t, assess(target, &walls, &free, t)));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+    let mut refined = Vec::new();
+    for (mut t, mut q) in candidates.into_iter().take(18) {
+        // Rotate around the source centroid to avoid magnifying angular steps on offset maps.
+        let center = walls.iter().fold((0., 0.), |(x, y), p| {
+            (x + p.0 / walls.len() as f64, y + p.1 / walls.len() as f64)
+        });
+        for (step, degrees) in [(bin, 4f64), (bin / 2., 2.), (bin / 4., 1.), (bin / 8., 0.5)] {
+            let old = t;
+            let c = old.apply(center.0, center.1);
+            for a in -1..=1 {
+                for x in -1..=1 {
+                    for y in -1..=1 {
+                        let mut test = Pose {
+                            yaw_rad: angle(old.yaw_rad + a as f64 * degrees.to_radians()),
+                            ..Pose::default()
+                        };
+                        let d = test.apply(center.0, center.1);
+                        test.x_m = c.0 - d.0 + x as f64 * step;
+                        test.y_m = c.1 - d.1 + y as f64 * step;
+                        let quality = assess(target, &walls, &free, test);
+                        if quality.score > q.score {
+                            t = test;
+                            q = quality
+                        }
+                    }
+                }
+            }
+        }
+        refined.push((t, assess(target, &source.walls, &source.free, t)));
+    }
+    refined.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+    let (best, q) = refined[0];
+    if q.score < 0.72 || q.overlap < 0.55 || q.matched < 12 {
+        return Err("LOW_OVERLAP_OR_SCORE");
+    }
+    // A supplied prior bounds the search, but still has to pass the same overlap test.
+    if refined.iter().skip(1).any(|(t, v)| {
+        v.score >= q.score - 0.035
+            && ((best.x_m - t.x_m).hypot(best.y_m - t.y_m) > 4. * bin
+                || angle(best.yaw_rad - t.yaw_rad).abs() > 15f64.to_radians())
+    }) {
+        return Err("AMBIGUOUS_MATCH");
+    }
+    Ok((
+        best,
+        json!({"score":q.score,"known_overlap":q.overlap,"matched_occupied":q.matched,"residual_m":q.residual}),
+    ))
+}
