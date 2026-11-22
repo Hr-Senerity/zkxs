@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^/tmp/zkxs-p0p1-serve-[a-z0-9-]+$')][string]$FixtureRoot,
     [Parameter(Mandatory)][string]$ExpiresAt,
+    [ValidatePattern('^windows-[a-z0-9-]{8,56}$')][string]$TerminalId,
     [string]$Jetson = '192.168.1.4'
 )
 
@@ -16,7 +17,8 @@ if ($ip.ToString() -notmatch '^192\.168\.[0-9]{1,3}\.[0-9]{1,3}$') {
 $ssh = (Get-Command ssh.exe -CommandType Application).Source
 $password = Read-Host 'Jetson fixture SSH password' -AsSecureString
 $encoding = [Text.UTF8Encoding]::new($false)
-$terminal = 'windows-' + [Guid]::NewGuid().ToString()
+$terminal = $TerminalId ?? ('windows-' + [Guid]::NewGuid().ToString())
+if (!$terminal) { $terminal = 'windows-' + [Guid]::NewGuid().ToString() }
 $pipeName = 'zkxs-2c-' + [Guid]::NewGuid().ToString('N')
 $controlPath = Join-Path ([IO.Path]::GetTempPath()) 'zkxs-owner-2c-final-session.json'
 $temporary = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) $pipeName)
@@ -119,7 +121,7 @@ try {
                 $key = $request.vehicle_id ?? $vehicles[0].vehicle_id
                 $vehicle = $vehicles | Where-Object vehicle_id -eq $key
                 if (!$vehicle) { throw 'Unexpected isolated vehicle.' }
-                $base = "docker exec -w /workspace/zkxs zkxs-dev-robot_core-1 bash -lc 'source /opt/ros/jazzy/setup.bash && source /tmp/zkxs-map-transfer/install/local_setup.bash && python3 model/Connect/zkxs_vehicle_gateway/test/fixture_operator.py --root $FixtureRoot/$($vehicle.slot) --terminal $terminal --host $ip --port $($vehicle.port) --op"
+                $base = "docker exec -w /workspace/zkxs zkxs-dev-robot_core-1 bash -lc 'source /opt/ros/jazzy/setup.bash && source install/robot_core/setup.bash && source /tmp/zkxs-map-transfer/install/local_setup.bash && python3 model/Connect/zkxs_vehicle_gateway/test/fixture_operator.py --root $FixtureRoot/$($vehicle.slot) --terminal $terminal --host $ip --port $($vehicle.port) --op"
                 if ($request.op -eq 'pair') {
                     $result = ConvertFrom-Json (Invoke-FixtureCommand "$base pair'") -AsHashtable
                     if ($result.vehicle_id -ne $key -or $result.terminal_id -ne $terminal -or
