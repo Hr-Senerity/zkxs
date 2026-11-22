@@ -476,16 +476,17 @@ struct MapCoordinator::Impl
             throw std::runtime_error("MAP_LOAD_FAILED");
           }
           stage("WAITING_FOR_GRID");
-          wait(stop, 7s, [this, started] {
+          const auto activation_stamp = loaded->map_load_stamp_ns;
+          wait(stop, 7s, [this, started, activation_stamp] {
               std::lock_guard lock(mutex);
-              return grid && ns(grid->info.map_load_time) >= started;
+              return grid && activation_stamp >= started && ns(grid->info.map_load_time) == activation_stamp;
             }, "GRID_UNCONFIRMED");
           std::lock_guard lock(mutex);
           binding.kind = Binding::SAVED_MAP;
           binding.map_id = value->map_id;
           binding.version = value->version;
           map_digest = loaded->map_digest;
-          map_after = ns(grid->info.map_load_time);
+          map_after = activation_stamp;
           status.binding = binding;
         } else {
           bool saved = false;
@@ -694,7 +695,9 @@ msg::Readiness MapCoordinator::publish()
   msg::MapView view;
   view.stamp = ready.stamp;
   view.binding = impl_->binding;
-  if (!impl_->running && view.binding.kind == Binding::SAVED_MAP) {
+  if (!impl_->running && view.binding.kind == Binding::SAVED_MAP && impl_->grid &&
+    ns(impl_->grid->info.map_load_time) == impl_->map_after)
+  {
     view.map_digest = impl_->map_digest;
   }
   view.busy = impl_->running;

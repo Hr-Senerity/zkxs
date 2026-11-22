@@ -356,6 +356,7 @@ void MolaGrid::load_map(const MapVersion::Request & request, MapVersion::Respons
       std::lock_guard lock(mutex_);
       replace_grid_locked(geometry, std::move(cells), true);
       load_unconfirmed_ = false;
+      response.map_load_stamp_ns = rclcpp::Time(map_time_).nanoseconds();
     }
     response.map_digest = std::move(digest);
     response.success = true;

@@ -18,6 +18,7 @@ from nav2_msgs.srv import ClearEntireCostmap
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py.point_cloud2 import create_cloud_xyz32
 from std_msgs.msg import Header
+from std_srvs.srv import Trigger
 from zkxs_velocity_arbiter.msg import DirectMotionGuard
 
 from client import Client
@@ -43,7 +44,7 @@ def archive_digest(bundle):
     return hashlib.sha256(material.encode()).hexdigest()
 
 
-def exercise(base, client, identity, vehicle, map_root):
+def exercise(base, node, client, identity, vehicle, map_root):
     ticket = provision(identity, 'localization-mode-test', 'operator', client.port)
     token = client.request('POST', '/pair', 200, {key: ticket[key] for key in
                            ('vehicle_id', 'terminal_id', 'pairing_code')})['access_token']
@@ -137,6 +138,17 @@ def exercise(base, client, identity, vehicle, map_root):
     assert imported['coordinate_epoch'] != saved['coordinate_epoch']
     await_value(lambda: matches(imported), 8)
     print('PASS verified archive exported, reimported and activated: map_digest=' + digest, flush=True)
+    # An engineer replacing the grid through its native service must invalidate the old attestation.
+    pause = node.create_client(Trigger, '/zkxs_mola_grid/pause_map')
+    assert pause.wait_for_service(timeout_sec=5)
+    replaced = pause.call_async(Trigger.Request())
+    await_value(replaced.done, 8)
+    assert replaced.result().success
+    def replaced_grid():
+        loc = state()['localization']
+        return loc['binding'] == imported and 'map_digest' not in loc
+    await_value(replaced_grid, 8)
+    print('PASS independently replaced occupancy grid suppressed prior binding digest', flush=True)
     change('disabled')
     await_value(lambda: state()['mode'] == 'STANDBY' and state()['localization']['binding'] is None, 8)
     assert state()['health']['navigation'] == 'UNAVAILABLE'
@@ -325,7 +337,7 @@ def main():
         if stopping:
             return
         if not args.serve_s:
-            exercise(base, client, identity, args.vehicle, map_root)
+            exercise(base, node, client, identity, args.vehicle, map_root)
             return
         deadline = time.monotonic() + args.serve_s
         while not stopping and time.monotonic() < deadline:
