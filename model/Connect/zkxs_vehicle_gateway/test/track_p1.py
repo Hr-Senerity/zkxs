@@ -190,10 +190,14 @@ def board_motion(board, after):
 
 
 def exercise(client, root, args, sim, board):
-    ticket = provision(root / 'identity', 'p1-harness', 'operator', args.port, True)
-    token = client.request('POST', '/pair', 200, {
-        key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')
-    })['access_token']
+    def pair(terminal, reset):
+        ticket = provision(root / 'identity', terminal, 'operator', args.port, reset)
+        return client.request('POST', '/pair', 200, {
+            key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')
+        })['access_token']
+
+    privileged = pair('p1-harness', True)
+    token = pair('p1-stop-only', False)
 
     def state():
         return client.request('GET', '/state', 200, token=token)
@@ -209,8 +213,24 @@ def exercise(client, root, args, sim, board):
     settling = safe(lambda data: data['drive_mode'] == 'AUTO' and data['standstill_confirmed'])
     assert settling['chassis_estop_active'] is False
     assert settling['body_estop_configured'] is True
+    plain = write('/control/leases', 201, state()['control']['revision'])
+    plain_fields = {key: plain[key] for key in ('lease_id', 'lease_epoch')}
+    body = dict(vehicle_id=args.vehicle, request_id=str(uuid.uuid4()),
+                expected_revision=state()['safety']['revision'], active=True, **plain_fields)
+    receipt = client.request('POST', '/safety/estop/soft', 200, body, token)
+    assert receipt['safety']['app_soft_estop_active'] is True
+    assert client.request('POST', '/safety/estop/soft', 200, body, token) == receipt
+    denied = write('/safety/estop/soft', 403, state()['safety']['revision'],
+                   active=False, **plain_fields)
+    assert denied['error']['code'] == 'FORBIDDEN'
+    write('/control/leases/' + plain['lease_id'] + '/release', 200,
+          state()['control']['revision'], **plain_fields)
+    token = privileged
     lease = write('/control/leases', 201, state()['control']['revision'])
     fields = {key: lease[key] for key in ('lease_id', 'lease_epoch')}
+    write('/safety/estop/soft', 200, state()['safety']['revision'], active=False, **fields)
+    write('/safety/estop/reset', 200, state()['safety']['revision'], **fields)
+    print('PASS soft-stop permissions, independent release/reset and idempotent receipt', flush=True)
 
     def renew():
         write('/control/leases/' + lease['lease_id'] + '/renew', 200,
