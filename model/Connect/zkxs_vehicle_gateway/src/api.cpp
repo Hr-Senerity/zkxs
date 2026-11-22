@@ -1800,9 +1800,11 @@ void Api::reconcile()
   Json localization = {{"ready", ready}, {"binding", ready_fresh ? current_binding() : Json(nullptr)},
     {"confidence", nullptr}, {"rtk_mode", nullptr}};
   if (ready_fresh && binding_ && sample.ready->binding == *binding_) {
-    const auto digest = maps_.verified_digest(*binding_);
-    if (!digest.empty()) {
-      localization["map_digest"] = digest;
+    const auto evidence = maps_.archive_evidence(*binding_);
+    if (evidence.revoked) {
+      localization["map_digest_revoked"] = true;
+    } else if (!evidence.digest.empty()) {
+      localization["map_digest"] = evidence.digest;
     }
   }
   const auto & old_control = state_.at("control");

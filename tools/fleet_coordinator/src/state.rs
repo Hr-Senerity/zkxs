@@ -108,6 +108,8 @@ pub struct Member {
     pose: Option<Pose>,
     grid: Value,
     map_digest: Option<String>,
+    #[serde(default)]
+    map_digest_revoked: bool,
     registration: Registration,
     pose_seq: Option<String>,
     pose_sample_unix_ms: Option<u64>,
@@ -152,6 +154,7 @@ impl Member {
             pose: None,
             grid: Value::Null,
             map_digest: None,
+            map_digest_revoked: false,
             registration: Registration::pending(),
             pose_seq: None,
             pose_sample_unix_ms: None,
@@ -238,6 +241,7 @@ impl State {
         // Keep accepted registration snapshots on disk. Grid growth and new live readings
         // can be re-fetched from the vehicle when the authority restarts.
         same_binding
+            && (b["map_digest_revoked"] != true || m.map_digest_revoked)
             && b.get("map_digest")
                 .and_then(Value::as_str)
                 .is_none_or(|v| Some(v) == m.map_digest.as_deref())
@@ -286,6 +290,47 @@ impl State {
             }
         }
     }
+    fn revoke_archive_evidence(&mut self, member: &mut Member) {
+        member.map_digest = None;
+        member.map_digest_revoked = true;
+        member.match_attempt = None;
+        if let Some(anchor) = self.anchor.as_mut().filter(|anchor| {
+            anchor.vehicle_id == member.vehicle_id && anchor.binding == member.binding
+        }) {
+            anchor.map_digest = None;
+            anchor.map_digest_revoked = true;
+        }
+
+        let uses_archive = |m: &Member| {
+            m.registration.status == "VALID"
+                && m.registration.quality["method"] == "archive_identity"
+        };
+        let mark_stale = |m: &mut Member, revision: u64| {
+            m.registration.status = "STALE".into();
+            m.registration.reason = Some("ARCHIVE_EVIDENCE_REVOKED".into());
+            m.registration.transform = None;
+            m.registration.registration_revision = revision.to_string();
+            m.match_attempt = None;
+        };
+        if uses_archive(member) {
+            mark_stale(member, self.revision + 1);
+            self.invalidate(&member.vehicle_id);
+        } else {
+            let mut affected = Vec::new();
+            for other in self.members.values_mut() {
+                if uses_archive(other)
+                    && other.registration.via_vehicle_id.as_deref()
+                        == Some(member.vehicle_id.as_str())
+                {
+                    mark_stale(other, self.revision + 1);
+                    affected.push(other.vehicle_id.clone());
+                }
+            }
+            for id in affected {
+                self.invalidate(&id);
+            }
+        }
+    }
     pub fn member(&mut self, b: &Value) -> Result<Value> {
         self.check_epoch(b)?;
         let name = id(&b["vehicle_id"])?.to_owned();
@@ -293,6 +338,11 @@ impl State {
             .as_bool()
             .ok_or_else(|| err("INVALID_ARGUMENT", "online required"))?;
         let key = binding(&b["binding"])?;
+        let revoke = match b.get("map_digest_revoked") {
+            None | Some(Value::Bool(false)) => false,
+            Some(Value::Bool(true)) if b["map_digest"].is_null() => true,
+            _ => return Err(err("INVALID_ARGUMENT", "invalid archive digest revocation")),
+        };
         if !self.members.contains_key(&name) && self.members.len() >= 32 {
             return Err(err("LIMIT", "32 vehicles per session"));
         }
@@ -302,6 +352,12 @@ impl State {
             .cloned()
             .unwrap_or_else(|| Member::new(&name));
         let changed = online && !key.is_null() && m.binding != key;
+        if revoke && (!online || key["kind"] != "saved_map" || key != m.binding) {
+            return Err(err(
+                "STALE_CONTEXT",
+                "revocation requires the current saved-map binding",
+            ));
+        }
         if changed {
             if m.retired_bindings.contains(&hash(&key.to_string())) {
                 return Err(err(
@@ -322,6 +378,7 @@ impl State {
             m.grid = Value::Null;
             m.pose_seq = None;
             m.map_digest = None;
+            m.map_digest_revoked = false;
             m.binding = key.clone();
         }
         if let Some(blob) = b.get("grid").filter(|v| !v.is_null()) {
@@ -367,7 +424,7 @@ impl State {
                 return Err(err("INVALID_ARGUMENT", "invalid archive digest"));
             }
             let d = d.to_ascii_lowercase();
-            if m.map_digest.as_ref().is_some_and(|old| old != &d) {
+            if m.map_digest_revoked || m.map_digest.as_ref().is_some_and(|old| old != &d) {
                 return Err(err(
                     "STALE_CONTEXT",
                     "archive contents changed within binding",
@@ -404,6 +461,9 @@ impl State {
             m.pose = None;
             m.pose_seq = None;
             m.pose_sample_unix_ms = None
+        }
+        if revoke && !m.map_digest_revoked {
+            self.revoke_archive_evidence(&mut m);
         }
         if changed {
             self.invalidate(&name);

@@ -26,7 +26,12 @@ public:
     std::string_view body) const;
   bool busy() const;
   std::string mode() const;
-  std::string verified_digest(const RosAdapter::Binding & binding) const;
+  struct ArchiveEvidence
+  {
+    std::string digest;
+    bool revoked{};
+  };
+  ArchiveEvidence archive_evidence(const RosAdapter::Binding & binding) const;
   Json list() const;
   Json preview();
   std::shared_ptr<Begin::Response> start(const Begin::Request & request);

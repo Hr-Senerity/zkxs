@@ -8,3 +8,4 @@ zkxs_task_executor/MapJob job
 bool mode_control_supported
 # Digest of the validated, loaded archive bound to this view. Empty for local sessions.
 string map_digest
+bool map_digest_revoked

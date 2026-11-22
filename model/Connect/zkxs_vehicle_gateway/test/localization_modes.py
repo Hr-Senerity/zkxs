@@ -116,7 +116,8 @@ def exercise(base, node, client, identity, vehicle, map_root):
     saved = change('saved_map', 'AWAITING_INITIAL_POSE', map_id='isolated', version='v1')['binding']
     def matches(saved_binding):
         loc = state()['localization']
-        return loc['binding'] == saved_binding and loc.get('map_digest') == digest
+        return (loc['binding'] == saved_binding and loc.get('map_digest') == digest
+                and 'map_digest_revoked' not in loc)
 
     await_value(lambda: matches(saved), 8)
     assert not state()['localization']['ready']
@@ -146,13 +147,17 @@ def exercise(base, node, client, identity, vehicle, map_root):
     assert replaced.result().success
     def replaced_grid():
         loc = state()['localization']
-        return loc['binding'] == imported and 'map_digest' not in loc
+        return (loc['binding'] == imported and 'map_digest' not in loc
+                and loc.get('map_digest_revoked') is True)
     await_value(replaced_grid, 8)
-    print('PASS independently replaced occupancy grid suppressed prior binding digest', flush=True)
+    time.sleep(0.75)
+    assert replaced_grid()
+    print('PASS independent grid replacement explicitly revoked the same binding digest', flush=True)
     change('disabled')
     await_value(lambda: state()['mode'] == 'STANDBY' and state()['localization']['binding'] is None, 8)
     assert state()['health']['navigation'] == 'UNAVAILABLE'
     assert 'map_digest' not in state()['localization']
+    assert 'map_digest_revoked' not in state()['localization']
     print('PASS disable clears active binding and readiness', flush=True)
 
 

@@ -235,6 +235,65 @@ def ambiguity_and_digest(h):
     print("PASS symmetry ambiguity, bounded manual prior, shared verified archive identity")
 
 
+def archive_revocation(h):
+    archived = {"kind": "saved_map", "frame_id": "map", "map_id": "hall",
+                "version": "v1", "coordinate_epoch": "9"}
+    digest = "a" * 64
+
+    def update(name, bind=archived, **fields):
+        return h.member(name, binding=bind, **fields)["registration"]
+
+    def states():
+        return {m["vehicle_id"]: m["registration"] for m in h.call("/snapshot?layers=refs")[0]["view"]["members"]}
+
+    def rejected(name, bind, **fields):
+        reply = h.post("/members", {"vehicle_id": name, "online": True, "binding": bind,
+                                   "pose": None, **fields}, expect=409)
+        assert reply["error"]["code"] == "STALE_CONTEXT"
+
+    h.member("A", preview("A", archived, pose()), binding=archived, map_digest=digest)
+    h.member("B", preview("B", archived, pose()), binding=archived, map_digest=digest)
+    b = h.register("B", binding=archived)["registration"]
+    assert b["quality"]["method"] == "archive_identity" and b["transform"] == pose(), b
+    h.member("C", preview("C", binding("C"), pose()))
+    c = h.register("C", initial=pose())["registration"]
+    assert c["status"] == "VALID" and "score" in c["quality"], c
+    h.member("D", preview("D", binding("D"), pose()))
+    assert h.register("D", via="B", initial=pose())["registration"]["status"] == "VALID"
+
+    assert update("B", pose=None) == b
+    assert update("B", map_digest=None, pose_age_ms=501) == b
+    assert update("B", map_digest=digest) == b
+    stale = update("B", map_digest_revoked=True, pose=None)
+    assert stale["reason"] == "ARCHIVE_EVIDENCE_REVOKED" and stale["transform"] is None
+    assert states()["D"]["reason"] == "REFERENCE_CHANGED" and states()["C"] == c
+    assert update("B", map_digest_revoked=True) == stale
+    rejected("B", archived, map_digest=digest)
+    h.stop()
+    h.start()
+    assert states()["B"] == stale and states()["C"] == c
+    rejected("B", archived, map_digest=digest)
+
+    next_binding = {**archived, "coordinate_epoch": "10"}
+    rejected("B", next_binding, map_digest_revoked=True)
+    update("B", next_binding, map_digest=digest)
+    rejected("B", archived, map_digest_revoked=True)
+    update("A", map_digest=digest)
+    new_b = h.register("B", binding=next_binding)["registration"]
+    assert new_b["quality"]["method"] == "archive_identity"
+    anchor = update("A", map_digest_revoked=True)
+    assert anchor["status"] == "VALID" and anchor["quality"]["method"] == "first_map"
+    assert states()["B"]["reason"] == "ARCHIVE_EVIDENCE_REVOKED" and states()["C"] == c
+    h.post("/registrations/invalidate", {"vehicle_id": "A", "binding": archived,
+          "reference_version": "1", "registration_revision": anchor["registration_revision"],
+          "reason": "DRIFT_CONFIRMED"})
+    update("E", map_digest=digest)
+    result = h.post("/registrations", {"vehicle_id": "E", "via_vehicle_id": "A",
+                                      "binding": archived, "reference_version": "1"}, expect=409)
+    assert result["error"]["code"] == "NOT_READY"
+    print("PASS same-archive A/B, omission and null, member and anchor revocation, dependent-only invalidation, replay and restart")
+
+
 def verify_bandwidth(h):
     # Deterministic synthetic occupancy load. This measures wire sizes, not a real LiDAR site's occupancy entropy.
     for name in ("A","B"):
@@ -272,6 +331,12 @@ if __name__=="__main__":
         h=Harness(args.exe.resolve(),tmp)
         try:
             ambiguity_and_digest(h)
+        finally:
+            h.stop()
+    with tempfile.TemporaryDirectory() as tmp:
+        h=Harness(args.exe.resolve(),tmp)
+        try:
+            archive_revocation(h)
         finally:
             h.stop()
     with tempfile.TemporaryDirectory() as tmp:

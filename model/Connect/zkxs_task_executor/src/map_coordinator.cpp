@@ -146,6 +146,11 @@ struct MapCoordinator::Impl
         if (message->header.frame_id == "map" &&
           (binding.kind != Binding::LOCALIZATION_SESSION || ns(message->header.stamp) > map_after))
         {
+          if (binding.kind == Binding::SAVED_MAP && !map_digest.empty() &&
+            ns(message->info.map_load_time) != map_after)
+          {
+            map_digest_revoked = true;
+          }
           grid = std::move(message);
         }
       });
@@ -486,6 +491,7 @@ struct MapCoordinator::Impl
           binding.map_id = value->map_id;
           binding.version = value->version;
           map_digest = loaded->map_digest;
+          map_digest_revoked = grid && ns(grid->info.map_load_time) != activation_stamp;
           map_after = activation_stamp;
           status.binding = binding;
         } else {
@@ -553,6 +559,7 @@ struct MapCoordinator::Impl
   bool running{}, localized{}, session_closed{}, managed_session{};
   std::string active_mode;
   std::string map_digest;
+  bool map_digest_revoked{};
   Binding binding;
   msg::Readiness::ConstSharedPtr session_ready;
   Grid::ConstSharedPtr grid;
@@ -665,6 +672,7 @@ std::string MapCoordinator::begin(const msg::MapJob & job)
       ++impl_->binding.coordinate_epoch;
       if (load_job || mode_job) {
         impl_->map_digest.clear();
+        impl_->map_digest_revoked = false;
         impl_->session_closed = true;
         impl_->managed_session = mode_job;
         impl_->session_ready.reset();
@@ -695,10 +703,13 @@ msg::Readiness MapCoordinator::publish()
   msg::MapView view;
   view.stamp = ready.stamp;
   view.binding = impl_->binding;
-  if (!impl_->running && view.binding.kind == Binding::SAVED_MAP && impl_->grid &&
-    ns(impl_->grid->info.map_load_time) == impl_->map_after)
-  {
-    view.map_digest = impl_->map_digest;
+  if (!impl_->running && view.binding.kind == Binding::SAVED_MAP) {
+    view.map_digest_revoked = impl_->map_digest_revoked;
+    if (!view.map_digest_revoked && impl_->grid &&
+      ns(impl_->grid->info.map_load_time) == impl_->map_after)
+    {
+      view.map_digest = impl_->map_digest;
+    }
   }
   view.busy = impl_->running;
   view.mode_control_supported = impl_->mode_services_ready();
