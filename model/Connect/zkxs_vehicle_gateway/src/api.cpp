@@ -256,7 +256,7 @@ double finite(const Json & object, const char * key)
 
 Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
   std::string vehicle, std::string name, std::string fingerprint)
-: vehicle_id(std::move(vehicle)), ros_(ros), store_(directory), name_(std::move(name)),
+: vehicle_id(std::move(vehicle)), ros_(ros), store_(directory), maps_(ros), media_(ros), name_(std::move(name)),
   fingerprint_(std::move(fingerprint)), epoch_(uuid())
 {
   if (!identifier(vehicle_id) || name_.empty() || name_.size() > 64) {
@@ -278,8 +278,9 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
   set_counter("control_revision", control_revision_);
   tx.commit();
   state_ = {{"capabilities", {{"navigate_to_pose", true}, {"estop_reset", true},
-      {"task_resume", true}, {"map_preview", false},
-      {"media_profiles", Json::array()}}},
+      {"task_resume", true}, {"map_preview", maps_.enabled()},
+      {"map_management", maps_.enabled()}, {"initial_pose", maps_.enabled()},
+      {"media_profiles", media_.profiles()}}},
     {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}};
   tick();
 }
@@ -317,7 +318,7 @@ Reply Api::error(const std::string & code, const std::string & id, Json details)
 }
 
 Reply Api::http(std::string_view method, const std::string & path,
-  std::string_view authorization, std::string_view body)
+  std::string_view authorization, std::string_view body, std::string_view etag)
 {
   Json parsed = Json::object();
   try {
@@ -327,7 +328,7 @@ Reply Api::http(std::string_view method, const std::string & path,
         return error("INVALID_ARGUMENT");
       }
     }
-    return dispatch(method, path, authorization, parsed);
+    return dispatch(method, path, authorization, parsed, etag);
   } catch (const Json::exception &) {
     return error("INVALID_ARGUMENT");
   } catch (const std::invalid_argument &) {
@@ -339,7 +340,7 @@ Reply Api::http(std::string_view method, const std::string & path,
 }
 
 Reply Api::dispatch(std::string_view method, const std::string & target,
-  std::string_view authorization, const Json & body)
+  std::string_view authorization, const Json & body, std::string_view etag)
 {
   if (!target.starts_with("/api/v1/") || target.size() > 256) {
     return error("NOT_FOUND");
@@ -357,14 +358,38 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
   if (method == "POST") {
     return write(path, body, token);
   }
+  std::optional<Actor> actor;
   {
     std::lock_guard lock(mutex_);
-    if (!authenticate(token)) {
+    actor = authenticate(token);
+    if (!actor) {
       return error("UNAUTHORIZED");
     }
     if (method == "GET" && path == "/state") {
       return {200, snapshot()};
     }
+    if (method == "GET" && maps_.enabled() && path.starts_with("/jobs/")) {
+      sync_job();
+      const auto job_id = operation_id(path, "/jobs/", "");
+      const auto value = store_.one("SELECT body FROM jobs WHERE id=?", {job_id});
+      if (!value) {
+        return error("NOT_FOUND");
+      }
+      auto job = Json::parse(value->front());
+      if ((job["status"] == "ACCEPTED" || job["status"] == "RUNNING") &&
+        (last_job_.is_null() || last_job_["job_id"] != job_id))
+      {
+        job["status"] = "FAILED";
+        job["error"] = {{"code","INTERRUPTED"},{"message","Gateway restarted"},{"retryable",false}};
+      }
+      return {200,{{"vehicle_id",vehicle_id},{"job",std::move(job)}}};
+    }
+  }
+  if (method == "GET" && maps_.enabled() && path == "/maps") {
+    return {200,{{"vehicle_id",vehicle_id},{"maps",maps_.list()}}};
+  }
+  if (method == "GET" && maps_.enabled() && path == "/map/preview") {
+    return map_preview(*actor, etag);
   }
   if (method == "GET" && path.starts_with("/tasks/")) {
     return get_task(operation_id(path, "/tasks/", ""));
@@ -438,6 +463,9 @@ Reply Api::install_session(const Actor & actor)
     {actor.principal, sha256(access), sha256(refresh), std::to_string(now + access_seconds),
       std::to_string(now + refresh_seconds)});
   auto permissions = Json::array({"state:read"});
+  if (maps_.enabled() || !media_.profiles().empty()) {
+    permissions.push_back("preview:read");
+  }
   if (actor.role == "operator") {
     permissions.push_back("task:write");
     if (actor.estop_reset) {
@@ -481,7 +509,9 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   const bool is_task = path == "/tasks" ||
     (path.starts_with("/tasks/") && (path.ends_with("/cancel") || path.ends_with("/resume")));
   const bool is_reset = path == reset_path;
-  if (!is_lease && !is_task && !is_reset) {
+  const bool is_map = maps_.enabled() &&
+    (path == "/maps/load" || path == "/maps/save" || path == "/localization/initial_pose");
+  if (!is_lease && !is_task && !is_reset && !is_map) {
     return error("NOT_FOUND", id);
   }
   if (is_reset && !actor->estop_reset) {
@@ -528,6 +558,9 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   }
   if (is_reset) {
     return reset_write(lock, body, *actor, id, digest, expected, prior);
+  }
+  if (is_map) {
+    return map_write(path, body, *actor, id, digest, expected);
   }
   return task_write(lock, path, body, *actor, id, digest, expected, prior);
 }
@@ -610,6 +643,9 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
     return error("LEASE_EXPIRED", id);
   }
   if (submitting) {
+    if (!prior && maps_.enabled() && maps_.busy()) {
+      return error("NOT_READY", id);
+    }
     if (string(body, "type") != "navigate_to_pose") {
       return error("INVALID_ARGUMENT", id);
     }
@@ -745,6 +781,268 @@ Reply Api::reset_write(std::unique_lock<std::mutex> & lock, const Json & body, c
   return reply;
 }
 
+Reply Api::map_write(const std::string & path, const Json & body, const Actor & actor,
+  const std::string & id, const std::string & digest, std::uint64_t expected)
+{
+  if (!held(actor,body)) {
+    return error("LEASE_EXPIRED",id);
+  }
+  if (expected != control_revision_) {
+    return error("STALE_REVISION",id,{{"control",control()}});
+  }
+  sync_job();
+  if (maps_.busy() || !state_.at("active_task").is_null()) {
+    return error("TASK_BUSY",id);
+  }
+  const bool initial = path == "/localization/initial_pose";
+  const bool load = path == "/maps/load";
+  Json job = {{"job_id",uuid()},{"type",initial ? "initial_pose" : load ? "map_load" : "map_save"},
+    {"status","ACCEPTED"},{"stage","QUEUED"},{"error",nullptr}};
+  if (initial) {
+    auto supplied = parse_binding(body.at("binding"));
+    if (binding_) {
+      supplied.coordinate_epoch = binding_->coordinate_epoch;
+    }
+    const auto & pose = body.at("pose");
+    if (!binding_ || public_binding(supplied) != current_binding() ||
+      binding_->kind != Binding::SAVED_MAP)
+    {
+      return error("MAP_BINDING_MISMATCH",id,{{"current_binding",current_binding()}});
+    }
+    const auto yaw = finite(pose,"yaw_rad");
+    if (pose.size() != 3 || yaw < -std::numbers::pi || yaw >= std::numbers::pi) {
+      return error("INVALID_ARGUMENT",id);
+    }
+    job["binding"] = current_binding();
+    job["pose"] = {{"x_m",finite(pose,"x_m")},{"y_m",finite(pose,"y_m")},{"yaw_rad",yaw}};
+  } else {
+    const auto map_id = string(body,"map_id");
+    const auto version = string(body,"version");
+    const auto valid = [](std::string_view key) {
+        return identifier(key) && key.find('.') == std::string_view::npos;
+      };
+    if (!valid(map_id) || !valid(version)) {
+      return error("INVALID_ARGUMENT",id);
+    }
+    Json item = {{"map_id",map_id},{"version",version}};
+    const auto known = maps_.list();
+    const bool exists = std::ranges::find(known,item) != known.end();
+    if (load && !exists) {
+      return error("NOT_FOUND",id);
+    }
+    if (!load && exists) {
+      return error("MAP_VERSION_EXISTS",id);
+    }
+    if (!load && !maps_.grid()) {
+      return error("NOT_READY",id);
+    }
+    job.update(item);
+  }
+  Reply reply{202,{{"vehicle_id",vehicle_id},{"job",job}}};
+  const auto job_id = job.at("job_id").get<std::string>();
+  const auto created = std::to_string(seconds_now());
+  Transaction tx(store_);
+  store_.execute("DELETE FROM jobs WHERE created<=?",{std::to_string(seconds_now()-request_window)});
+  store_.execute("INSERT INTO jobs VALUES (?,?,?)",{job_id,job.dump(),created});
+  store_.execute("INSERT INTO requests VALUES (?,?,?,'job',202,?,?)",
+    {actor.principal,id,digest,reply.body.dump(),created});
+  tx.commit();
+  maps_.start(job);
+  ros_.publish_readiness(maps_.readiness());
+  read_binding(ros_.sample());
+  return reply;
+}
+
+void Api::sync_job()
+{
+  auto job = maps_.job();
+  if (!job.is_null() && job != last_job_) {
+    store_.execute("UPDATE jobs SET body=? WHERE id=?",
+      {job.dump(),job.at("job_id").get<std::string>()});
+    last_job_ = std::move(job);
+  }
+}
+
+bool Api::consume_media(const std::string & principal, std::size_t count)
+{
+  const auto now = Clock::now();
+  auto & peer = budgets_[principal];
+  for (auto * bucket : {&peer,&vehicle_budget_}) {
+    if (now - bucket->since >= 1s) {
+      bucket->since = now;
+      bucket->bytes = 0;
+    }
+  }
+  if (peer.bytes + count > 625000 || vehicle_budget_.bytes + count > 1250000) {
+    return false;
+  }
+  peer.bytes += count;
+  vehicle_budget_.bytes += count;
+  return true;
+}
+
+Reply Api::map_preview(const Actor & actor, std::string_view etag)
+{
+  {
+    std::lock_guard lock(mutex_);
+    auto & limit = budgets_[actor.principal];
+    const auto now = Clock::now();
+    if (now - limit.map_request < 1s) {
+      return error("QUOTA_EXCEEDED");
+    }
+    limit.map_request = now;
+  }
+  auto data = maps_.preview();
+  if (data.is_null()) {
+    return {204,nullptr};
+  }
+  data["vehicle_id"] = vehicle_id;
+  const auto serialized = data.dump();
+  const auto tag = '"' + sha256(serialized) + '"';
+  if (etag == tag) {
+    return {304,nullptr,tag};
+  }
+  std::lock_guard lock(mutex_);
+  if (!consume_media(actor.principal,serialized.size())) {
+    return error("QUOTA_EXCEEDED");
+  }
+  return {200,std::move(data),tag};
+}
+
+Json Api::open_media(Stream & stream, const Json & object)
+{
+  std::lock_guard lock(mutex_);
+  try {
+    if (string(object,"type") != "auth" || string(object,"vehicle_id") != vehicle_id ||
+      object.contains("after"))
+    {
+      return error("UNAUTHORIZED").body;
+    }
+    const auto access = string(object,"access_token");
+    if (!secret(access,64)) {
+      return error("UNAUTHORIZED").body;
+    }
+    stream.token_hash = sha256(access);
+    auto actor = authenticate(stream.token_hash);
+    if (!actor || media_.profiles().empty()) {
+      return error(actor ? "FORBIDDEN" : "UNAUTHORIZED").body;
+    }
+    if (media_peers_.size() >= 2 || media_peers_.contains(actor->principal)) {
+      return error("QUOTA_EXCEEDED").body;
+    }
+    media_peers_.emplace(actor->principal,true);
+    stream.media_principal = actor->principal;
+    return {{"type","ready"},{"vehicle_id",vehicle_id},{"epoch",epoch_}};
+  } catch (const std::exception &) {
+    return error("UNAUTHORIZED").body;
+  }
+}
+
+Json Api::media_command(Stream & stream, const Json & object)
+{
+  std::lock_guard lock(mutex_);
+  std::string id;
+  try {
+    id = request_id(object);
+    if (stream.media_principal.empty() || !authenticate(stream.token_hash)) {
+      return error("UNAUTHORIZED",id).body;
+    }
+    const auto type = string(object,"type");
+    if (type == "unsubscribe") {
+      const auto sub_id = string(object,"subscription_id");
+      for (std::size_t i=0; i<stream.media_subscriptions.size(); ++i) {
+        auto & sub = stream.media_subscriptions[i];
+        if (sub.id == sub_id) {
+          sub = {};
+          media_.release(i);
+          return {{"type","unsubscribed"},{"vehicle_id",vehicle_id},{"request_id",id},
+            {"subscription_id",sub_id}};
+        }
+      }
+      return error("NOT_FOUND",id).body;
+    }
+    if (type == "subscribe") {
+      const auto name = string(object,"stream_id");
+      const auto level = string(object,"profile");
+      const auto profiles = media_.profiles();
+      for (std::size_t i=0; i<profiles.size(); ++i) {
+        const auto & profile = profiles[i];
+        if (profile["stream_id"] == name && profile["profile"] == level) {
+          auto & sub = stream.media_subscriptions[i];
+          if (sub.id.empty()) {
+            media_.retain(i);
+            sub.id = uuid();
+          }
+          auto actual = profile;
+          for (const auto * key : {"stream_id","stream","profile","encoding","source"}) {
+            actual.erase(key);
+          }
+          return {{"type","subscribed"},{"vehicle_id",vehicle_id},{"request_id",id},
+            {"subscription_id",sub.id},{"stream_id",name},{"stream",profile["stream"]},
+            {"profile",level},{"actual",std::move(actual)}};
+        }
+      }
+      return error("UNSUPPORTED_PROFILE",id).body;
+    }
+  } catch (const std::exception &) {
+    return error("INVALID_ARGUMENT",id).body;
+  }
+  return error("INVALID_ARGUMENT",id).body;
+}
+
+std::string Api::media_frame(Stream & stream)
+{
+  std::lock_guard lock(mutex_);
+  const auto profiles = media_.profiles();
+  for (std::size_t pass=0; pass<profiles.size(); ++pass) {
+    const auto i = stream.next_media++ % profiles.size();
+    auto & sub = stream.media_subscriptions[i];
+    if (sub.id.empty()) {
+      continue;
+    }
+    const auto frame = media_.frame(i);
+    if (!frame || frame->sequence <= sub.last) {
+      continue;
+    }
+    sub.last = frame->sequence;
+    auto header = frame->header;
+    const auto & profile = profiles[i];
+    header.update(Json{{"vehicle_id",vehicle_id},{"subscription_id",sub.id},
+      {"stream_id",profile["stream_id"]},{"stream",profile["stream"]},
+      {"profile",profile["profile"]},{"encoding",profile["encoding"]},
+      {"frame_seq",std::to_string(++sub.sequence)},{"payload_bytes",frame->payload.size()}});
+    const auto serialized = header.dump();
+    const auto n = serialized.size();
+    if (n > 2048 || !consume_media(stream.media_principal,4+n+frame->payload.size())) {
+      continue;
+    }
+    std::string packet;
+    for (const auto shift : {24,16,8,0}) {
+      packet += static_cast<char>((n >> shift)&255);
+    }
+    packet += serialized;
+    packet += frame->payload;
+    return packet;
+  }
+  return {};
+}
+
+void Api::close_media(Stream & stream)
+{
+  std::lock_guard lock(mutex_);
+  if (stream.media_principal.empty()) {
+    return;
+  }
+  for (std::size_t i=0; i<stream.media_subscriptions.size(); ++i) {
+    if (!stream.media_subscriptions[i].id.empty()) {
+      media_.release(i);
+      stream.media_subscriptions[i] = {};
+    }
+  }
+  media_peers_.erase(stream.media_principal);
+  stream.media_principal.clear();
+}
+
 void Api::expire()
 {
   if (!lease_) {
@@ -843,6 +1141,10 @@ Json Api::update_safety(const RosAdapter::State & sample)
 
 void Api::reconcile()
 {
+  if (maps_.enabled()) {
+    ros_.publish_readiness(maps_.readiness());
+    sync_job();
+  }
   auto sample = ros_.sample(true);
   read_binding(sample);
   expire();
@@ -867,7 +1169,7 @@ void Api::reconcile()
     replace["control"] = control();
   }
   const Json next = {{"localization", localization}, {"safety", safety},
-        {"mode", ready ? "LOCALIZING" : "STANDBY"},
+        {"mode", maps_.enabled() ? maps_.mode() : ready ? "LOCALIZING" : "STANDBY"},
         {"health", {{"navigation", navigation ? "READY" : "UNAVAILABLE"},
           {"localization", ready ? "READY" : "UNAVAILABLE"},
           {"drive", !safe_fresh ? "UNKNOWN" : sample.drive->healthy ? "READY" : "DEGRADED"},

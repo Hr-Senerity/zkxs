@@ -87,6 +87,8 @@ Store::Store(const std::filesystem::path & directory)
   execute("CREATE TABLE IF NOT EXISTS requests (principal TEXT NOT NULL, id TEXT NOT NULL, "
     "digest TEXT NOT NULL, intent TEXT NOT NULL, status INTEGER NOT NULL, response TEXT NOT NULL, "
     "created INTEGER NOT NULL, PRIMARY KEY(principal,id))");
+  execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, body TEXT NOT NULL, "
+    "created INTEGER NOT NULL)");
 }
 
 Store::~Store() = default;

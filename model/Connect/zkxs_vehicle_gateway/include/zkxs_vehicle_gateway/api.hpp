@@ -4,11 +4,15 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <array>
+#include <unordered_map>
 
 #include <nlohmann/json.hpp>
 
 #include "zkxs_vehicle_gateway/ros_adapter.hpp"
 #include "zkxs_vehicle_gateway/store.hpp"
+#include "zkxs_vehicle_gateway/maps.hpp"
+#include "zkxs_vehicle_gateway/media.hpp"
 
 namespace zkxs_vehicle_gateway
 {
@@ -18,6 +22,7 @@ struct Reply
 {
   unsigned status;
   Json body;
+  std::string etag{};
 };
 
 class Api
@@ -27,17 +32,29 @@ public:
     std::string vehicle, std::string name, std::string fingerprint);
 
   Reply http(std::string_view method, const std::string & path,
-    std::string_view authorization, std::string_view body);
+    std::string_view authorization, std::string_view body, std::string_view etag = {});
 
   struct Stream
   {
+    struct Subscription
+    {
+      std::string id;
+      std::uint64_t last{}, sequence{};
+    };
     std::string token_hash;
     std::string epoch;
     std::uint64_t revision{};
     std::optional<std::uint64_t> pose_seq, speed_seq;
+    std::string media_principal;
+    std::array<Subscription,3> media_subscriptions;
+    std::size_t next_media{};
   };
 
   Json open(Stream & stream, const Json & object);
+  Json open_media(Stream & stream, const Json & object);
+  Json media_command(Stream & stream, const Json & object);
+  std::string media_frame(Stream & stream);
+  void close_media(Stream & stream);
   std::vector<Json> events(Stream & stream);
   bool valid(const Stream & stream);
   std::string server_time() const;
@@ -66,7 +83,7 @@ private:
   };
 
   Reply dispatch(std::string_view method, const std::string & path,
-    std::string_view authorization, const Json & body);
+    std::string_view authorization, const Json & body, std::string_view etag);
   Reply error(const std::string & code, const std::string & id = {}, Json details = Json::object());
   Reply pair(const Json & body);
   Reply refresh(const Json & body);
@@ -79,6 +96,11 @@ private:
     const Json & body, const Actor & actor, const std::string & id,
     const std::string & digest, std::uint64_t expected, const std::optional<Store::Row> & prior);
   Reply get_task(const std::string & id);
+  Reply map_write(const std::string & path, const Json & body, const Actor & actor,
+    const std::string & id, const std::string & digest, std::uint64_t expected);
+  Reply map_preview(const Actor & actor, std::string_view etag);
+  void sync_job();
+  bool consume_media(const std::string & principal, std::size_t bytes);
   Reply reset_write(std::unique_lock<std::mutex> & lock, const Json & body, const Actor & actor,
     const std::string & id, const std::string & digest, std::uint64_t expected,
     const std::optional<Store::Row> & prior);
@@ -100,6 +122,8 @@ private:
 
   RosAdapter & ros_;
   Store store_;
+  VehicleMaps maps_;
+  VehicleMedia media_;
   const std::string name_, fingerprint_;
   std::mutex mutex_, writes_;
   std::optional<Lease> lease_;
@@ -115,5 +139,14 @@ private:
   Clock::time_point next_lease_{}, next_samples_{};
   bool fault_{false};
   bool binding_changed_{false};
+  struct Budget
+  {
+    Clock::time_point since{}, map_request{};
+    std::size_t bytes{};
+  };
+  Budget vehicle_budget_;
+  std::unordered_map<std::string,Budget> budgets_;
+  std::unordered_map<std::string,bool> media_peers_;
+  Json last_job_;
 };
 }

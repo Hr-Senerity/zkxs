@@ -44,8 +44,11 @@ struct Admission
 
 struct Wss : std::enable_shared_from_this<Wss>
 {
-  Wss(Tls stream, std::unique_ptr<Admission> slot, Api & api)
-  : socket(std::move(stream)), timer(socket.get_executor()), slot(std::move(slot)), api(api) {}
+  Wss(Tls stream, std::unique_ptr<Admission> slot, Api & api, bool media)
+  : socket(std::move(stream)), timer(socket.get_executor()), slot(std::move(slot)), api(api),
+    media(media) {}
+
+  ~Wss() {if (media) {api.close_media(cursor);}}
 
   void start(Request message)
   {
@@ -82,13 +85,16 @@ struct Wss : std::enable_shared_from_this<Wss>
         auto data = Json::parse(beast::buffers_to_string(self->input.data()), nullptr, false);
         self->input.consume(self->input.size());
         if (!self->authenticated) {
-          auto reply = self->api.open(self->cursor, data);
+          auto reply = self->media ? self->api.open_media(self->cursor, data) :
+            self->api.open(self->cursor, data);
           self->authenticated = reply.value("type", "") == "ready";
           self->finish = !self->authenticated;
           self->enqueue(std::move(reply));
           self->pong_at = std::chrono::steady_clock::now();
         } else if (data.is_object() && data.contains("type") && data.at("type") == "pong") {
           self->pong_at = std::chrono::steady_clock::now();
+        } else if (self->media) {
+          self->enqueue(self->api.media_command(self->cursor, data));
         } else {
           self->abort();
           return;
@@ -128,7 +134,13 @@ struct Wss : std::enable_shared_from_this<Wss>
         enqueue({{"type", "heartbeat"}, {"vehicle_id", api.vehicle_id},
           {"server_at", api.server_time()}});
       }
-      if (queue.size() <= 32) {
+      if (media && queue.empty()) {
+        auto frame = api.media_frame(cursor);
+        if (!frame.empty()) {
+          queue.emplace_back(std::move(frame), false);
+          write();
+        }
+      } else if (!media && queue.size() <= 32) {
         for (auto & event : api.events(cursor)) {
           if (event.at("type") == "resync_required") {
             finish = true;
@@ -151,7 +163,7 @@ struct Wss : std::enable_shared_from_this<Wss>
       abort();
       return;
     }
-    queue.push_back(event.dump());
+    queue.emplace_back(event.dump(), true);
     if (!writing) {
       write();
     }
@@ -161,7 +173,8 @@ struct Wss : std::enable_shared_from_this<Wss>
   {
     writing = true;
     write_at = std::chrono::steady_clock::now();
-    socket.async_write(net::buffer(queue.front()),
+    socket.text(queue.front().second);
+    socket.async_write(net::buffer(queue.front().first),
       [self = shared_from_this()](Error error, std::size_t) {
         if (error) {
           self->abort();
@@ -181,6 +194,9 @@ struct Wss : std::enable_shared_from_this<Wss>
   void abort()
   {
     if (!std::exchange(closed, true)) {
+      if (media) {
+        api.close_media(cursor);
+      }
       timer.cancel();
       Error ignored;
       beast::get_lowest_layer(socket).socket().close(ignored);
@@ -194,9 +210,10 @@ struct Wss : std::enable_shared_from_this<Wss>
   Request request;
   Api::Stream cursor;
   beast::flat_buffer input;
-  std::deque<std::string> queue;
+  std::deque<std::pair<std::string,bool>> queue;
   std::chrono::steady_clock::time_point pong_at, next_heartbeat, write_at;
   bool writing{}, authenticated{}, finish{}, closed{};
+  const bool media;
 };
 
 struct Https : std::enable_shared_from_this<Https>
@@ -231,9 +248,10 @@ struct Https : std::enable_shared_from_this<Https>
 
   void request(Request message)
   {
-    if (ws::is_upgrade(message) && message.target() == "/api/v1/events") {
+    const bool media = message.target() == "/api/v1/media";
+    if (ws::is_upgrade(message) && (message.target() == "/api/v1/events" || media)) {
       if (input.size() == 0) {
-        std::make_shared<Wss>(std::move(stream), std::move(slot), api)->start(std::move(message));
+        std::make_shared<Wss>(std::move(stream), std::move(slot), api, media)->start(std::move(message));
       }
       return;
     }
@@ -241,27 +259,34 @@ struct Https : std::enable_shared_from_this<Https>
     net::post(workers, [self = shared_from_this(), executor, message = std::move(message)] {
         const auto method = message.method_string();
         const auto auth = message[http::field::authorization];
+        const auto etag = message[http::field::if_none_match];
         auto response = self->api.http(std::string_view(method.data(), method.size()),
-          std::string(message.target()), std::string_view(auth.data(), auth.size()), message.body());
+          std::string(message.target()), std::string_view(auth.data(), auth.size()), message.body(),
+          std::string_view(etag.data(),etag.size()));
         net::post(executor,
-          [self, status = response.status, body = std::move(response.body),
+          [self, response = std::move(response),
           keep = message.keep_alive(), version = message.version()]() mutable {
-            self->respond(status, std::move(body), keep, version);
+            self->respond(std::move(response), keep, version);
           });
       });
   }
 
-  void respond(unsigned status, Json body, bool keep, unsigned version)
+  void respond(Reply reply, bool keep, unsigned version)
   {
-    response.emplace(static_cast<http::status>(status), version);
+    response.emplace(static_cast<http::status>(reply.status), version);
     response->set(http::field::content_type, "application/json");
     response->set(http::field::cache_control, "no-store");
     response->set(http::field::server, "zkxs-vehicle-gateway");
-    if (status == 401) {
+    if (!reply.etag.empty()) {
+      response->set(http::field::etag, reply.etag);
+    }
+    if (reply.status == 401) {
       response->set(http::field::www_authenticate, "Bearer");
     }
     response->keep_alive(keep);
-    response->body() = body.dump();
+    if (reply.status != 204 && reply.status != 304) {
+      response->body() = reply.body.dump();
+    }
     response->prepare_payload();
     beast::get_lowest_layer(stream).expires_after(4s);
     http::async_write(stream, *response, [self = shared_from_this(), keep](Error error, std::size_t) {

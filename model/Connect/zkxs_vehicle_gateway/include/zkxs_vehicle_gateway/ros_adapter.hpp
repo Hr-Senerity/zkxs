@@ -5,6 +5,7 @@
 #include <optional>
 
 #include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <zkxs_task_executor/msg/control_lease.hpp>
 #include <zkxs_task_executor/msg/readiness.hpp>
@@ -49,6 +50,7 @@ public:
   State sample(bool drain_updates = false);
   std::optional<std::int64_t> age_ms(const builtin_interfaces::msg::Time & stamp);
   void publish_lease(Lease lease);
+  void publish_readiness(Ready ready);
   std::shared_ptr<Mutate::Response> mutate(const Mutate::Request & request);
   std::shared_ptr<Get::Response> get(const std::string & vehicle_id, const std::string & task_id);
   bool mutate_ready() const;
@@ -64,6 +66,7 @@ private:
   rclcpp::Subscription<Odom>::SharedPtr odom_, pose_;
   rclcpp::Subscription<TaskView>::SharedPtr task_;
   rclcpp::Publisher<Lease>::SharedPtr leases_;
+  rclcpp::Publisher<Ready>::SharedPtr ready_output_;
   rclcpp::Client<Mutate>::SharedPtr mutate_;
   rclcpp::Client<Get>::SharedPtr get_;
   rclcpp::Client<Reset>::SharedPtr reset_;

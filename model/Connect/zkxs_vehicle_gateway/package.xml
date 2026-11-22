@@ -8,6 +8,14 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>rclcpp</depend>
   <depend>nav_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>map_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>tf2_ros</depend>
+  <depend>mola_msgs</depend>
+  <depend>zkxs_mola_grid</depend>
+  <depend>libopencv-dev</depend>
+  <depend>libzstd-dev</depend>
   <depend>zkxs_task_executor</depend>
   <depend>zkxs_velocity_arbiter</depend>
   <depend>boost</depend>

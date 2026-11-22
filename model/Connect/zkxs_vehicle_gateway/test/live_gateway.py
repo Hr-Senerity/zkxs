@@ -222,7 +222,8 @@ def test(client, identity, args, sim, gateway):
     assert client.request('POST', '/control/leases', 403,
         write(denied['control']['revision']), observer)['error']['code'] == 'FORBIDDEN'
     assert denied['capabilities'] == {'navigate_to_pose': True, 'map_preview': False,
-                                      'media_profiles': [], 'estop_reset': True, 'task_resume': True}
+                                      'media_profiles': [], 'estop_reset': True, 'task_resume': True,
+                                      'map_management': False, 'initial_pose': False}
     refresh = {'vehicle_id': vehicle, 'refresh_token': a_session['refresh_token']}
     a = client.request('POST', '/session/refresh', 200, refresh)['access_token']
     client.request('POST', '/session/refresh', 401, refresh)
