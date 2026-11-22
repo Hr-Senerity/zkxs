@@ -120,10 +120,10 @@ def exercise(client, directory, fixture):
     def state():
         return client.request('GET', '/state', 200, token=read)
 
-    def post(path, status, revision=None, token=write, **fields):
+    def post(uri, status, revision=None, token=write, **fields):
         body = dict(vehicle_id='zkxs-motion-test', request_id=str(uuid.uuid4()),
                     expected_revision=revision or state()['control']['revision'], **lease, **fields)
-        return client.request('POST', path, status, body, token)
+        return client.request('POST', uri, status, body, token)
 
     def lease_fields(reply):
         return {key: reply[key] for key in ('lease_id', 'lease_epoch')}

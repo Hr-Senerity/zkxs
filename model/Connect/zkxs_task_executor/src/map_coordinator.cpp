@@ -251,6 +251,12 @@ struct MapCoordinator::Impl
     }
   }
 
+  bool mode_services_ready() const
+  {
+    return mode_control && mode->service_is_ready() && mode_get->service_is_ready() &&
+           new_grid->service_is_ready() && pause_grid->service_is_ready() && load->service_is_ready();
+  }
+
   void confirm_mode(std::stop_token stop, bool active, bool mapping, bool simplemap)
   {
     wait(stop, 5s, [this, stop, active, mapping, simplemap] {
@@ -489,6 +495,10 @@ struct MapCoordinator::Impl
     } catch (const std::exception & exception) {
       outcome = "FAILED";
       error = exception.what();
+      if (mode_job) {
+        RCLCPP_WARN(ros.get_logger(), "Localization mode job %s failed at %s: %s",
+          work.requested_mode.c_str(), status.stage.c_str(), error.c_str());
+      }
       if (mode_job && !stop.stop_requested()) {
         try {
           configure(stop, "  active: false\n  mapping_enabled: false\n  generate_simplemap: false\n");
@@ -589,6 +599,9 @@ std::string MapCoordinator::begin(const msg::MapJob & job)
       if (!impl_->mode_control) {
         return "FEATURE_DISABLED";
       }
+      if (!impl_->mode_services_ready()) {
+        return "NOT_READY";
+      }
       if (job.requested_mode != "mapping" && job.requested_mode != "localization_session" &&
         job.requested_mode != "saved_map" && job.requested_mode != "disabled")
       {
@@ -667,7 +680,7 @@ msg::Readiness MapCoordinator::publish()
   view.stamp = ready.stamp;
   view.binding = impl_->binding;
   view.busy = impl_->running;
-  view.mode_control_supported = impl_->mode_control;
+  view.mode_control_supported = impl_->mode_services_ready();
   view.mode = impl_->running ? "SWITCHING" :
     (impl_->active_mode == "mapping" ? "MAPPING" :
     (impl_->localized || impl_->live_session_locked()) ? "LOCALIZING" : "STANDBY");
