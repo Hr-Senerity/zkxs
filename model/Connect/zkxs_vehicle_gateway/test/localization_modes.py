@@ -179,6 +179,7 @@ def main():
     parser.add_argument('--archive-only', action='store_true')
     parser.add_argument('--resume-fixture', action='store_true')
     parser.add_argument('--p1-11', action='store_true')
+    parser.add_argument('--stable-localization', action='store_true')
     parser.add_argument('--fleet-session')
     parser.add_argument('--fleet-publisher')
     parser.add_argument('--fleet-reader', action='append', default=[])
@@ -189,6 +190,8 @@ def main():
     if args.p1_11 and (not args.serve_s or args.archive_only or not args.fixture_guard or
                        not args.vehicle.startswith('zkxs-p1-11-')):
         parser.error('P1-11 serial IO requires the isolated serving options')
+    if args.stable_localization and (not args.p1_11 or args.fixture_map):
+        parser.error('Stable localization requires P1-11 with no archive bootstrap')
     fleet = {}
     if args.fleet_session or args.fleet_publisher or args.fleet_reader:
         if not args.p1_11 or not (args.fleet_session and args.fleet_publisher and args.fleet_reader):
@@ -360,18 +363,22 @@ def main():
                     clear_ack.touch(mode=0o600, exist_ok=True)
 
             node.create_timer(.10, publish_route_obstacles)
-        launch('track_launch', 'date_adapter.launch.py')
-        launch('track_launch', 'mola.launch.py')
-        grid = yaml.safe_load(Path('model/launch/track_launch/robot_core/config/function/mola_grid.yaml').read_text())
-        grid['zkxs_mola_grid']['ros__parameters']['map_root'] = str(map_root)
-        grid_file = directory / 'grid.yaml'
-        grid_file.write_text(yaml.safe_dump(grid))
-        launch('track_launch', 'mola_grid.launch.py', 'params_file:=' + str(grid_file))
+        if args.stable_localization:
+            from p1_11_stable_localization import StableLocalization
+            stable = StableLocalization(node, base, args.vehicle)
+        else:
+            launch('track_launch', 'date_adapter.launch.py')
+            launch('track_launch', 'mola.launch.py')
+            grid = yaml.safe_load(Path('model/launch/track_launch/robot_core/config/function/mola_grid.yaml').read_text())
+            grid['zkxs_mola_grid']['ros__parameters']['map_root'] = str(map_root)
+            grid_file = directory / 'grid.yaml'
+            grid_file.write_text(yaml.safe_dump(grid))
+            launch('track_launch', 'mola_grid.launch.py', 'params_file:=' + str(grid_file))
         launch('track_launch', 'navigation.launch.py', *navigation_parameters)
         launch('zkxs_velocity_arbiter', 'velocity_arbiter.launch.py')
         launch('zkxs_task_executor', 'task_executor.launch.py', config('zkxs_task_executor',
                vehicle_id=args.vehicle, state_file=str(directory / 'task.cbor'),
-               enable_map_management=True, enable_localization_mode_control=True,
+               enable_map_management=True, enable_localization_mode_control=not args.stable_localization,
                enable_follow_path=True, enable_fleet_follow=bool(fleet), enable_teleop=True, map_root=str(map_root),
                teleop_guard_from_costmap=not args.fixture_guard))
         client = gateway(True)
@@ -381,7 +388,11 @@ def main():
             exercise(base, node, client, identity, args.vehicle, map_root)
             return
         if args.p1_11:
-            initialize_map(client, identity, base, args.vehicle, create_map=args.fixture_map is None)
+            if args.stable_localization:
+                base.wait(lambda: stable.navigation_ready, 45, 'Synthetic localization / real Nav2 readiness')
+                print('P111_STABLE_LOCALIZATION synthetic_pose_grid_cloud real_coordinator_nav2_serial', flush=True)
+            else:
+                initialize_map(client, identity, base, args.vehicle, create_map=args.fixture_map is None)
             print(f'P111_READY vehicle={args.vehicle} port={args.port}', flush=True)
         deadline = time.monotonic() + args.serve_s
         while not stopping and time.monotonic() < deadline:
