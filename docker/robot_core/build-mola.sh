@@ -25,6 +25,28 @@ fi
 
 locks="$root/docker/robot_core"
 install="$root/install/robot_core"
+build="$root/build/robot_core"
+mkdir -p "$build"
+exec 9>"$build/_mola-build.lock"
+flock 9
+
+# Build the local Bridge change from a clean copy of the pinned upstream package.
+mola_root="model/localization/mola"
+bridge_source="$build/_mola_bridge_source"
+bridge_patch="$locks/mola-bridge-deskewed-events.patch"
+bridge_id="$(git -C "$mola_root" rev-parse HEAD):$(sha256sum "$bridge_patch" | cut -d' ' -f1)"
+if [[ ! -r "$bridge_source/.zkxs-source-id" ||
+      "$(cat "$bridge_source/.zkxs-source-id")" != "$bridge_id" ]]; then
+    bridge_stage=$(mktemp -d "$build/_mola_bridge_stage.XXXXXX")
+    trap 'rm -rf -- "$bridge_stage"' EXIT
+    git -C "$mola_root" archive HEAD mola_bridge_ros2 | tar -xf - -C "$bridge_stage"
+    (cd "$bridge_stage"; GIT_CEILING_DIRECTORIES="$build" git apply --no-index "$bridge_patch")
+    printf '%s\n' "$bridge_id" > "$bridge_stage/.zkxs-source-id"
+    rm -rf -- "$bridge_source"
+    mv -- "$bridge_stage" "$bridge_source"
+    trap - EXIT
+fi
+
 # Extract each dependency set into a separate prefix keyed by its locks.
 key=$(cat "$locks/mola-apt-noble-arm64.lock" "$locks/mola-sources.lock" | sha256sum | cut -d' ' -f1)
 inputs="$root/build/robot_core/_mola_inputs/$key"
@@ -101,7 +123,15 @@ export PKG_CONFIG_PATH="$ros_deps/lib/pkgconfig:$system_deps/lib/aarch64-linux-g
 export COLCON_DEFAULTS_FILE="$locks/colcon-defaults.yaml"
 export MAKEFLAGS="${MAKEFLAGS:--j4}"
 
-colcon build --base-paths model "$sources" --executor parallel --parallel-workers 2 \
+model_paths=()
+for path in model/* model/localization/* "$mola_root"/*; do
+    if [[ -d "$path" && "$path" != model/localization &&
+          "$path" != "$mola_root" && "$path" != "$mola_root/mola_bridge_ros2" ]]; then
+        model_paths+=("$path")
+    fi
+done
+colcon build --base-paths "${model_paths[@]}" "$sources" "$bridge_source/mola_bridge_ros2" \
+    --build-base "$build/_mola_build" --executor parallel --parallel-workers 2 \
     --packages-up-to track_launch date_adapter zkxs_mola_grid \
         mola_lidar_odometry mola_bridge_ros2 mola_launcher mola_metric_maps \
     --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \

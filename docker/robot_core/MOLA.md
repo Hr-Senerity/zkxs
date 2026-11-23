@@ -11,6 +11,8 @@ docker exec -w /workspace/zkxs zkxs-dev-robot_core-1 bash docker/robot_core/buil
 
 构建入口将 Core、LiDAR Odometry、State Estimation 和所需包安装到 `install/robot_core`。源版本由仓库 gitlink 锁定。额外源码由 [源文件锁](mola-sources.lock) 固定为 mola_common 0.7.0、mola_imu_preintegration 3.1.0、mp2p_icp 3.2.0 和对应 robin-map，下载后比对 SHA-256。[Noble ARM64 包版本锁](mola-apt-noble-arm64.lock) 包括实际使用的 MRPT、GTSAM、Boost 和 mrpt_nav_interfaces。APT 只下载，依赖解包到 `install/robot_core/_mola_deps/<锁摘要>`。ROS 系统安装无需写入。
 
+构建脚本从固定子模块提交提取 BridgeROS2 到生成目录，应用 [F1 发布补丁](mola-bridge-deskewed-events.patch)。更新该补丁后重新执行本页构建入口。上游子模块保持原提交。只有 `lidar_odometry/deskewed_scan` 使用事件发布；其积压队列最多保留两帧，另可有一帧正在发送。队列溢出丢弃最旧待发帧，`/diagnostics` 中的 `<bridge>/deskewed_scan` 报告队列深度、溢出丢弃及发布错误累计值。
+
 下载缓存位于 `build/robot_core/_mola_inputs/<锁摘要>/cache`。离线可预置同名且版本匹配的 `.deb` 与 `name.tgz`，其中 `name` 见源文件锁。若软件源轮换后移除已锁版本，从已批准的镜像快照或已有的可信缓存补齐相同版本，再执行构建。全部构建通过后更新 `_mola_deps/current`，MOLA 独立 launch 从该前缀加载动态依赖。
 
 ```bash
