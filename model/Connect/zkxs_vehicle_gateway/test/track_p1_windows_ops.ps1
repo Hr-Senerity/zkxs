@@ -80,7 +80,9 @@ function Invoke-Fixture([string[]]$Arguments) {
         if ($process.ExitCode -ne 0) {
             throw 'The isolated fixture rejected the operation or SSH was unavailable.'
         }
-        return ($stdout.GetAwaiter().GetResult() | ConvertFrom-Json -AsHashtable -NoEnumerate)
+        $decoded = $stdout.GetAwaiter().GetResult() | ConvertFrom-Json -AsHashtable -NoEnumerate
+        # Keep zero-, one- and many-row receipt results as JSON arrays.
+        return ,$decoded
     } finally {
         $process.Dispose()
     }
