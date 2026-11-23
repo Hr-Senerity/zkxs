@@ -693,8 +693,8 @@ def run(args, cleanup, stopping):
     cleanup.callback(rclpy.try_shutdown)
     node = rclpy.create_node('track_p1_fixture')
     cleanup.callback(node.destroy_node)
-    sim = CrossHostFixture(node, root, board) if args.p1_7 else Fixture(node)
-    if args.p1_7:
+    sim = CrossHostFixture(node, root, board) if args.p1_7 or args.timing else Fixture(node)
+    if args.p1_7 or args.timing:
         board.transmitted = deque(maxlen=256)
     executor = MultiThreadedExecutor(num_threads=6)
     executor.add_node(node)
@@ -715,6 +715,10 @@ def run(args, cleanup, stopping):
         'bind_addresses': list(dict.fromkeys(['127.0.0.1', args.bind])),
         'port': args.port, 'identity_directory': str(identity)})
     wait_https(client, stopping)
+    if args.timing:
+        from track_p1_timing import exercise_timing
+        exercise_timing(client, root, args, sim)
+        return
     if args.p1_7:
         eventually(lambda: sim.latest.get('drive', {}).get('healthy') and sim.latest.get('arbiter'))
         control_path = root / 'control.sock'
@@ -753,10 +757,14 @@ def main():
     parser.add_argument('--vehicle', default='zkxs-track-p1')
     parser.add_argument('--terminal', help='Serve a dedicated Windows fixture until explicitly stopped')
     parser.add_argument('--p1-7', action='store_true', help='Serve P1-7 with local fixture controls')
+    parser.add_argument('--timing', action='store_true', help='Exercise local monotonic P1-7 boundaries')
     args = parser.parse_args()
     assert args.directory.is_absolute()
     assert os.environ.get('ROS_DOMAIN_ID') in ('203', '204')
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
+    if args.timing and (args.p1_7 or args.terminal or args.bind != '127.0.0.1' or
+                        os.environ['ROS_DOMAIN_ID'] != '203'):
+        parser.error('Timing scenarios run only on loopback in the independent domain 203')
     if args.p1_7:
         from track_p1_ops import ADDRESS, PORT, ROOT
         if (args.directory, args.port, args.bind, args.vehicle, os.environ['ROS_DOMAIN_ID']) != (
