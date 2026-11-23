@@ -26,7 +26,12 @@ def exercise_timing(client, root, args, fixture):
         return eventually(lambda: snapshot if predicate(snapshot := fixture.operate(
             {'command': 'snapshot'})) else None)
 
-    eventually(lambda: state()['safety']['drive_mode'] == 'AUTO')
+    def ready():
+        current = state()
+        return current['safety']['drive_mode'] == 'AUTO' and current['localization']['ready'] and (
+            current['localization']['binding'] is not None)
+
+    eventually(ready)
     acquired = send('/control/leases', 201, body(state()['control']['revision']))
     lease = {key: acquired[key] for key in ('lease_id', 'lease_epoch')}
     renewal = '/control/leases/' + lease['lease_id'] + '/renew'
