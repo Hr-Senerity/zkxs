@@ -184,8 +184,8 @@ def main():
     assert os.environ.get('ROS_DOMAIN_ID') in {'195', '196', '197', '198', '199'}
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
     if args.p1_11 and (not args.serve_s or args.archive_only or not args.fixture_guard or
-                       not args.fixture_map or not args.vehicle.startswith('zkxs-p1-11-')):
-        parser.error('P1-11 serial IO requires the isolated serving and fixture-map options')
+                       not args.vehicle.startswith('zkxs-p1-11-')):
+        parser.error('P1-11 serial IO requires the isolated serving options')
     import yaml
     if not args.archive_only:
         if args.rig_path is None:
@@ -368,7 +368,7 @@ def main():
             exercise(base, node, client, identity, args.vehicle, map_root)
             return
         if args.p1_11:
-            initialize_map(client, identity, base, args.vehicle)
+            initialize_map(client, identity, base, args.vehicle, create_map=args.fixture_map is None)
             print(f'P111_READY vehicle={args.vehicle} port={args.port}', flush=True)
         deadline = time.monotonic() + args.serve_s
         while not stopping and time.monotonic() < deadline:

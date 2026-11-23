@@ -220,7 +220,7 @@ class FullIo:
         self.event('inject', **controls)
 
 
-def initialize_map(client, identity, rig, vehicle):
+def initialize_map(client, identity, rig, vehicle, create_map):
     ticket = provision(identity, 'p1-11-bootstrap', 'operator', client.port)
     token = client.request('POST', '/pair', 200, {
         key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')})['access_token']
@@ -261,6 +261,9 @@ def initialize_map(client, identity, rig, vehicle):
 
         return wait(done, 50)
 
+    if create_map:
+        run_job('/localization/mode', mode='mapping')
+        run_job('/maps/save', map_id='sim_airy', version='v1')
     saved = run_job('/localization/mode', mode='saved_map', map_id='sim_airy', version='v1')
     run_job('/localization/initial_pose', binding=saved['binding'],
             pose=dict(x_m=.1, y_m=-.1, yaw_rad=.08))
