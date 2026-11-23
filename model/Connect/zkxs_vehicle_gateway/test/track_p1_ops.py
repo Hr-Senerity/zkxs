@@ -1,0 +1,81 @@
+"""Local operator CLI for the dedicated P1-7 fixture. Run inside the core container."""
+
+import argparse
+import json
+import re
+import socket
+import sqlite3
+from pathlib import Path
+import uuid
+
+ROOT = Path('/tmp/zkxs-track-p1-7')
+ADDRESS = '192.168.1.4'
+PORT = 18483
+
+
+def request(payload):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(8)
+        client.connect(str(ROOT / 'control.sock'))
+        with client.makefile('rwb') as stream:
+            stream.write(json.dumps(payload).encode() + b'\n')
+            stream.flush()
+            reply = json.loads(stream.readline())
+    if 'error' in reply:
+        raise SystemExit(reply['error'])
+    return reply
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    settings = commands.add_parser('set')
+    for name in ('remote', 'body', 'state'):
+        settings.add_argument('--' + name, choices=('on', 'off'))
+    settings.add_argument('--pulse-ms', type=int)
+    goal = commands.add_parser('goal')
+    goal.add_argument('uuid', type=lambda value: uuid.UUID(value).hex)
+    operation = goal.add_mutually_exclusive_group(required=True)
+    operation.add_argument('--abort', action='store_true')
+    operation.add_argument('--remaining', type=int)
+    commands.add_parser('snapshot')
+    receipt = commands.add_parser('receipt')
+    receipt.add_argument('uuid', type=lambda value: str(uuid.UUID(value)))
+    ticket = commands.add_parser('pair')
+    ticket.add_argument('role', choices=('operator', 'observer'))
+    ticket.add_argument('terminal')
+    args = parser.parse_args()
+
+    if args.command == 'pair':
+        if not re.fullmatch(r'windows-[a-z0-9-]{8,56}', args.terminal):
+            parser.error('Expected a dedicated Windows terminal ID')
+        request({'command': 'snapshot'})
+        # Only ticket issuance needs the sourced ROS environment.
+        from live_gateway import provision
+        value = provision(ROOT / 'identity', args.terminal, args.role, PORT,
+                          args.role == 'operator', ADDRESS)
+        path = ROOT / (args.role + '-ticket.json')
+        temporary = path.with_suffix('.tmp')
+        with temporary.open('x') as stream:
+            temporary.chmod(0o600)
+            json.dump(value, stream)
+        temporary.replace(path)
+        print(path)
+        return
+
+    if args.command == 'receipt':
+        request({'command': 'snapshot'})
+        database = (ROOT / 'identity/gateway.sqlite3').as_uri() + '?mode=ro'
+        with sqlite3.connect(database, uri=True) as connection:
+            rows = connection.execute(
+                'SELECT p.role, r.status, r.response FROM requests r '
+                'JOIN pairings p ON p.principal=r.principal WHERE r.id=?', (args.uuid,))
+            print(json.dumps([{'role': role, 'http': status, 'body': json.loads(body)}
+                              for role, status, body in rows if body]))
+        return
+
+    print(json.dumps(request(vars(args)), separators=(',', ':')))
+
+
+if __name__ == '__main__':
+    main()

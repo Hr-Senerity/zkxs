@@ -4,12 +4,14 @@ import argparse
 import binascii
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from collections import deque
 import errno
 import json
 import os
 from pathlib import Path
 import pty
 import signal
+import socketserver
 import struct
 import subprocess
 import threading
@@ -19,10 +21,13 @@ import uuid
 
 import rclpy
 from geometry_msgs.msg import TwistStamped
+from nav2_msgs.action import NavigateThroughPoses, NavigateToPose
 from nav_msgs.msg import Odometry
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.signals import SignalHandlerOptions
 from tf2_msgs.msg import TFMessage
+from zkxs_task_executor.msg import TaskView
+from zkxs_velocity_arbiter.msg import ArbiterStatus, DriveSafety
 
 from client import Client
 from live_gateway import clean_identity, eventually, provision, setup_identity, stop, wait_https
@@ -193,6 +198,190 @@ class Fixture(MotionFixture):
             return super().execute_through(goal)
         finally:
             self.through_active = False
+
+
+class CrossHostFixture(Fixture):
+    def __init__(self, node, root, board):
+        self.trace_lock = threading.RLock()
+        self.goal_records = {}
+        self.latest = {}
+        self.abort = set()
+        self.board = board
+        self.log_path = root / 'events.jsonl'
+        self.events = deque(maxlen=80)
+        self.origin = time.monotonic()
+        super().__init__(node)
+        sources = [
+            (ArbiterStatus, '/control/arbiter_status', 'arbiter', (
+                'state', 'source', 'lease_epoch', 'estop_latched', 'estop_active', 'estop_generation',
+                'app_soft_estop_active', 'standstill_confirmed', 'health_fresh', 'reason')),
+            (DriveSafety, '/control/drive_safety', 'drive', (
+                'state_fresh', 'board_online', 'healthy', 'mode_valid', 'automatic_mode',
+                'remote_estop_valid', 'remote_estop', 'body_estop_valid', 'body_estop', 'standstill')),
+        ]
+        for message, topic, label, fields in sources:
+            node.create_subscription(message, topic, lambda item, kind=label, keys=fields:
+                                     self.record(kind, {key: getattr(item, key) for key in keys}), 10)
+        node.create_subscription(TaskView, '/task_executor/view', self.record_task, 40)
+        node.create_subscription(TwistStamped, '/control/cmd_vel', self.record_velocity, 10)
+
+    def elapsed_ms(self, instant=None):
+        return round(1000 * ((time.monotonic() if instant is None else instant) - self.origin), 3)
+
+    def event(self, kind, **details):
+        record = dict(t_ms=self.elapsed_ms(), kind=kind, **details)
+        with self.trace_lock:
+            self.events.append(record)
+            with self.log_path.open('a', encoding='utf-8') as stream:
+                stream.write(json.dumps(record, separators=(',', ':')) + '\n')
+        return record
+
+    def record(self, kind, values):
+        with self.trace_lock:
+            if self.latest.get(kind) != values:
+                self.latest[kind] = values
+                self.event(kind, **values)
+
+    def record_velocity(self, message):
+        self.record('nx_velocity', {'linear_x': message.twist.linear.x,
+                                    'angular_z': message.twist.angular.z})
+
+    def record_task(self, view):
+        task = view.task
+        self.record('task', dict(task_id=task.task_id, status=task.status, revision=task.revision,
+                                 execution_epoch=task.execution_epoch, reason=task.reason,
+                                 next_goal_index=task.next_goal_index, remaining=task.remaining_poses,
+                                 resume_allowed=view.resume_allowed))
+
+    def execute(self, goal):
+        with self.trace_lock:
+            self.goals.append(goal)
+        return self.execute_action(goal, NavigateToPose, [goal.request.pose])
+
+    def execute_through(self, goal):
+        with self.trace_lock:
+            self.through_goals.append(goal.request)
+            self.through_active = True
+        try:
+            return self.execute_action(goal, NavigateThroughPoses, goal.request.poses)
+        finally:
+            self.through_active = False
+
+    def execute_action(self, goal, action, poses):
+        goal_id = bytes(goal.goal_id.uuid).hex()
+        multi = action is NavigateThroughPoses
+        points = [[pose.pose.position.x, pose.pose.position.y] for pose in poses]
+        with self.trace_lock:
+            self.goal_records[goal_id] = dict(uuid=goal_id, type='through' if multi else 'single',
+                                             points=points, remaining=len(points), active=True)
+            self.event('goal_start', uuid=goal_id, type='through' if multi else 'single', points=points)
+        result = action.Result()
+        started = time.monotonic()
+        reason = 'fixture_shutdown'
+        try:
+            while rclpy.ok() and not self.stopping and goal.is_active:
+                if goal.is_cancel_requested:
+                    goal.canceled()
+                    reason = 'canceled'
+                    return result
+                with self.trace_lock:
+                    abort = goal_id in self.abort
+                    remaining = self.goal_records[goal_id]['remaining']
+                if abort:
+                    goal.abort()
+                    reason = 'injected_abort'
+                    result.error_code = 999
+                    result.error_msg = 'P1-7 simulated terminal result'
+                    return result
+                feedback = action.Feedback(distance_remaining=1.)
+                delta = int((time.monotonic() - started) * 1e9)
+                feedback.navigation_time.sec, feedback.navigation_time.nanosec = divmod(delta, 10**9)
+                if multi:
+                    feedback.number_of_poses_remaining = remaining
+                goal.publish_feedback(feedback)
+                time.sleep(.03)
+            if goal.is_active:
+                goal.abort()
+            return result
+        finally:
+            with self.trace_lock:
+                self.goal_records[goal_id].update(active=False, terminal=reason)
+                self.abort.discard(goal_id)
+                self.event('goal_end', uuid=goal_id, terminal=reason)
+
+    def set_inputs(self, controls):
+        with self.board.lock:
+            for key, bit in [('remote', 1), ('body', 2)]:
+                if controls.get(key) == 'on':
+                    self.board.safety |= bit
+                elif controls.get(key) == 'off':
+                    self.board.safety &= ~bit
+            if controls.get('state') is not None:
+                self.board.state_enabled = controls['state'] == 'on'
+            values = self.read_inputs()
+        return self.event('fixture_inputs', **values)
+
+    def read_inputs(self):
+        return dict(remote=bool(self.board.safety & 1), body=bool(self.board.safety & 2),
+                    state=self.board.state_enabled)
+
+    def operate(self, data):
+        action = data.get('command')
+        if action == 'set':
+            if any(data.get(key) not in (None, 'on', 'off') for key in ('remote', 'body', 'state')):
+                raise ValueError('Expected on or off')
+            duration = data.get('pulse_ms')
+            if duration is not None and (type(duration) is not int or not 100 <= duration <= 2000 or
+                                         data.get('remote') != 'on'):
+                raise ValueError('Remote pulse requires --remote on and 100–2000 ms')
+            first = self.set_inputs(data)
+            if duration is None:
+                return {'applied': first}
+            time.sleep(duration / 1000)
+            return {'applied': first, 'released': self.set_inputs({'remote': 'off'})}
+        if action == 'goal':
+            with self.trace_lock:
+                record = self.goal_records.get(data.get('uuid'))
+                if not record or not record['active']:
+                    raise ValueError('Goal UUID is not active')
+                remaining = data.get('remaining')
+                if data.get('abort') is True:
+                    self.abort.add(record['uuid'])
+                    return self.event('inject_abort', uuid=record['uuid'])
+                if (record['type'] != 'through' or type(remaining) is not int or
+                        not 1 <= remaining <= record['remaining']):
+                    raise ValueError('Remaining must decrease within the active through Goal')
+                record['remaining'] = remaining
+                return self.event('inject_progress', uuid=record['uuid'], remaining=remaining)
+        if action != 'snapshot':
+            raise ValueError('Unknown fixture operation')
+        with self.trace_lock, self.board.lock:
+            commands = self.board.commands
+            nonzero = [item for item in commands if item[2] or item[3]]
+            return dict(t_ms=self.elapsed_ms(), inputs=self.read_inputs(), **self.latest,
+                        goal_count=len(self.goal_records),
+                        goals=[dict(item) for item in self.goal_records.values()],
+                        serial=dict(commands=len(commands), nonzero=len(nonzero),
+                                    last_nonzero_ms=self.elapsed_ms(nonzero[-1][0]) if nonzero else None,
+                                    last_command=list(commands[-1][1:]) if commands else None),
+                        events=list(self.events))
+
+
+class FixtureControl(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.request.settimeout(2.)
+        try:
+            line = self.rfile.readline(4096)
+            data = json.loads(line)
+            if not isinstance(data, dict):
+                raise ValueError('Expected a command object')
+            reply = self.server.fixture.operate(data)
+        except (ValueError, TimeoutError) as error:
+            reply = {'error': str(error)}
+        try:
+            self.wfile.write(json.dumps(reply, separators=(',', ':')).encode() + b'\n')
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 def board_motion(board, after):
@@ -480,7 +669,9 @@ def run(args, cleanup, stopping):
     cleanup.callback(rclpy.try_shutdown)
     node = rclpy.create_node('track_p1_fixture')
     cleanup.callback(node.destroy_node)
-    sim = Fixture(node)
+    sim = CrossHostFixture(node, root, board) if args.p1_7 else Fixture(node)
+    if args.p1_7:
+        board.transmitted = deque(maxlen=256)
     executor = MultiThreadedExecutor(num_threads=6)
     executor.add_node(node)
     worker = cleanup.enter_context(ThreadPoolExecutor(1))
@@ -500,6 +691,21 @@ def run(args, cleanup, stopping):
         'bind_addresses': list(dict.fromkeys(['127.0.0.1', args.bind])),
         'port': args.port, 'identity_directory': str(identity)})
     wait_https(client, stopping)
+    if args.p1_7:
+        eventually(lambda: sim.latest.get('drive', {}).get('healthy') and sim.latest.get('arbiter'))
+        control_path = root / 'control.sock'
+        cleanup.callback(control_path.unlink, missing_ok=True)
+        for role in ('operator', 'observer'):
+            for extension in ('json', 'tmp'):
+                cleanup.callback((root / f'{role}-ticket.{extension}').unlink, missing_ok=True)
+        with socketserver.UnixStreamServer(str(control_path), FixtureControl) as server:
+            server.fixture = sim
+            server.timeout = .1
+            os.chmod(control_path, 0o600)
+            print('READY', args.vehicle, f'https://{args.bind}:{args.port}', control_path, flush=True)
+            while not stopping():
+                server.handle_request()
+        return
     if not args.terminal:
         exercise(client, root, args, sim, board)
         return
@@ -522,10 +728,16 @@ def main():
     parser.add_argument('--bind', default='127.0.0.1')
     parser.add_argument('--vehicle', default='zkxs-track-p1')
     parser.add_argument('--terminal', help='Serve a dedicated Windows fixture until explicitly stopped')
+    parser.add_argument('--p1-7', action='store_true', help='Serve P1-7 with local fixture controls')
     args = parser.parse_args()
     assert args.directory.is_absolute()
     assert os.environ.get('ROS_DOMAIN_ID') in ('203', '204')
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
+    if args.p1_7:
+        from track_p1_ops import ADDRESS, PORT, ROOT
+        if (args.directory, args.port, args.bind, args.vehicle, os.environ['ROS_DOMAIN_ID']) != (
+                ROOT, PORT, ADDRESS, 'zkxs-track-p1-7', '204') or args.terminal:
+            parser.error('Use the dedicated P1-7 directory, port, identity and ROS domain')
     halted = threading.Event()
     with ExitStack() as cleanup:
         for sig in (signal.SIGINT, signal.SIGTERM):
