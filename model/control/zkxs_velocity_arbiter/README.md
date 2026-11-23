@@ -34,4 +34,6 @@ ros2 launch zkxs_velocity_arbiter velocity_arbiter.launch.py
 
 启动参数均为只读。默认授权、底盘反馈、速度指令、直控许可超时分别为 250、250、200、150 ms，允许未来时间差 25 ms，停稳确认时长 150 ms。Nav2 全车限幅为前进 0.50 m/s、后退 0.25 m/s、转动 1.0 rad/s。各直控源有更低的默认限幅，完整参数见 [配置](config/velocity_arbiter.yaml)。这些值供软件联调使用，实车仍须验证轮速停稳阈值、制动能力、板端看门狗和最坏链路延时。
 
+Nav2 和 Vision 首条速度等待分别由 `navigation_first_command_timeout_ms` 和 `vision_first_command_timeout_ms` 配置，默认均为 5000 ms。停稳和交接满足后开始按单调时间计时。同代次授权刷新只维持授权有效期。等待期间输出零速，首条指令仍须通过原 200 ms 新鲜度及授权后时间戳检查。首条超时撤权并报告 `FIRST_COMMAND_TIMEOUT`，运行中断流和遥操作沿用 `COMMAND_TIMEOUT` 与 200 ms 门限。急停、底盘未就绪、撤权和直控许可失效仍立即生效。
+
 隔离测试用模拟发布者持续发送 `DriveSafety`、`SpeedAuthorization`，直控另发送 `DirectMotionGuard`。接管时可先报告 `standstill=false`，随后在零输出期间发送覆盖停稳窗口的多个 `standstill=true` 样本。观察 `WAITING_FOR_COMMAND` 后再发新时间戳的速度，按 `arbiter_status` 判定状态及原因。C++ 单元测试通过 `colcon test --packages-select zkxs_velocity_arbiter` 执行。

@@ -61,6 +61,14 @@ protected:
   {
     return {time.ros, {2, 0, 0, 0, 0, 3}, epoch, seq, true};
   }
+
+  void refresh(Source source, int64_t elapsed_ms)
+  {
+    advance(elapsed_ms);
+    health();
+    guard();
+    auth(1, source);
+  }
 };
 }
 
@@ -189,6 +197,84 @@ TEST_F(ArbiterTest, InvalidAndExpiredCommandsCannotDrive)
   advance(100);
   zero();
   EXPECT_EQ(std::string_view(out().reason), "COMMAND_TIMEOUT");
+}
+
+TEST_F(ArbiterTest, NavigationAllowsLateFirstCommandButKeepsRuntimeDeadline)
+{
+  arm(Source::navigation, 1);
+  const auto armed = time.ros;
+  for (int i = 0; i < 49; ++i) {
+    refresh(Source::navigation, 100);
+    ASSERT_EQ(out().state, State::waiting_for_command);
+    zero();
+  }
+  auto rejected = cmd();
+  rejected.stamp = armed;
+  arbiter.command(time, Source::navigation, rejected);
+  rejected.stamp = time.ros - 200 * ms;
+  arbiter.command(time, Source::navigation, rejected);
+  ASSERT_EQ(out().state, State::waiting_for_command);
+  refresh(Source::navigation, 99);
+  arbiter.command(time, Source::navigation, cmd());
+  EXPECT_EQ(out().state, State::driving);
+  refresh(Source::navigation, 100);
+  refresh(Source::navigation, 99);
+  EXPECT_EQ(out().state, State::driving);
+  advance(1);
+  EXPECT_EQ(out().state, State::locked);
+  EXPECT_STREQ(out().reason, "COMMAND_TIMEOUT");
+  zero();
+}
+
+TEST_F(ArbiterTest, VisionFirstTimeoutIsNotExtendedByAuthorizationOrInvalidEpoch)
+{
+  arm(Source::vision, 1);
+  for (int i = 0; i < 49; ++i) {
+    refresh(Source::vision, 100);
+    arbiter.command(time, Source::vision, cmd(2));
+    ASSERT_EQ(out().state, State::waiting_for_command);
+    zero();
+  }
+  refresh(Source::vision, 99);
+  EXPECT_EQ(out().state, State::waiting_for_command);
+  advance(1);
+  arbiter.command(time, Source::vision, cmd(1));
+  EXPECT_STREQ(out().reason, "FIRST_COMMAND_TIMEOUT");
+  advance(1);
+  auth(1, Source::vision);
+  arbiter.command(time, Source::vision, cmd(1));
+  EXPECT_EQ(out().state, State::locked);
+  zero();
+}
+
+TEST_F(ArbiterTest, TeleopStillTimesOutBeforeFirstCommandAt200Ms)
+{
+  arm(Source::teleop, 1);
+  refresh(Source::teleop, 100);
+  refresh(Source::teleop, 99);
+  EXPECT_EQ(out().state, State::waiting_for_command);
+  advance(1);
+  EXPECT_STREQ(out().reason, "COMMAND_TIMEOUT");
+  zero();
+}
+
+TEST_F(ArbiterTest, SafetyInterruptsFirstCommandWait)
+{
+  arm(Source::vision, 1);
+  refresh(Source::vision, 120);
+  refresh(Source::vision, 120);
+  advance(1);
+  guard(false, true);
+  EXPECT_STREQ(out().reason, "DIRECT_MOTION_BLOCKED");
+  advance(1);
+  arm(Source::navigation, 2);
+  auth(3, Source::none);
+  EXPECT_STREQ(out().reason, "NO_AUTHORIZATION");
+  advance(1);
+  arm(Source::navigation, 4);
+  EXPECT_EQ(arbiter.set_soft_estop(time, true, out().estop_generation), nullptr);
+  EXPECT_STREQ(out().reason, "ESTOP_LATCHED");
+  zero();
 }
 
 TEST_F(ArbiterTest, AuthorizationAndHealthWatchdogsRevokeEpoch)

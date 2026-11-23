@@ -23,6 +23,8 @@ struct Limits
   double max_forward, max_reverse, max_yaw;
   double vision_forward, vision_reverse, vision_yaw;
   double teleop_forward, teleop_reverse, teleop_yaw;
+  Nanoseconds navigation_first_command_timeout{5000000000LL};
+  Nanoseconds vision_first_command_timeout{5000000000LL};
 
   void validate() const;
 };

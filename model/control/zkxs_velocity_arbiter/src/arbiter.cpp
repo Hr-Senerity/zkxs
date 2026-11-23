@@ -9,7 +9,8 @@ namespace zkxs_velocity_arbiter
 void Limits::validate() const
 {
   if (authorization_timeout <= 0 || health_timeout <= 0 || command_timeout <= 0 ||
-    guard_timeout <= 0 || max_future < 0 || stop_dwell <= 0)
+    guard_timeout <= 0 || max_future < 0 || stop_dwell <= 0 ||
+    navigation_first_command_timeout <= 0 || vision_first_command_timeout <= 0)
   {
     throw std::invalid_argument("Invalid timing limits");
   }
@@ -83,10 +84,21 @@ void Arbiter::check(Time now)
     revoke("AUTHORIZATION_TIMEOUT");
   } else if (armed_ && !guard_clear(now)) {
     revoke("DIRECT_MOTION_BLOCKED");
-  } else if (armed_) {
-    const auto last = command_.value_or(*armed_);
-    if (!fresh(last, now, limits_.command_timeout)) {
+  } else if (command_) {
+    if (!fresh(*command_, now, limits_.command_timeout)) {
       revoke("COMMAND_TIMEOUT");
+    }
+  } else if (armed_) {
+    if (source_ == Source::teleop) {
+      if (!fresh(*armed_, now, limits_.command_timeout)) {
+        revoke("COMMAND_TIMEOUT");
+      }
+    } else {
+      const auto timeout = source_ == Source::navigation ?
+        limits_.navigation_first_command_timeout : limits_.vision_first_command_timeout;
+      if (now.steady - armed_->received >= timeout) {
+        revoke("FIRST_COMMAND_TIMEOUT");
+      }
     }
   }
 }

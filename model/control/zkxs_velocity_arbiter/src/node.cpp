@@ -140,7 +140,9 @@ Limits ArbiterNode::parameters()
     declare_parameter("vision_yaw_rad_s", 0.40, read_only()),
     declare_parameter("teleop_forward_mps", 0.25, read_only()),
     declare_parameter("teleop_reverse_mps", 0.15, read_only()),
-    declare_parameter("teleop_yaw_rad_s", 0.50, read_only())};
+    declare_parameter("teleop_yaw_rad_s", 0.50, read_only()),
+    duration("navigation_first_command_timeout_ms", 5000),
+    duration("vision_first_command_timeout_ms", 5000)};
 }
 
 Time ArbiterNode::sample_time()

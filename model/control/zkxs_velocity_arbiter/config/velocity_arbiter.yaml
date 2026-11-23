@@ -5,6 +5,8 @@ zkxs_velocity_arbiter:
     authorization_timeout_ms: 250
     health_timeout_ms: 250
     command_timeout_ms: 200
+    navigation_first_command_timeout_ms: 5000
+    vision_first_command_timeout_ms: 5000
     guard_timeout_ms: 150
     max_future_ms: 25
     stop_dwell_ms: 150
