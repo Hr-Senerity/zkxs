@@ -178,10 +178,14 @@ def main():
     parser.add_argument('--fixture-guard', action='store_true')
     parser.add_argument('--archive-only', action='store_true')
     parser.add_argument('--resume-fixture', action='store_true')
+    parser.add_argument('--p1-11', action='store_true')
     args = parser.parse_args()
     assert args.directory.is_absolute()
     assert os.environ.get('ROS_DOMAIN_ID') in {'195', '196', '197', '198', '199'}
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
+    if args.p1_11 and (not args.serve_s or args.archive_only or not args.fixture_guard or
+                       not args.fixture_map or not args.vehicle.startswith('zkxs-p1-11-')):
+        parser.error('P1-11 serial IO requires the isolated serving and fixture-map options')
     import yaml
     if not args.archive_only:
         if args.rig_path is None:
@@ -223,17 +227,20 @@ def main():
         log = cleanup.enter_context((directory / 'process.log').open('w'))
         children = []
 
+        def spawn(command, name):
+            env = dict(os.environ, ROS_LOG_DIR=str(directory / ('ros-' + name)))
+            child = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+            children.append(child)
+            cleanup.callback(stop, child)
+
         def launch(package, file, *parameters):
-            env = dict(os.environ, ROS_LOG_DIR=str(directory / ('ros-' + file)))
             if file == 'navigation.launch.py':
                 entry = Path('model/launch/track_launch/robot_core/launch/function') / file
                 command = ['ros2', 'launch', str(entry.resolve()), *parameters]
             else:
                 command = ['ros2', 'launch', package, file, *parameters]
-            child = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                     start_new_session=True)
-            children.append(child)
-            cleanup.callback(stop, child)
+            spawn(command, file)
 
         def config(package, **params):
             path = directory / (package + '.yaml')
@@ -245,7 +252,7 @@ def main():
                    vehicle_id=args.vehicle, bind_addresses=list(dict.fromkeys(['127.0.0.1', args.bind])),
                    port=args.port, identity_directory=str(identity), map_root=str(map_root),
                    enable_map_management=enable_motion, enable_map_bundle_transfer=True,
-                   enable_follow_path=enable_motion))
+                   enable_follow_path=enable_motion, enable_media_preview=args.p1_11))
             client = Client(args.port, pin)
             wait_https(client, lambda: stopping)
             if not stopping:
@@ -275,7 +282,18 @@ def main():
                     drive.publish(sample)
 
         drive = base.drive
-        base.drive = DriveControls()
+        if args.p1_11:
+            from p1_11_io import FullIo, initialize_map
+            from track_p1 import MODEL, RADIUS, TRACK
+            io = FullIo(node, base, directory)
+            cleanup.callback(io.close)
+            parameters = config('track_sdk', serial_device=str(io.board.path), model_code=MODEL,
+                                wheel_radius_m=RADIUS, wheel_track_m=TRACK, body_estop_configured=1)
+            spawn(['ros2', 'run', 'track_sdk', 'track_sdk_node', '--ros-args',
+                  '--params-file', parameters.split(':=', 1)[1],
+                  '-r', '/odom:=/fixture/serial_odom', '-r', '/tf:=/fixture/serial_tf'], 'serial')
+        else:
+            base.drive = DriveControls()
         if args.fixture_guard:
             guard_pub = node.create_publisher(DirectMotionGuard, '/control/direct_motion_guard', 1)
 
@@ -349,6 +367,9 @@ def main():
         if not args.serve_s:
             exercise(base, node, client, identity, args.vehicle, map_root)
             return
+        if args.p1_11:
+            initialize_map(client, identity, base, args.vehicle)
+            print(f'P111_READY vehicle={args.vehicle} port={args.port}', flush=True)
         deadline = time.monotonic() + args.serve_s
         while not stopping and time.monotonic() < deadline:
             if any(child.poll() is not None for child in children):

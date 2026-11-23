@@ -10,9 +10,11 @@ import uuid
 
 ROOT = Path('/tmp/zkxs-track-p1-7')
 STATUS_ROOT = Path('/tmp/zkxs-p1-status-win')
+COMPLETE_ROOT = Path('/tmp/zkxs-p0p1-serve-p111/a')
 ADDRESS = '192.168.1.4'
 PORT = 18483
 STATUS_PORT = 18486
+COMPLETE_PORT = 18470
 
 
 def request(payload, root):
@@ -30,11 +32,17 @@ def request(payload, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--program-status', action='store_true')
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument('--program-status', action='store_true')
+    profile.add_argument('--complete', action='store_true')
     commands = parser.add_subparsers(dest='command', required=True)
     settings = commands.add_parser('set')
     for name in ('remote', 'body', 'state'):
         settings.add_argument('--' + name, choices=('on', 'off'))
+    for name in ('near', 'path', 'media'):
+        settings.add_argument('--' + name, choices=('on', 'off'))
+    settings.add_argument('--mode', choices=('auto', 'manual', 'unknown'))
+    settings.add_argument('--chassis', choices=('online', 'fault', 'unknown'))
     settings.add_argument('--pulse-ms', type=int)
     status = commands.add_parser('status')
     status.add_argument('--chassis', choices=('online', 'fault', 'unknown'))
@@ -52,7 +60,8 @@ def main():
     ticket.add_argument('role', choices=('operator', 'observer'))
     ticket.add_argument('terminal')
     args = parser.parse_args()
-    root, port = (STATUS_ROOT, STATUS_PORT) if args.program_status else (ROOT, PORT)
+    root, port = ((COMPLETE_ROOT, COMPLETE_PORT) if args.complete else
+                  (STATUS_ROOT, STATUS_PORT) if args.program_status else (ROOT, PORT))
 
     if args.command == 'pair':
         if not re.fullmatch(r'windows-[a-z0-9-]{8,56}', args.terminal):

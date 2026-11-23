@@ -1,7 +1,10 @@
-param([switch]$ProgramStatus)
+param([switch]$ProgramStatus, [switch]$Complete)
 
 $ErrorActionPreference = 'Stop'
-$pipeName = $ProgramStatus ? 'zkxs-p1-status-control' : 'zkxs-p1-7-control'
+if ($ProgramStatus -and $Complete) { throw 'Choose one fixture profile.' }
+$pipeName = if ($Complete) { 'zkxs-p1-complete-control' } elseif ($ProgramStatus) {
+    'zkxs-p1-status-control'
+} else { 'zkxs-p1-7-control' }
 $ssh = (Get-Command ssh.exe -CommandType Application).Source
 $password = Read-Host 'Jetson P1-7 fixture SSH password' -AsSecureString
 $encoding = [Text.UTF8Encoding]::new($false)
@@ -48,9 +51,16 @@ function Get-FixtureArguments([hashtable]$Request) {
         }
         'set' {
             $arguments = @('set')
-            foreach ($field in @('remote', 'body', 'state')) {
+            $fields = @('remote', 'body', 'state')
+            if ($Complete) { $fields += @('near', 'path', 'media', 'mode', 'chassis') }
+            foreach ($field in $fields) {
                 if ($Request.ContainsKey($field)) {
-                    if ($Request[$field] -isnot [string] -or $Request[$field] -cnotin @('on', 'off')) {
+                    $allowed = switch ($field) {
+                        'mode' { 'auto'; 'manual'; 'unknown' }
+                        'chassis' { 'online'; 'fault'; 'unknown' }
+                        default { 'on'; 'off' }
+                    }
+                    if ($Request[$field] -isnot [string] -or $Request[$field] -cnotin $allowed) {
                         throw 'Expected on or off.'
                     }
                     $arguments += @("--$field", $Request[$field])
@@ -73,6 +83,7 @@ function Get-FixtureArguments([hashtable]$Request) {
 function Invoke-Fixture([string[]]$Arguments) {
     $command = 'docker exec -w /workspace/zkxs zkxs-dev-robot_core-1 python3 -B model/Connect/zkxs_vehicle_gateway/test/track_p1_ops.py'
     if ($ProgramStatus) { $command += ' --program-status' }
+    if ($Complete) { $command += ' --complete' }
     $info = [Diagnostics.ProcessStartInfo]::new($ssh)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
