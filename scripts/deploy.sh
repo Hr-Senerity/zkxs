@@ -180,7 +180,7 @@ if [[ "$mode" == prepare ]]; then
     install -m 0644 "$root/docker/zkxs.service" /etc/systemd/system/
     install -m 0644 "$root/docker/zkxs-discovery.service" /etc/systemd/system/
     install -m 0644 "$root/docker/robot_core/deploy/"zkxs-robot-core-usb.{service,timer} /etc/systemd/system/
-    "${connect[@]}" install-desktop
+    bash "$runtime/scripts/connect.sh" --user "$deploy_user" --vehicle "$vehicle" install-desktop
     systemctl daemon-reload
     systemctl start zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
 fi

@@ -8,6 +8,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -187,10 +188,13 @@ def administer(directory, vehicle, action, terminal=None):
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pairings'"
             ).fetchone()
             if table:
-                for terminal, role in database.execute('SELECT terminal,role FROM pairings ORDER BY terminal'):
-                    print(f'{terminal}\t{role}')
+                return '\n'.join(
+                    f'{terminal}\t{role}' for terminal, role in
+                    database.execute('SELECT terminal,role FROM pairings ORDER BY terminal')
+                )
+            return ''
         elif action == 'show':
-            print(grouped(config(database, CODE_KEY)))
+            return grouped(config(database, CODE_KEY))
         elif action == 'allow':
             row = database.execute("UPDATE pairings SET role='operator' WHERE terminal=?", (terminal,))
             if row.rowcount != 1:
@@ -217,9 +221,93 @@ def desktop(directory, vehicle, lock):
     if action in {'rotate', 'lost'} and input('输入 YES 确认 ').strip() != 'YES':
         return
     fcntl.flock(lock, fcntl.LOCK_EX)
-    administer(directory, vehicle, action, terminal)
+    result = administer(directory, vehicle, action, terminal)
+    if result:
+        print(result)
     if action != 'show':
         print('操作完成')
+
+
+def desktop_gui(directory, vehicle, lock):
+    title = f'车辆连接管理 {vehicle}'
+
+    def dialog(*options):
+        answer = subprocess.run(
+            ['zenity', '--title', title, *options], check=False, text=True, stdout=subprocess.PIPE,
+        )
+        if answer.returncode in (1, 5):
+            return None
+        answer.check_returncode()
+        return answer.stdout.rstrip('\n')
+
+    def run(action, terminal=None):
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            return administer(directory, vehicle, action, terminal)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+    try:
+        action = dialog(
+            '--list', '--width=460', '--height=330', '--text=选择连接管理操作',
+            '--column=ID', '--hide-column=1',
+            '--column=操作', '--print-column=1', '--ok-label=继续', '--cancel-label=关闭',
+            'show', '显示配对码', 'list', '列出终端', 'allow', '允许此终端操控',
+            'rotate', '刷新配对码', 'lost', '终端丢失',
+        )
+        if not action:
+            return
+        terminal = None
+        if action in {'allow', 'lost'}:
+            terminals = run('list')
+            if not terminals:
+                dialog('--info', '--text=尚无已配对终端。')
+                return
+            rows = [field for row in terminals.splitlines() for field in row.split('\t')]
+            terminal = dialog(
+                '--list', '--width=540', '--height=320', '--text=选择已配对终端',
+                '--column=终端 ID', '--column=权限', '--print-column=1',
+                '--ok-label=继续', '--cancel-label=取消', *rows,
+            )
+            if not terminal:
+                return
+        if action in {'rotate', 'lost'}:
+            prompt = ('刷新配对码后，已登记终端保持连接。'
+                      if action == 'rotate' else f'撤销终端 {terminal} 并刷新配对码？')
+            if dialog('--question', f'--text={prompt}', '--ok-label=确认', '--cancel-label=取消') is None:
+                return
+        result = run(action, terminal)
+        message = result or ('尚无已配对终端。' if action == 'list' else '操作完成。')
+        dialog('--info', '--no-markup', f'--text={message}', '--ok-label=关闭')
+    except (OSError, ValueError, sqlite3.DatabaseError) as error:
+        dialog('--error', '--no-markup', f'--text={error}')
+        raise
+
+
+def desktop_exec_arg(value):
+    value = str(value).replace('%', '%%')
+    if re.fullmatch(r'[A-Za-z0-9_./-]+', value):
+        return value
+    quoted = re.sub(r'([\\`"$])', r'\\\1', value)
+    return '"' + quoted.replace('\\', '\\\\') + '"'
+
+
+def install_desktop(account, args):
+    data_home = Path(os.environ.get('XDG_DATA_HOME') or Path(account.pw_dir) / '.local/share')
+    menu = data_home / 'applications'
+    menu.mkdir(parents=True, exist_ok=True)
+    gui = shutil.which('zenity') is not None
+    command = ['/bin/bash', Path(__file__).resolve().with_name('connect.sh'),
+               '--user', args.user, '--vehicle', args.vehicle]
+    if args.directory:
+        command.extend(('--directory', args.directory))
+    command.append('desktop-gui' if gui else 'desktop')
+    entry = (
+        f'[Desktop Entry]\nType=Application\nName=车辆连接管理 {args.vehicle}\n'
+        f'Terminal={str(not gui).lower()}\nCategories=Utility;\n'
+        'Exec=' + ' '.join(desktop_exec_arg(part) for part in command) + '\n'
+    )
+    atomic_file(menu / f'zkxs-connect-{args.vehicle}.desktop', entry.encode())
 
 
 def main():
@@ -230,7 +318,7 @@ def main():
     parser.add_argument('--legacy-dir', type=Path)
     parser.add_argument('--preset', type=Path)
     commands = parser.add_subparsers(dest='action', required=True)
-    for name in ('init', 'list', 'show', 'rotate', 'desktop', 'install-desktop'):
+    for name in ('init', 'list', 'show', 'rotate', 'desktop', 'desktop-gui', 'install-desktop'):
         commands.add_parser(name)
     for name in ('allow', 'lost'):
         commands.add_parser(name).add_argument('terminal', type=identifier)
@@ -253,26 +341,22 @@ def main():
             directory.mkdir(mode=0o700, exist_ok=True)
         private(directory, directory=True)
         if args.action == 'install-desktop':
-            menu = Path(account.pw_dir) / '.local/share/applications'
-            menu.mkdir(parents=True, exist_ok=True)
-            entry = (
-                '[Desktop Entry]\nType=Application\nName=车辆连接管理 ' + args.vehicle + '\n'
-                'Terminal=true\nCategories=Utility;\n'
-                'Exec=/bin/bash /opt/zkxs/scripts/connect.sh --user ' + args.user +
-                ' --vehicle ' + args.vehicle + ' desktop\n'
-            )
-            atomic_file(menu / ('zkxs-connect-' + args.vehicle + '.desktop'), entry.encode())
+            install_desktop(account, args)
             return
         descriptor = os.open(directory / '.connect.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         with os.fdopen(descriptor, 'rb') as lock:
             if args.action == 'desktop':
                 desktop(directory, args.vehicle, lock)
+            elif args.action == 'desktop-gui':
+                desktop_gui(directory, args.vehicle, lock)
             else:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 if args.action == 'init':
                     init(directory, args)
                 else:
-                    administer(directory, args.vehicle, args.action, getattr(args, 'terminal', None))
+                    result = administer(directory, args.vehicle, args.action, getattr(args, 'terminal', None))
+                    if result:
+                        print(result)
     except (OSError, ValueError, sqlite3.DatabaseError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Connect: {error}\n')
     if args.action == 'desktop':
