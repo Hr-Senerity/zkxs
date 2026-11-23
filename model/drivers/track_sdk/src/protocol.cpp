@@ -85,7 +85,8 @@ std::array<uint8_t, 16> command(uint16_t sequence, float velocity, float yaw)
   return bytes;
 }
 
-std::vector<Frame> Parser::read(std::span<const uint8_t> bytes, Clock::time_point now)
+std::vector<Frame> Parser::read(std::span<const uint8_t> bytes, Clock::time_point now,
+  ParseRejects & rejects)
 {
   using namespace std::chrono_literals;
   pending_.insert(pending_.end(), bytes.begin(), bytes.end());
@@ -109,12 +110,18 @@ std::vector<Frame> Parser::read(std::span<const uint8_t> bytes, Clock::time_poin
       (size >= 4 && type != state_type && type != heartbeat_type);
     const auto length = type == state_type ? 42u : 16u;
     if (bad_prefix || now - *candidate_ > 50ms) {
+      if (bad_prefix) {
+        ++rejects.prefix;
+      } else {
+        ++rejects.timed_out;
+      }
       pending_.erase(pending_.begin());
     } else if (size < length) {
       break;
     } else if (crc(std::span(pending_).subspan(2, length - 4)) !=
       little_endian<uint16_t>(pending_.data() + length - 2))
     {
+      ++rejects.crc;
       pending_.erase(pending_.begin());
     } else {
       auto & frame = frames.emplace_back();

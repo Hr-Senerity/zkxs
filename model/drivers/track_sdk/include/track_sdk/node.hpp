@@ -45,6 +45,11 @@ private:
   double acceleration_scale_, angular_scale_, standstill_limit_;
   int fd_{-1};
   Parser parser_;
+  ParseRejects parse_rejects_;
+  uint64_t accepted_states_{}, missing_sequences_{}, rejected_sequence_{}, rejected_no_heartbeat_{};
+  uint64_t retained_batches_{}, rejected_batches_{}, saturated_reads_{};
+  uint64_t state_timeouts_{}, heartbeat_timeouts_{}, serial_disconnects_{};
+  int64_t max_state_interval_us_{};
   Clock::time_point retry_at_{}, heartbeat_at_{}, state_at_{}, diagnostics_at_{};
   std::optional<Clock::time_point> odometry_at_;
   std::optional<uint64_t> generation_;

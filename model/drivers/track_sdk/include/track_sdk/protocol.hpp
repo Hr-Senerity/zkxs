@@ -37,10 +37,16 @@ State decode_state(const Frame & frame);
 uint64_t generation(const Frame & frame);
 std::array<uint8_t, 16> command(uint16_t sequence, float velocity, float yaw);
 
+struct ParseRejects
+{
+  uint64_t prefix{}, timed_out{}, crc{};
+};
+
 class Parser
 {
 public:
-  std::vector<Frame> read(std::span<const uint8_t> bytes, Clock::time_point now);
+  std::vector<Frame> read(std::span<const uint8_t> bytes, Clock::time_point now,
+    ParseRejects & rejects);
 private:
   std::vector<uint8_t> pending_;
   std::optional<Clock::time_point> candidate_;

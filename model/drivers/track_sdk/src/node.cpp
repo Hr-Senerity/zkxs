@@ -164,6 +164,7 @@ void Driver::reset_samples()
 void Driver::disconnect()
 {
   if (fd_ >= 0) {
+    ++serial_disconnects_;
     close(fd_);
     fd_ = -1;
   }
@@ -197,12 +198,16 @@ void Driver::handle_heartbeat(const Frame & frame, Clock::time_point time)
 
 bool Driver::handle_state(const Frame & frame, Clock::time_point time)
 {
-  if (!generation_ || time - heartbeat_at_ >= heartbeat_timeout ||
-    (state_sequence_ && !newer(frame.sequence, *state_sequence_)))
-  {
+  if (!generation_ || time - heartbeat_at_ >= heartbeat_timeout) {
+    ++rejected_no_heartbeat_;
+    return false;
+  }
+  if (state_sequence_ && !newer(frame.sequence, *state_sequence_)) {
+    ++rejected_sequence_;
     return false;
   }
   if (state_sequence_ && static_cast<uint16_t>(frame.sequence - *state_sequence_) != 1) {
+    missing_sequences_ += static_cast<uint16_t>(frame.sequence - *state_sequence_) - 1u;
     odometry_at_.reset();
   }
   state_sequence_ = frame.sequence;
@@ -332,6 +337,25 @@ void Driver::publish_diagnostics(const Safety & feedback)
       item.value = std::move(value);
       diagnostic.values.push_back(std::move(item));
     };
+  for (const auto & [name, count] : {
+      std::pair{"state_accepted_samples", accepted_states_},
+      std::pair{"state_missing_sequences", missing_sequences_},
+      std::pair{"state_reject_sequence", rejected_sequence_},
+      std::pair{"state_reject_no_heartbeat", rejected_no_heartbeat_},
+      std::pair{"state_retained_batch_events", retained_batches_},
+      std::pair{"state_reject_batch_events", rejected_batches_},
+      std::pair{"serial_saturated_read_events", saturated_reads_},
+      std::pair{"state_timeout_events", state_timeouts_},
+      std::pair{"heartbeat_timeout_events", heartbeat_timeouts_},
+      std::pair{"serial_disconnect_events", serial_disconnects_},
+      std::pair{"frame_reject_prefix", parse_rejects_.prefix},
+      std::pair{"frame_reject_partial_timeout", parse_rejects_.timed_out},
+      std::pair{"frame_reject_crc", parse_rejects_.crc}})
+  {
+    field(name, std::to_string(count));
+  }
+  field("max_fresh_state_interval_us_in_period", std::to_string(max_state_interval_us_));
+  max_state_interval_us_ = 0;
   if (feedback.board_online) {
     field("board_generation", std::to_string(*generation_));
   }
@@ -429,10 +453,12 @@ void Driver::poll()
     open_serial(time);
   }
   if (fd_ >= 0 && generation_ && time - heartbeat_at_ >= heartbeat_timeout) {
+    ++heartbeat_timeouts_;
     disconnect();
   }
   const bool state_expired = fd_ >= 0 && state_sequence_ && time - state_at_ >= state_timeout;
   if (state_expired) {
+    ++state_timeouts_;
     reset_samples();
     parser_ = {};
     tcflush(fd_, TCIFLUSH);
@@ -448,7 +474,8 @@ void Driver::poll()
       if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
         disconnect();
       } else {
-        auto frames = parser_.read(std::span(bytes).first(count > 0 ? count : 0), time);
+        auto frames = parser_.read(std::span(bytes).first(count > 0 ? count : 0), time,
+            parse_rejects_);
         size_t states = 0;
         bool stable_batch = previous_state_at != Clock::time_point{} &&
           time - previous_state_at <= short_batch_limit;
@@ -475,11 +502,15 @@ void Driver::poll()
           // Keep short and consistent status bursts without integrating across the queue.
           odometry_at_.reset();
         }
-        if ((states > 1 && (!stable_batch || states > 4)) ||
-          count == static_cast<ssize_t>(bytes.size()))
-        {
+        const bool reject_batch = states > 1 && (!stable_batch || states > 4);
+        const bool saturated = count == static_cast<ssize_t>(bytes.size());
+        rejected_batches_ += reject_batch;
+        saturated_reads_ += saturated;
+        if (reject_batch || saturated) {
           reset_samples();
           tcflush(fd_, TCIFLUSH);
+        } else if (states > 1) {
+          ++retained_batches_;
         }
       }
     }
@@ -488,6 +519,14 @@ void Driver::poll()
     state_stamp_ = stamp;
   }
   auto feedback = safety(time, stamp);
+  if (feedback.state_fresh && state_at_ != previous_state_at) {
+    ++accepted_states_;
+    if (previous_state_at != Clock::time_point{} && time > previous_state_at) {
+      const auto interval = std::chrono::duration_cast<std::chrono::microseconds>(
+        time - previous_state_at).count();
+      max_state_interval_us_ = std::max(max_state_interval_us_, interval);
+    }
+  }
   if (!feedback.state_fresh) {
     odometry_at_.reset();
   }

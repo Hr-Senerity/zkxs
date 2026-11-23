@@ -9,6 +9,7 @@ import threading
 import time
 
 from action_msgs.msg import GoalStatusArray
+from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import TwistStamped
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import Image
@@ -30,7 +31,6 @@ class FullIo:
         self.lock = threading.RLock()
         self.state_samples = 0
         self.last_state_stamp = 0
-        self.last_diag = {}
         self.state_intervals = []
         self.drive = {}
         self.arbiter = {}
@@ -47,6 +47,7 @@ class FullIo:
         node.create_timer(.10, self.publish_media)
         node.create_timer(1., self.record_timing)
         node.create_subscription(DriveSafety, '/control/drive_safety', self.feedback, 4)
+        node.create_subscription(DiagnosticArray, '/diagnostics', self.serial_diagnostics, 10)
         node.create_subscription(ArbiterStatus, '/control/arbiter_status', self.authority, 4)
         node.create_subscription(TaskView, '/task_executor/view', self.task_view,
                                  QoSProfile(depth=16, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -125,6 +126,14 @@ class FullIo:
         self.record('arbiter', {key: getattr(message, key) for key in (
             'state', 'source', 'lease_epoch', 'estop_active', 'estop_latched', 'standstill_confirmed',
             'reason')})
+
+    def serial_diagnostics(self, message):
+        for status in message.status:
+            if status.name == 'track_sdk/serial':
+                self.event('serial_diagnostics', feedback=status.message,
+                           counters={item.key: int(item.value) for item in status.values
+                                     if item.key.startswith(('state_', 'heartbeat_timeout_',
+                                       'serial_', 'frame_reject_', 'max_fresh_state_'))})
 
     def task_view(self, message):
         task = message.task
