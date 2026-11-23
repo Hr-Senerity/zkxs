@@ -81,6 +81,9 @@ Store::Store(const std::filesystem::path & directory)
   if (!one("SELECT 1 FROM pragma_table_info('pairings') WHERE name='estop_reset'")) {
     execute("ALTER TABLE pairings ADD COLUMN estop_reset INTEGER NOT NULL DEFAULT 0");
   }
+  if (!one("SELECT 1 FROM pragma_table_info('pairings') WHERE name='code_pair'")) {
+    execute("ALTER TABLE pairings ADD COLUMN code_pair INTEGER NOT NULL DEFAULT 0");
+  }
   execute("CREATE TABLE IF NOT EXISTS sessions (principal TEXT PRIMARY KEY REFERENCES pairings ON DELETE CASCADE, "
     "access TEXT UNIQUE NOT NULL, refresh TEXT UNIQUE NOT NULL, access_until INTEGER NOT NULL, "
     "refresh_until INTEGER NOT NULL)");

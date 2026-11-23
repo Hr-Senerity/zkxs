@@ -1,0 +1,283 @@
+"""Provision and administer one private gateway identity on its Jetson host."""
+
+import argparse
+import contextlib
+import fcntl
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import sqlite3
+import stat
+import subprocess
+import tempfile
+
+
+ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
+CODE_KEY = 'pair_code_v1'
+GENERATION_KEY = 'pair_generation_v1'
+CODE_FILE = '配对码.txt'
+TLS_FILES = ('certificate.pem', 'private-key.pem')
+
+
+def identifier(value):
+    if value in {'.', '..'} or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', value):
+        raise argparse.ArgumentTypeError('Invalid vehicle or terminal ID')
+    return value
+
+
+def private(path, *, directory=False):
+    info = path.lstat()
+    matches = stat.S_ISDIR if directory else stat.S_ISREG
+    if not matches(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError(f'Expected owner-only storage at {path}')
+
+
+def normalized(value):
+    code = re.sub('[ -]', '', value.strip()).upper()
+    if len(code) != 12 or any(character not in ALPHABET for character in code):
+        raise ValueError('The preset code must have 12 supported letters or digits')
+    return code
+
+
+def generated(previous=''):
+    while True:
+        code = ''.join(secrets.choice(ALPHABET) for _ in range(12))
+        if code != previous:
+            return code
+
+
+def grouped(code):
+    return '-'.join(code[index:index + 4] for index in range(0, 12, 4))
+
+
+def sync_directory(directory):
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def atomic_file(path, content):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        temporary = Path(out.name)
+        try:
+            out.write(content)
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(temporary, path)
+            sync_directory(path.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def provision_identity(directory, legacy, vehicle):
+    database = directory / 'gateway.sqlite3'
+    if legacy and legacy != directory and not database.exists():
+        private(legacy, directory=True)
+        for name in (*TLS_FILES, 'gateway.sqlite3'):
+            private(legacy / name)
+        descriptor = os.open(legacy / 'gateway.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, 'rb') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ValueError('Legacy gateway is active. Stop it before migrating its identity.') from error
+            with contextlib.closing(sqlite3.connect(
+                (legacy / 'gateway.sqlite3').as_uri() + '?mode=ro', uri=True
+            )) as source:
+                owner = source.execute("SELECT value FROM config WHERE key='vehicle_id'").fetchone()
+                if owner != (vehicle,):
+                    raise ValueError('Configured vehicle ID differs from the legacy identity')
+                for name in TLS_FILES:
+                    target = directory / name
+                    data = (legacy / name).read_bytes()
+                    if target.exists() and target.read_bytes() != data:
+                        raise ValueError('Destination certificate or key differs from legacy identity')
+                    if not target.exists():
+                        atomic_file(target, data)
+                with tempfile.TemporaryDirectory(dir=directory) as temporary:
+                    backup = Path(temporary) / database.name
+                    with contextlib.closing(sqlite3.connect(backup)) as destination:
+                        source.backup(destination)
+                    with backup.open('rb') as file:
+                        os.fsync(file.fileno())
+                    os.replace(backup, database)
+                    sync_directory(directory)
+
+    if any((directory / name).exists() for name in TLS_FILES):
+        for name in TLS_FILES:
+            private(directory / name)
+    elif database.exists():
+        raise ValueError('Existing authorization database has no certificate and key')
+    else:
+        with tempfile.TemporaryDirectory(dir=directory) as temporary:
+            key, certificate = Path(temporary) / TLS_FILES[1], Path(temporary) / TLS_FILES[0]
+            subprocess.run(
+                ['openssl', 'req', '-x509', '-nodes', '-newkey', 'ec', '-pkeyopt',
+                 'ec_paramgen_curve:P-256', '-days', '3650', '-subj', f'/CN={vehicle}',
+                 '-keyout', str(key), '-out', str(certificate)],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            for name in TLS_FILES:
+                atomic_file(directory / name, (Path(temporary) / name).read_bytes())
+
+
+def identity_database(path):
+    if path.exists():
+        private(path)
+    database = sqlite3.connect(path, timeout=5)
+    database.execute('PRAGMA foreign_keys=ON')
+    return database
+
+
+def config(database, key):
+    row = database.execute('SELECT value FROM config WHERE key=?', (key,)).fetchone()
+    return row[0] if row else None
+
+
+def write_code(database, code):
+    database.executemany(
+        'INSERT INTO config VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+        [(CODE_KEY, code), (GENERATION_KEY, secrets.token_hex(16))],
+    )
+
+
+def publish_code(directory, code):
+    atomic_file(directory / CODE_FILE, (grouped(code) + '\n').encode('ascii'))
+
+
+def init(directory, args):
+    provision_identity(directory, args.legacy_dir, args.vehicle)
+    with contextlib.closing(identity_database(directory / 'gateway.sqlite3')) as database, database:
+        database.execute('BEGIN IMMEDIATE')
+        database.execute('CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+        current = config(database, 'vehicle_id')
+        if current and current != args.vehicle:
+            raise ValueError('Configured vehicle ID differs from the existing identity')
+        database.execute('INSERT OR IGNORE INTO config VALUES(?,?)', ('vehicle_id', args.vehicle))
+        selected = config(database, CODE_KEY)
+        if selected is None:
+            old = directory / CODE_FILE
+            preset = args.preset or directory / '预设配对码.txt'
+            source = old if old.exists() else preset
+            if source.exists() or args.preset:
+                private(source)
+                selected = normalized(source.read_text(encoding='ascii'))
+            else:
+                selected = generated()
+            write_code(database, selected)
+        else:
+            selected = normalized(selected)
+    publish_code(directory, selected)
+
+
+def administer(directory, vehicle, action, terminal=None):
+    path = directory / 'gateway.sqlite3'
+    private(path)
+    with contextlib.closing(identity_database(path)) as database, database:
+        if action not in {'list', 'show'}:
+            database.execute('BEGIN IMMEDIATE')
+        if config(database, 'vehicle_id') != vehicle or config(database, CODE_KEY) is None:
+            raise ValueError('Vehicle identity is not provisioned for code pairing')
+        if action == 'list':
+            table = database.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pairings'"
+            ).fetchone()
+            if table:
+                for terminal, role in database.execute('SELECT terminal,role FROM pairings ORDER BY terminal'):
+                    print(f'{terminal}\t{role}')
+        elif action == 'show':
+            print(grouped(config(database, CODE_KEY)))
+        elif action == 'allow':
+            row = database.execute("UPDATE pairings SET role='operator' WHERE terminal=?", (terminal,))
+            if row.rowcount != 1:
+                raise ValueError('No paired terminal with that ID')
+        else:
+            if action == 'lost':
+                if not database.execute('SELECT 1 FROM pairings WHERE terminal=?', (terminal,)).fetchone():
+                    raise ValueError('No paired terminal with that ID')
+                database.execute('DELETE FROM tickets WHERE terminal=?', (terminal,))
+                database.execute('DELETE FROM pairings WHERE terminal=?', (terminal,))
+            selected = generated(config(database, CODE_KEY))
+            write_code(database, selected)
+    if action in {'lost', 'rotate'}:
+        publish_code(directory, selected)
+
+
+def desktop(directory, vehicle, lock):
+    print('1 显示配对码\n2 列出终端\n3 允许此终端操控\n4 刷新配对码\n5 终端丢失')
+    choice = input('操作编号和回车 ').strip()
+    action = {'1': 'show', '2': 'list', '3': 'allow', '4': 'rotate', '5': 'lost'}.get(choice)
+    if not action:
+        return
+    terminal = identifier(input('终端 ID ').strip()) if action in {'allow', 'lost'} else None
+    if action in {'rotate', 'lost'} and input('输入 YES 确认 ').strip() != 'YES':
+        return
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    administer(directory, vehicle, action, terminal)
+    if action != 'show':
+        print('操作完成')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--user', required=True)
+    parser.add_argument('--vehicle', type=identifier, required=True)
+    parser.add_argument('--directory', type=Path, help='Explicit private identity for an isolated instance')
+    parser.add_argument('--legacy-dir', type=Path)
+    parser.add_argument('--preset', type=Path)
+    commands = parser.add_subparsers(dest='action', required=True)
+    for name in ('init', 'list', 'show', 'rotate', 'desktop', 'install-desktop'):
+        commands.add_parser(name)
+    for name in ('allow', 'lost'):
+        commands.add_parser(name).add_argument('terminal', type=identifier)
+    args = parser.parse_args()
+    os.umask(0o077)
+    account = pwd.getpwnam(args.user)
+    if account.pw_uid != os.getuid() or os.getuid() == 0:
+        parser.error('Run as the configured non-root deployment user')
+    try:
+        if args.directory:
+            directory = args.directory
+        else:
+            parent = Path(account.pw_dir) / 'connect'
+            parent.mkdir(mode=0o700, exist_ok=True)
+            private(parent, directory=True)
+            directory = parent / args.vehicle
+        if not directory.is_absolute():
+            raise ValueError('Identity directory must be absolute')
+        if args.action == 'init':
+            directory.mkdir(mode=0o700, exist_ok=True)
+        private(directory, directory=True)
+        if args.action == 'install-desktop':
+            menu = Path(account.pw_dir) / '.local/share/applications'
+            menu.mkdir(parents=True, exist_ok=True)
+            entry = (
+                '[Desktop Entry]\nType=Application\nName=车辆连接管理 ' + args.vehicle + '\n'
+                'Terminal=true\nCategories=Utility;\n'
+                'Exec=/bin/bash /opt/zkxs/scripts/connect.sh --user ' + args.user +
+                ' --vehicle ' + args.vehicle + ' desktop\n'
+            )
+            atomic_file(menu / ('zkxs-connect-' + args.vehicle + '.desktop'), entry.encode())
+            return
+        descriptor = os.open(directory / '.connect.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, 'rb') as lock:
+            if args.action == 'desktop':
+                desktop(directory, args.vehicle, lock)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if args.action == 'init':
+                    init(directory, args)
+                else:
+                    administer(directory, args.vehicle, args.action, getattr(args, 'terminal', None))
+    except (OSError, ValueError, sqlite3.DatabaseError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f'Connect: {error}\n')
+    if args.action == 'desktop':
+        input('按回车关闭 ')
+
+
+if __name__ == '__main__':
+    main()

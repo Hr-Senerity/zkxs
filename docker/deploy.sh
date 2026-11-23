@@ -3,6 +3,7 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 env_file=/etc/zkxs/robot-core.env
+connect_env=/etc/zkxs/connect-runtime.env
 mode=${1:-install}
 
 case "$mode" in
@@ -14,13 +15,16 @@ case "$mode" in
 esac
 (( EUID == 0 )) && test -r "$env_file"
 compose() {
-    docker compose --project-directory "$root" --env-file "$env_file" \
+    local files=(--env-file "$env_file")
+    [[ ! -r "$connect_env" ]] || files+=(--env-file "$connect_env")
+    docker compose --project-directory "$root" "${files[@]}" \
         -f "$root/docker/robot_core/compose.yaml" -f "$root/docker/vision/compose.yaml" \
         -f "$root/docker/compose.deploy.yaml" "$@"
 }
 
 case "$mode" in
     start)
+        test -r "$connect_env" || { echo 'Run scripts/deploy.sh to prepare the gateway identity.' >&2; exit 2; }
         compose config --format json | python3 -c '
 import json, pathlib, sys
 config = json.load(sys.stdin)

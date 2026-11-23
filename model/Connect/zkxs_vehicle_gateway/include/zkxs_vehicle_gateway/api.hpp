@@ -1,5 +1,7 @@
 #pragma once
 
+#include "zkxs_vehicle_gateway/pairing.hpp"
+
 #include <chrono>
 #include <deque>
 #include <mutex>
@@ -75,6 +77,7 @@ private:
   {
     std::string principal, terminal, role;
     bool estop_reset;
+    bool code_pair{false};
   };
   struct Lease
   {
@@ -92,6 +95,7 @@ private:
     std::string_view authorization, const Json & body, std::string_view etag);
   Reply error(const std::string & code, const std::string & id = {}, Json details = Json::object());
   Reply pair(const Json & body);
+  Reply pair_code(const Json & body, bool finish);
   Reply refresh(const Json & body);
   Reply install_session(const Actor & actor);
   std::optional<Actor> authenticate(const std::string & token_hash);
@@ -113,6 +117,7 @@ private:
     std::uint64_t expected, const std::optional<Store::Row> & prior);
   Reply map_preview(const Actor & actor, std::string_view etag);
   bool fleet_reader(const std::string & terminal) const;
+  bool fleet_writer(const Actor & actor) const;
   Reply fleet_publish(std::string_view authorization, Json snapshot, const std::string & grid_vehicle);
   Reply fleet_read(std::string_view etag, bool refs);
   Reply fleet_grid_read(const std::string & path, std::string_view etag);
@@ -147,6 +152,7 @@ private:
 
   RosAdapter & ros_;
   Store store_;
+  Pairing pairing_;
   VehicleMaps maps_;
   VehicleMedia media_;
   const std::string name_, fingerprint_;

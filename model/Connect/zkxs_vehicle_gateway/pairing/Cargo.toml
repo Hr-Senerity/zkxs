@@ -1,0 +1,14 @@
+[package]
+name = "zkxs_pairing"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+argon2 = "0.5"
+opaque-ke = { version = "=4.0.1", features = ["argon2", "ristretto255"] }
+rand = { version = "0.8", default-features = false, features = ["getrandom"] }
+sha2 = "0.10"

@@ -1,6 +1,13 @@
 ARG ROS_BASE_IMAGE=ros:jazzy-ros-base-noble
+FROM rust:1.94.0-bookworm AS rust_toolchain
 FROM ${ROS_BASE_IMAGE}
 LABEL org.zkxs.nav2.source="true"
+
+COPY --from=rust_toolchain /usr/local/rustup/toolchains/ /opt/zkxs/rust-toolchains/
+RUN ln -s "$(find /opt/zkxs/rust-toolchains -mindepth 1 -maxdepth 1 -type d)" /opt/zkxs/rust \
+    && install -d -o 1000 -g 1000 /opt/zkxs/cargo
+ENV CARGO_HOME=/opt/zkxs/cargo
+ENV PATH=/opt/zkxs/rust/bin:$PATH
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

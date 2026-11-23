@@ -3,6 +3,7 @@ name: "${ROBOT_COMPOSE_PROJECT:-zkxs}"
 services:
   robot_core:
     command: [bash, /workspace/zkxs/docker/run-launch.sh, robot_core]
+    user: "${ZKXS_CONNECT_UID:-1000}:${ZKXS_CONNECT_GID:-1000}"
     labels:
       org.zkxs.launch-package: track_launch
     working_dir: /workspace/zkxs
@@ -11,6 +12,13 @@ services:
     stop_grace_period: 25s
     environment:
       COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/robot_core/colcon-defaults.yaml
+      ZKXS_DEPLOY_USER: "${ZKXS_DEPLOY_USER:-nvidia}"
+      ZKXS_VEHICLE_ID: "${ZKXS_VEHICLE_ID:-zkxs-001}"
+      ZKXS_GATEWAY_NAME: "${ZKXS_GATEWAY_NAME:-ZKXS}"
+      ZKXS_GATEWAY_PORT: "${ZKXS_GATEWAY_PORT:-8443}"
+      ZKXS_GATEWAY_ADDRESSES: "${ZKXS_GATEWAY_ADDRESSES:-127.0.0.1}"
+      ZKXS_GATEWAY_IDENTITY: /var/lib/zkxs/gateway
+      ZKXS_GATEWAY_LEGACY_DIR: "${ZKXS_GATEWAY_LEGACY_DIR:-}"
       ZKXS_ORBBEC_ENABLED: "${ZKXS_ORBBEC_ENABLED:-false}"
       ZKXS_ORBBEC_SERIAL: "${ROBOT_ORBBEC_SERIAL:-}"
       ZKXS_SENSOR_KIT_ENABLED: "${ZKXS_SENSOR_KIT_ENABLED:-false}"
@@ -18,6 +26,11 @@ services:
       ZKXS_NAVIGATION_MAP_TOPIC: "${ZKXS_NAVIGATION_MAP_TOPIC:-/map}"
       ZKXS_NAVIGATION_MAP_FILE: "${ZKXS_NAVIGATION_MAP_FILE:-}"
     volumes:
+      - type: bind
+        source: "${ZKXS_CONNECT_HOST_DIR:-/var/empty}"
+        target: /var/lib/zkxs/gateway
+        bind:
+          create_host_path: false
       - type: bind
         source: "${ZKXS_CORE_WORKTREE:?Set ZKXS_CORE_WORKTREE to the robot_core checkout}"
         target: /workspace/zkxs

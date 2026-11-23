@@ -4,6 +4,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 runtime=/opt/zkxs
 env_file=/etc/zkxs/robot-core.env
+connect_env=/etc/zkxs/connect-runtime.env
 mode=prepare
 build_images=none
 
@@ -31,7 +32,9 @@ exec 9>/run/lock/zkxs-deploy.lock
 flock 9
 
 compose() {
-    docker compose --project-directory "$root" --env-file "$env_file" \
+    local files=(--env-file "$env_file")
+    [[ ! -r "$connect_env" ]] || files+=(--env-file "$connect_env")
+    docker compose --project-directory "$root" "${files[@]}" \
         -f "$root/docker/robot_core/compose.yaml" -f "$root/docker/vision/compose.yaml" \
         -f "$root/docker/compose.deploy.yaml" "$@"
 }
@@ -43,8 +46,13 @@ service_value() {
     python3 -c '
 import json, sys
 service = json.load(open(sys.argv[1]))["services"][sys.argv[2]]
-value = service["image"] if sys.argv[3] == "image" else next(
-    v["source"] for v in service["volumes"] if v["target"] == "/workspace/zkxs")
+key = sys.argv[3]
+if key == "workspace":
+    value = next(v["source"] for v in service["volumes"] if v["target"] == "/workspace/zkxs")
+elif key == "image":
+    value = service["image"]
+else:
+    value = service["environment"][key]
 print(value)
 ' "$config" "$1" "$2"
 }
@@ -78,12 +86,15 @@ runtime_assets=(
     config/fastdds/profiles.xml docker/deploy.sh docker/compose.deploy.yaml
     docker/robot_core/compose.yaml docker/vision/compose.yaml
     docker/robot_core/deploy/project-usb-devices.sh
+    scripts/connect.sh scripts/connect_identity.py
+    model/Connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh
 )
-units=(zkxs.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer)
+units=(zkxs.service zkxs-discovery.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer)
 if [[ "$mode" == prepare ]]; then
     install -d -m 0700 /var/backups/zkxs
     backup=$(mktemp -d /var/backups/zkxs/deploy.XXXXXX)
     paths=(etc/zkxs/robot-core.env)
+    [[ ! -r "$connect_env" ]] || paths+=(etc/zkxs/connect-runtime.env)
     for asset in "${runtime_assets[@]}"; do
         [[ ! -e "$runtime/$asset" ]] || paths+=("opt/zkxs/$asset")
     done
@@ -132,6 +143,34 @@ if [[ "$(docker image inspect -f '{{index .Config.Labels "org.zkxs.nav2.source"}
     exit 1
 fi
 
+deploy_user=$(service_value robot_core ZKXS_DEPLOY_USER)
+vehicle=$(service_value robot_core ZKXS_VEHICLE_ID)
+if [[ ! "$deploy_user" =~ ^[a-z_][a-z0-9_-]*$ || ! "$vehicle" =~ ^[A-Za-z0-9_.-]{1,64}$ ||
+      "$vehicle" == . || "$vehicle" == .. ]]; then
+    echo 'Invalid deployment user or vehicle ID.' >&2
+    exit 2
+fi
+IFS=: read -r _ _ deploy_uid deploy_gid _ deploy_home _ < <(getent passwd "$deploy_user")
+[[ "$deploy_uid" =~ ^[1-9][0-9]*$ && "$deploy_gid" =~ ^[0-9]+$ &&
+   "$deploy_home" =~ ^/[A-Za-z0-9_./-]+$ ]] || exit 2
+legacy=$(service_value robot_core ZKXS_GATEWAY_LEGACY_DIR)
+connect=(bash "$root/scripts/connect.sh" --user "$deploy_user" --vehicle "$vehicle")
+if [[ -z "$legacy" ]]; then
+    legacy="$(service_value robot_core workspace)/maps/vehicle_gateway"
+    if [[ -e "$legacy/gateway.sqlite3" || -e "$legacy/certificate.pem" ||
+          -e "$legacy/private-key.pem" ]]; then
+        connect+=(--legacy-dir "$legacy")
+    fi
+else
+    connect+=(--legacy-dir "$legacy")
+fi
+"${connect[@]}" init
+connect_tmp=$(mktemp /etc/zkxs/connect-runtime.XXXXXX)
+printf 'ZKXS_CONNECT_HOST_DIR=%s/connect/%s\nZKXS_CONNECT_UID=%s\nZKXS_CONNECT_GID=%s\n' \
+    "$deploy_home" "$vehicle" "$deploy_uid" "$deploy_gid" >"$connect_tmp"
+mv -f -- "$connect_tmp" "$connect_env"
+compose config --format json >"$config"
+
 if [[ "$mode" == prepare ]]; then
     for asset in "${runtime_assets[@]}"; do
         if [[ "$root" != "$runtime" ]]; then
@@ -139,7 +178,9 @@ if [[ "$mode" == prepare ]]; then
         fi
     done
     install -m 0644 "$root/docker/zkxs.service" /etc/systemd/system/
+    install -m 0644 "$root/docker/zkxs-discovery.service" /etc/systemd/system/
     install -m 0644 "$root/docker/robot_core/deploy/"zkxs-robot-core-usb.{service,timer} /etc/systemd/system/
+    "${connect[@]}" install-desktop
     systemctl daemon-reload
     systemctl start zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
 fi

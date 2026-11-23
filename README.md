@@ -42,7 +42,14 @@ ROBOT_COMPOSE_PROJECT=zkxs-dev
 ZKXS_CORE_WORKTREE=/home/nvidia/zkxs-dev/robot_core
 ZKXS_VISION_WORKTREE=/home/nvidia/zkxs-dev/vision
 ROBOT_USB_DEV_DIR=/dev/zkxs-robot-core-dev-worktree
+ZKXS_DEPLOY_USER=nvidia
+ZKXS_VEHICLE_ID=zkxs-001
+ZKXS_GATEWAY_ADDRESSES=127.0.0.1
 ```
+
+`ZKXS_GATEWAY_ADDRESSES` 使用逗号分隔，只加入该车实际提供 V1 的图传侧、车队侧地址。手动配置过旧身份目录时设置 `ZKXS_GATEWAY_LEGACY_DIR`。迁移要求旧网关停止写入，部署会拒绝复制仍在使用的旧库。部署用户的 `~/connect/<vehicle_id>/` 保留该车证书、私钥、授权库与 `配对码.txt`。首次可提前放入同目录下仅本人可读的 `预设配对码.txt`。重复部署沿用已有值，不在构建输出显示配对码。
+
+Jetson 桌面「车辆连接管理」提供查看配对码、允许指定终端操控、普通换码和终端丢失。终端中可用 `bash /opt/zkxs/scripts/connect.sh --user nvidia --vehicle zkxs-001 desktop` 进入同一入口。Avahi 已安装时，部署的宿主发现服务广播车辆 ID、API 和显示名。
 
 首次部署或改动镜像定义后，在 Jetson 的 core 检出中执行。先按部署环境文件配置两份实际挂载工作树。首次只需构建缺失镜像，已存在的旧 core 镜像用以下命令显式迁移。
 

@@ -397,10 +397,10 @@ Reply Api::error(const std::string & code, const std::string & id, Json details)
   else if (code == "INVALID_ARGUMENT" || code == "MAP_BUNDLE_INVALID") {status = 422;}
   else if (code == "MAP_BUNDLE_TOO_LARGE") {status = 413;}
   else if (code == "MAP_BUNDLE_IO_FAILED") {status = 500;}
-  else if (code == "QUOTA_EXCEEDED") {status = 429;}
+  else if (code == "QUOTA_EXCEEDED" || code == "RATE_LIMITED") {status = 429;}
   else if (code == "TIMEOUT") {status = 504;}
   else if (code == "NOT_READY" || code == "UPSTREAM_FAILED" || code == "STORAGE_FAILED" ||
-    code == "PROGRAM_UNCONFIRMED" ||
+    code == "PROGRAM_UNCONFIRMED" || code == "PAIRING_UNAVAILABLE" ||
     code == "RECOVERY_REQUIRED" || code == "RESET_UNCONFIRMED") {status = 503;}
   Json body = {{"vehicle_id", vehicle_id}, {"error", {{"code", code}, {"message", code},
       {"retryable", (status == 503 || status == 504) && code != "RECOVERY_REQUIRED" &&
@@ -519,6 +519,16 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
     return error("NOT_FOUND");
   }
   const auto path = target.substr(sizeof(prefix) - 1);
+  if (method == "GET" && path == "/pair/info") {
+    std::lock_guard lock(mutex_);
+    return Pairing::enabled(store_) ?
+      Reply{200, {{"vehicle_id", vehicle_id}, {"scheme", "opaque-v1"}}} :
+      error("PAIRING_UNAVAILABLE");
+  }
+  if (method == "POST" && (path == "/pair/start" || path == "/pair/finish")) {
+    std::lock_guard lock(mutex_);
+    return pair_code(body, path == "/pair/finish");
+  }
   if (method == "POST" && path == "/pair") {
     std::lock_guard lock(mutex_);
     return pair(body);
@@ -615,6 +625,45 @@ Reply Api::pair(const Json & body)
   return reply;
 }
 
+Reply Api::pair_code(const Json & body, bool finish)
+{
+  if (string(body, "vehicle_id") != vehicle_id) {
+    return error("FORBIDDEN");
+  }
+  const auto terminal = string(body, "terminal_id");
+  if (!identifier(terminal) || string(body, "scheme") != "opaque-v1") {
+    return error("INVALID_ARGUMENT");
+  }
+  if (!finish) {
+    auto response = pairing_.start(store_, vehicle_id, terminal, fingerprint_, string(body, "ke1", 1024));
+    if (!response.error.empty()) {
+      return error(response.error);
+    }
+    return {200, {{"vehicle_id", vehicle_id}, {"scheme", "opaque-v1"},
+        {"exchange_id", std::move(response.exchange_id)}, {"ke2", std::move(response.ke2)},
+        {"tls_fingerprint", fingerprint_}, {"expires_in_s", 30}}};
+  }
+
+  Transaction tx(store_);
+  if (!pairing_.finish(store_, vehicle_id, terminal, body.value("exchange_id", std::string{}),
+      body.value("ke3", std::string{})))
+  {
+    return error("UNAUTHORIZED");
+  }
+  if (store_.one("SELECT 1 FROM pairings WHERE terminal=?", {terminal})) {
+    return error("ALREADY_PAIRED");
+  }
+  if (store_.one("SELECT count(*) FROM pairings")->front() == "64") {
+    return error("QUOTA_EXCEEDED");
+  }
+  const Actor actor{uuid(), terminal, "observer", false, true};
+  store_.execute("INSERT INTO pairings (principal,terminal,role,estop_reset,code_pair) VALUES (?,?,?,0,1)",
+    {actor.principal, actor.terminal, actor.role});
+  auto reply = install_session(actor);
+  tx.commit();
+  return reply;
+}
+
 Reply Api::refresh(const Json & body)
 {
   if (string(body, "vehicle_id") != vehicle_id) {
@@ -625,13 +674,13 @@ Reply Api::refresh(const Json & body)
     return error("UNAUTHORIZED");
   }
   Transaction tx(store_);
-  const auto row = store_.one("SELECT p.principal,p.terminal,p.role,p.estop_reset FROM pairings p "
+  const auto row = store_.one("SELECT p.principal,p.terminal,p.role,p.estop_reset,p.code_pair FROM pairings p "
     "JOIN sessions s ON p.principal=s.principal WHERE s.refresh=? AND s.refresh_until>?",
     {sha256(refresh), std::to_string(seconds_now())});
   if (!row) {
     return error("UNAUTHORIZED");
   }
-  auto reply = install_session({(*row)[0], (*row)[1], (*row)[2], (*row)[3] == "1"});
+  auto reply = install_session({(*row)[0], (*row)[1], (*row)[2], (*row)[3] == "1", (*row)[4] == "1"});
   tx.commit();
   return reply;
 }
@@ -650,7 +699,7 @@ Reply Api::install_session(const Actor & actor)
   if (fleet_reader(actor.terminal)) {
     permissions.push_back("fleet:view:read");
   }
-  if (!fleet_session_.empty() && actor.terminal == fleet_publisher_) {
+  if (fleet_writer(actor)) {
     permissions.push_back("fleet:view:publish");
   }
   if (maps_.enabled() || !media_.profiles().empty()) {
@@ -674,13 +723,13 @@ std::optional<Api::Actor> Api::authenticate(const std::string & token_hash)
   if (token_hash.empty()) {
     return std::nullopt;
   }
-  const auto found = store_.one("SELECT p.principal,p.terminal,p.role,p.estop_reset FROM pairings p "
+  const auto found = store_.one("SELECT p.principal,p.terminal,p.role,p.estop_reset,p.code_pair FROM pairings p "
     "JOIN sessions s ON p.principal=s.principal WHERE s.access=? AND s.access_until>?",
     {token_hash, std::to_string(seconds_now())});
   if (!found) {
     return std::nullopt;
   }
-  return Actor{(*found)[0], (*found)[1], (*found)[2], (*found)[3] == "1"};
+  return Actor{(*found)[0], (*found)[1], (*found)[2], (*found)[3] == "1", (*found)[4] == "1"};
 }
 
 Reply Api::write(const std::string & path, const Json & body, const std::string & token)
@@ -1332,6 +1381,12 @@ bool Api::fleet_reader(const std::string & terminal) const
     std::ranges::find(fleet_readers_, terminal) != fleet_readers_.end());
 }
 
+bool Api::fleet_writer(const Actor & actor) const
+{
+  return !fleet_session_.empty() && actor.terminal == fleet_publisher_ &&
+         (!actor.code_pair || actor.role == "operator");
+}
+
 std::optional<Reply> Api::fleet_publish_access(std::string_view authorization)
 {
   std::lock_guard lock(mutex_);
@@ -1339,7 +1394,7 @@ std::optional<Reply> Api::fleet_publish_access(std::string_view authorization)
   if (!actor) {
     return error("UNAUTHORIZED");
   }
-  if (fleet_session_.empty() || actor->terminal != fleet_publisher_) {
+  if (!fleet_writer(*actor)) {
     return error("FORBIDDEN");
   }
   return std::nullopt;
@@ -1430,7 +1485,7 @@ Reply Api::fleet_publish(std::string_view authorization, Json snapshot, const st
   if (!actor) {
     return error("UNAUTHORIZED");
   }
-  if (fleet_session_.empty() || actor->terminal != fleet_publisher_) {
+  if (!fleet_writer(*actor)) {
     return error("FORBIDDEN");
   }
   if (!grid_vehicle.empty()) {

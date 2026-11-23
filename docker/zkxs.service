@@ -1,6 +1,7 @@
 [Unit]
 Description=Start and stop the zkxs robot_core and vision containers
 Requires=docker.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
+Wants=zkxs-discovery.service
 After=docker.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
 Conflicts=zkxs-robot-core.service
 

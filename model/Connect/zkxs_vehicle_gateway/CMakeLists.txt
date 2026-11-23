@@ -17,16 +17,29 @@ find_library(ZSTD_LIBRARY NAMES zstd REQUIRED)
 find_package(zkxs_task_executor REQUIRED)
 find_package(zkxs_mola_grid REQUIRED)
 find_package(zkxs_velocity_arbiter REQUIRED)
+find_program(CARGO_EXECUTABLE cargo REQUIRED)
+
+set(pairing_manifest "${CMAKE_CURRENT_SOURCE_DIR}/pairing/Cargo.toml")
+set(pairing_target_dir "${CMAKE_CURRENT_BINARY_DIR}/pairing-target")
+set(pairing_archive "${pairing_target_dir}/release/libzkxs_pairing.a")
+add_custom_command(OUTPUT "${pairing_archive}"
+  COMMAND "${CARGO_EXECUTABLE}" build --locked --release
+    --manifest-path "${pairing_manifest}" --target-dir "${pairing_target_dir}"
+  DEPENDS "${pairing_manifest}" pairing/Cargo.lock pairing/src/lib.rs
+  VERBATIM)
+add_custom_target(zkxs_pairing_build DEPENDS "${pairing_archive}")
 
 add_executable(vehicle_gateway_node
-  src/main.cpp src/server.cpp src/api.cpp src/store.cpp src/ros_adapter.cpp src/maps.cpp src/media.cpp)
+  src/main.cpp src/server.cpp src/api.cpp src/store.cpp src/ros_adapter.cpp src/maps.cpp src/media.cpp src/pairing.cpp)
+add_dependencies(vehicle_gateway_node zkxs_pairing_build)
 target_compile_features(vehicle_gateway_node PRIVATE cxx_std_20)
 target_compile_options(vehicle_gateway_node PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(vehicle_gateway_node PRIVATE include)
 ament_target_dependencies(vehicle_gateway_node rclcpp nav_msgs geometry_msgs sensor_msgs tf2_ros
   zkxs_task_executor zkxs_velocity_arbiter zkxs_mola_grid)
 target_link_libraries(vehicle_gateway_node Boost::boost OpenSSL::SSL OpenSSL::Crypto
-  SQLite::SQLite3 Threads::Threads nlohmann_json::nlohmann_json ${OpenCV_LIBS} ${ZSTD_LIBRARY})
+  SQLite::SQLite3 Threads::Threads nlohmann_json::nlohmann_json ${OpenCV_LIBS} ${ZSTD_LIBRARY}
+  "${pairing_archive}" ${CMAKE_DL_LIBS})
 install(TARGETS vehicle_gateway_node DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS scripts/gateway_identity.py DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
