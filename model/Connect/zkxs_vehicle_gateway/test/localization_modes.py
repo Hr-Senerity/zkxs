@@ -179,6 +179,9 @@ def main():
     parser.add_argument('--archive-only', action='store_true')
     parser.add_argument('--resume-fixture', action='store_true')
     parser.add_argument('--p1-11', action='store_true')
+    parser.add_argument('--fleet-session')
+    parser.add_argument('--fleet-publisher')
+    parser.add_argument('--fleet-reader', action='append', default=[])
     args = parser.parse_args()
     assert args.directory.is_absolute()
     assert os.environ.get('ROS_DOMAIN_ID') in {'195', '196', '197', '198', '199'}
@@ -186,12 +189,22 @@ def main():
     if args.p1_11 and (not args.serve_s or args.archive_only or not args.fixture_guard or
                        not args.vehicle.startswith('zkxs-p1-11-')):
         parser.error('P1-11 serial IO requires the isolated serving options')
+    fleet = {}
+    if args.fleet_session or args.fleet_publisher or args.fleet_reader:
+        if not args.p1_11 or not (args.fleet_session and args.fleet_publisher and args.fleet_reader):
+            parser.error('Fleet mode requires the P1-11 fixture and explicit session, writer and readers')
+        if args.fleet_publisher in args.fleet_reader:
+            parser.error('Fleet writer and readers must have independent terminal identities')
+        fleet = dict(fleet_session_id=args.fleet_session, fleet_view_publisher=args.fleet_publisher,
+                     fleet_view_readers=args.fleet_reader, enable_fleet_follow=True)
     import yaml
     if not args.archive_only:
         if args.rig_path is None:
             parser.error('--rig-path is required for the real MOLA and Nav2 fixture')
         sys.path.insert(0, str(args.rig_path))
         from rig import Rig
+        # The rig adds its source checkout to sys.path. Keep this fixture's sibling modules first.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
     elif args.serve_s <= 0:
         parser.error('--archive-only requires a finite --serve-s duration')
 
@@ -252,7 +265,7 @@ def main():
                    vehicle_id=args.vehicle, bind_addresses=list(dict.fromkeys(['127.0.0.1', args.bind])),
                    port=args.port, identity_directory=str(identity), map_root=str(map_root),
                    enable_map_management=enable_motion, enable_map_bundle_transfer=True,
-                   enable_follow_path=enable_motion, enable_media_preview=args.p1_11))
+                   enable_follow_path=enable_motion, enable_media_preview=args.p1_11, **fleet))
             client = Client(args.port, pin)
             wait_https(client, lambda: stopping)
             if not stopping:
@@ -359,7 +372,7 @@ def main():
         launch('zkxs_task_executor', 'task_executor.launch.py', config('zkxs_task_executor',
                vehicle_id=args.vehicle, state_file=str(directory / 'task.cbor'),
                enable_map_management=True, enable_localization_mode_control=True,
-               enable_follow_path=True, enable_teleop=True, map_root=str(map_root),
+               enable_follow_path=True, enable_fleet_follow=bool(fleet), enable_teleop=True, map_root=str(map_root),
                teleop_guard_from_costmap=not args.fixture_guard))
         client = gateway(True)
         if stopping:
