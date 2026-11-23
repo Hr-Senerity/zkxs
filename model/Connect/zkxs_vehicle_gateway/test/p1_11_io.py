@@ -250,8 +250,16 @@ def initialize_map(client, identity, rig, vehicle, create_map):
         try:
             job = post(route, 202, **fields, **options)['job']
         finally:
-            response = post('/control/leases/' + lease['lease_id'] + '/release', (200, 409), **fields)
-            assert 'error' not in response or response['error']['code'] == 'LEASE_EXPIRED'
+            def released():
+                response = post('/control/leases/' + lease['lease_id'] + '/release', (200, 409), **fields)
+                code = response.get('error', {}).get('code')
+                if code == 'STALE_REVISION':
+                    return False
+                if code not in (None, 'LEASE_EXPIRED'):
+                    raise RuntimeError(response['error'])
+                return True
+
+            wait(released, 5)
 
         def done():
             result = client.request('GET', '/jobs/' + job['job_id'], 200, token=token)['job']
@@ -261,8 +269,8 @@ def initialize_map(client, identity, rig, vehicle, create_map):
 
         return wait(done, 50)
 
+    run_job('/localization/mode', mode='mapping')
     if create_map:
-        run_job('/localization/mode', mode='mapping')
         run_job('/maps/save', map_id='sim_airy', version='v1')
     saved = run_job('/localization/mode', mode='saved_map', map_id='sim_airy', version='v1')
     run_job('/localization/initial_pose', binding=saved['binding'],
