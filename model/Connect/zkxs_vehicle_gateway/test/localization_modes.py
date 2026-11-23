@@ -99,6 +99,7 @@ def exercise(base, node, client, identity, vehicle, map_root):
     first = change('mapping')['binding']
     assert first['kind'] == 'localization_session'
     await_value(lambda: state()['mode'] == 'MAPPING' and state()['localization']['ready'], 8)
+    assert state()['localization']['method'] == 'MAPLESS'
     job('/maps/save', 'COMPLETE', map_id='isolated', version='v1')
     body = transfer(client, token, 'GET', '/maps/isolated/v1/bundle', 200)
     digest = archive_digest(body)
@@ -107,6 +108,7 @@ def exercise(base, node, client, identity, vehicle, map_root):
     second = change('localization_session')['binding']
     assert second['localization_session_id'] != first['localization_session_id']
     await_value(lambda: state()['localization']['binding'] == second, 8)
+    await_value(lambda: state()['localization']['method'] == 'MAPLESS', 8)
     lease = post('/control/leases', 201)
     lease_fields = {k: lease[k] for k in ('lease_id', 'lease_epoch')}
     incompatible = post('/tasks', 409, **lease_fields, binding=first,
@@ -121,8 +123,11 @@ def exercise(base, node, client, identity, vehicle, map_root):
 
     await_value(lambda: matches(saved), 8)
     assert not state()['localization']['ready']
+    assert state()['localization']['method'] is None
     job('/localization/initial_pose', 'COMPLETE', binding=saved, pose=dict(x_m=0., y_m=0., yaw_rad=0.))
     await_value(lambda: state()['health']['navigation'] == 'READY', 15)
+    assert state()['localization']['method'] == 'SLAM'
+    assert state()['localization']['confidence'] is None and state()['localization']['rtk_mode'] is None
     print('PASS saved-map explicit initial pose and real navigation readiness', flush=True)
     third = change('mapping')['binding']
     assert third != second and third != first

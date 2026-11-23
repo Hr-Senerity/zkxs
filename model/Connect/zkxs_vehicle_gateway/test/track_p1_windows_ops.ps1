@@ -1,5 +1,7 @@
+param([switch]$ProgramStatus)
+
 $ErrorActionPreference = 'Stop'
-$pipeName = 'zkxs-p1-7-control'
+$pipeName = $ProgramStatus ? 'zkxs-p1-status-control' : 'zkxs-p1-7-control'
 $ssh = (Get-Command ssh.exe -CommandType Application).Source
 $password = Read-Host 'Jetson P1-7 fixture SSH password' -AsSecureString
 $encoding = [Text.UTF8Encoding]::new($false)
@@ -10,6 +12,25 @@ $askpass = Join-Path $temp.FullName 'askpass.exe'
 function Get-FixtureArguments([hashtable]$Request) {
     switch -CaseSensitive ($Request.command) {
         'snapshot' { return @('snapshot') }
+        'status' {
+            if (!$ProgramStatus) { throw 'Status controls require the program status fixture.' }
+            $arguments = @('status')
+            $allowed = @{
+                chassis = @('online', 'fault', 'unknown')
+                mode = @('auto', 'manual', 'unknown')
+                localization = @('slam', 'mapless', 'unknown', 'stale')
+            }
+            foreach ($field in $allowed.Keys) {
+                if ($Request.ContainsKey($field)) {
+                    if ($Request[$field] -isnot [string] -or $Request[$field] -cnotin $allowed[$field]) {
+                        throw 'Invalid status test input.'
+                    }
+                    $arguments += @("--$field", $Request[$field])
+                }
+            }
+            if ($arguments.Count -eq 1) { throw 'No status input specified.' }
+            return $arguments
+        }
         'receipt' {
             $id = [Guid]::Parse([string]$Request.uuid)
             return @('receipt', $id.ToString('D'))
@@ -51,6 +72,7 @@ function Get-FixtureArguments([hashtable]$Request) {
 
 function Invoke-Fixture([string[]]$Arguments) {
     $command = 'docker exec -w /workspace/zkxs zkxs-dev-robot_core-1 python3 -B model/Connect/zkxs_vehicle_gateway/test/track_p1_ops.py'
+    if ($ProgramStatus) { $command += ' --program-status' }
     $info = [Diagnostics.ProcessStartInfo]::new($ssh)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true

@@ -26,7 +26,7 @@ from nav_msgs.msg import Odometry
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.signals import SignalHandlerOptions
 from tf2_msgs.msg import TFMessage
-from zkxs_task_executor.msg import TaskView
+from zkxs_task_executor.msg import MapBinding, TaskView
 from zkxs_velocity_arbiter.msg import ArbiterStatus, DriveSafety
 
 from client import Client
@@ -57,6 +57,8 @@ class Board:
         self.pending_heartbeat = True
         self.safety = 4
         self.valid = 7
+        self.fault_state = 0
+        self.fault_valid = 0x7f
         self.left = self.right = 0.
         self.skip = False
         self.burst_next = False
@@ -129,7 +131,8 @@ class Board:
                         self.sequence = self.requested_state
                         self.requested_state = None
                     values = (self.left, self.right, 128, -64, 5460, 66, -131, 328,
-                              0x1ff, self.safety, self.valid, 24000, 500, -520, 38, 40, 0, 0x7f)
+                              0x1ff, self.safety, self.valid, 24000, 500, -520, 38, 40,
+                              self.fault_state, self.fault_valid)
                     payload = struct.pack('<ff6hHBBHhhBBBB', *values)
                     batch = bytearray()
                     for _ in range(2 if self.burst_next else 1):
@@ -371,6 +374,38 @@ class CrossHostFixture(Fixture):
                                     last_nonzero_ms=self.elapsed_ms(nonzero[-1][0]) if nonzero else None,
                                     last_command=list(commands[-1][1:]) if commands else None),
                         events=list(self.events))
+
+
+class StatusFixture(CrossHostFixture):
+    def __init__(self, node, root, board):
+        super().__init__(node, root, board)
+        self.localization_method = 'SLAM'
+
+    def operate(self, data):
+        if data.get('command') != 'status':
+            return super().operate(data)
+        chassis, mode, localization = (data.get(key) for key in ('chassis', 'mode', 'localization'))
+        if (chassis not in (None, 'online', 'fault', 'unknown') or
+                mode not in (None, 'manual', 'auto', 'unknown') or
+                localization not in (None, 'mapless', 'slam', 'unknown', 'stale')):
+            raise ValueError('Invalid status test input')
+        with self.board.lock:
+            if chassis is not None:
+                self.board.fault_state = 0 if chassis == 'online' else 1
+                self.board.fault_valid = 0 if chassis == 'unknown' else 0x7f
+            if mode is not None:
+                self.board.valid = (self.board.valid | 4) if mode != 'unknown' else (self.board.valid & ~4)
+                self.board.safety = (self.board.safety | 4) if mode == 'auto' else (self.board.safety & ~4)
+        if localization is not None:
+            self.localization_ready = localization != 'stale'
+            self.localization_method = {'mapless': 'MAPLESS', 'slam': 'SLAM'}.get(localization, '')
+            epoch = self.binding.coordinate_epoch + 1
+            if localization == 'mapless':
+                self.binding = MapBinding(kind=2, localization_session_id='test-live-session',
+                                          coordinate_epoch=epoch)
+            elif localization == 'slam':
+                self.binding = MapBinding(kind=1, map_id='yard-v1', version='9', coordinate_epoch=epoch)
+        return self.event('fixture_status', chassis=chassis, mode=mode, localization=localization)
 
 
 class FixtureControl(socketserver.StreamRequestHandler):
@@ -693,8 +728,11 @@ def run(args, cleanup, stopping):
     cleanup.callback(rclpy.try_shutdown)
     node = rclpy.create_node('track_p1_fixture')
     cleanup.callback(node.destroy_node)
-    sim = CrossHostFixture(node, root, board) if args.p1_7 or args.timing else Fixture(node)
-    if args.p1_7 or args.timing:
+    if args.program_backend is not None:
+        sim = StatusFixture(node, root, board)
+    else:
+        sim = CrossHostFixture(node, root, board) if args.p1_7 or args.timing else Fixture(node)
+    if args.p1_7 or args.timing or args.program_backend is not None:
         board.transmitted = deque(maxlen=256)
     executor = MultiThreadedExecutor(num_threads=6)
     executor.add_node(node)
@@ -709,7 +747,8 @@ def run(args, cleanup, stopping):
     }, key='config')
     launch('zkxs_velocity_arbiter', 'velocity_arbiter')
     launch('zkxs_task_executor', 'task_executor', {
-        'vehicle_id': args.vehicle, 'state_file': str(root / 'task.cbor')})
+        'vehicle_id': args.vehicle, 'state_file': str(root / 'task.cbor'),
+        'isolated_program_backend': args.program_backend or 'disabled'})
     launch('zkxs_vehicle_gateway', 'gateway', {
         'vehicle_id': args.vehicle, 'vehicle_name': 'P1 isolated track',
         'bind_addresses': list(dict.fromkeys(['127.0.0.1', args.bind])),
@@ -719,7 +758,11 @@ def run(args, cleanup, stopping):
         from track_p1_timing import exercise_timing
         exercise_timing(client, root, args, sim)
         return
-    if args.p1_7:
+    if args.program_backend is not None and not args.serve_program_status:
+        from track_p1_program import exercise_program
+        exercise_program(client, root, args, sim)
+        return
+    if args.p1_7 or args.serve_program_status:
         eventually(lambda: sim.latest.get('drive', {}).get('healthy') and sim.latest.get('arbiter'))
         control_path = root / 'control.sock'
         cleanup.callback(control_path.unlink, missing_ok=True)
@@ -758,9 +801,11 @@ def main():
     parser.add_argument('--terminal', help='Serve a dedicated Windows fixture until explicitly stopped')
     parser.add_argument('--p1-7', action='store_true', help='Serve P1-7 with local fixture controls')
     parser.add_argument('--timing', action='store_true', help='Exercise local monotonic P1-7 boundaries')
+    parser.add_argument('--program-backend', choices=('disabled', 'success', 'failure'))
+    parser.add_argument('--serve-program-status', action='store_true', help='Serve the Windows P1 status fixture')
     args = parser.parse_args()
     assert args.directory.is_absolute()
-    assert os.environ.get('ROS_DOMAIN_ID') in ('203', '204')
+    assert os.environ.get('ROS_DOMAIN_ID') in ('203', '204', '206', '207')
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
     if args.timing and (args.p1_7 or args.terminal or args.bind != '127.0.0.1' or
                         os.environ['ROS_DOMAIN_ID'] != '203'):
@@ -770,6 +815,15 @@ def main():
         if (args.directory, args.port, args.bind, args.vehicle, os.environ['ROS_DOMAIN_ID']) != (
                 ROOT, PORT, ADDRESS, 'zkxs-track-p1-7', '204') or args.terminal:
             parser.error('Use the dedicated P1-7 directory, port, identity and ROS domain')
+    if args.serve_program_status:
+        from track_p1_ops import ADDRESS, STATUS_PORT, STATUS_ROOT
+        if (args.directory, args.port, args.bind, args.vehicle, os.environ['ROS_DOMAIN_ID'],
+                args.program_backend) != (STATUS_ROOT, STATUS_PORT, ADDRESS,
+                'zkxs-program-test-win', '207', 'disabled'):
+            parser.error('Use the dedicated program status fixture with the default backend')
+    elif args.program_backend is not None and (args.bind != '127.0.0.1' or
+            os.environ['ROS_DOMAIN_ID'] != '206' or not args.vehicle.startswith('zkxs-program-test-')):
+        parser.error('Program backend tests run only on loopback in domain 206')
     halted = threading.Event()
     with ExitStack() as cleanup:
         for sig in (signal.SIGINT, signal.SIGTERM):

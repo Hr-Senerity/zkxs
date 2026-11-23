@@ -9,14 +9,16 @@ from pathlib import Path
 import uuid
 
 ROOT = Path('/tmp/zkxs-track-p1-7')
+STATUS_ROOT = Path('/tmp/zkxs-p1-status-win')
 ADDRESS = '192.168.1.4'
 PORT = 18483
+STATUS_PORT = 18486
 
 
-def request(payload):
+def request(payload, root):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(8)
-        client.connect(str(ROOT / 'control.sock'))
+        client.connect(str(root / 'control.sock'))
         with client.makefile('rwb') as stream:
             stream.write(json.dumps(payload).encode() + b'\n')
             stream.flush()
@@ -28,11 +30,16 @@ def request(payload):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--program-status', action='store_true')
     commands = parser.add_subparsers(dest='command', required=True)
     settings = commands.add_parser('set')
     for name in ('remote', 'body', 'state'):
         settings.add_argument('--' + name, choices=('on', 'off'))
     settings.add_argument('--pulse-ms', type=int)
+    status = commands.add_parser('status')
+    status.add_argument('--chassis', choices=('online', 'fault', 'unknown'))
+    status.add_argument('--mode', choices=('auto', 'manual', 'unknown'))
+    status.add_argument('--localization', choices=('slam', 'mapless', 'unknown', 'stale'))
     goal = commands.add_parser('goal')
     goal.add_argument('uuid', type=lambda value: uuid.UUID(value).hex)
     operation = goal.add_mutually_exclusive_group(required=True)
@@ -45,16 +52,17 @@ def main():
     ticket.add_argument('role', choices=('operator', 'observer'))
     ticket.add_argument('terminal')
     args = parser.parse_args()
+    root, port = (STATUS_ROOT, STATUS_PORT) if args.program_status else (ROOT, PORT)
 
     if args.command == 'pair':
         if not re.fullmatch(r'windows-[a-z0-9-]{8,56}', args.terminal):
             parser.error('Expected a dedicated Windows terminal ID')
-        request({'command': 'snapshot'})
+        request({'command': 'snapshot'}, root)
         # Only ticket issuance needs the sourced ROS environment.
         from live_gateway import provision
-        value = provision(ROOT / 'identity', args.terminal, args.role, PORT,
+        value = provision(root / 'identity', args.terminal, args.role, port,
                           args.role == 'operator', ADDRESS)
-        path = ROOT / (args.role + '-ticket.json')
+        path = root / (args.role + '-ticket.json')
         temporary = path.with_suffix('.tmp')
         with temporary.open('x') as stream:
             temporary.chmod(0o600)
@@ -64,8 +72,8 @@ def main():
         return
 
     if args.command == 'receipt':
-        request({'command': 'snapshot'})
-        database = (ROOT / 'identity/gateway.sqlite3').as_uri() + '?mode=ro'
+        request({'command': 'snapshot'}, root)
+        database = (root / 'identity/gateway.sqlite3').as_uri() + '?mode=ro'
         with sqlite3.connect(database, uri=True) as connection:
             rows = connection.execute(
                 'SELECT p.role, r.status, r.response FROM requests r '
@@ -74,7 +82,7 @@ def main():
                               for role, status, body in rows if body]))
         return
 
-    print(json.dumps(request(vars(args)), separators=(',', ':')))
+    print(json.dumps(request(vars(args), root), separators=(',', ':')))
 
 
 if __name__ == '__main__':

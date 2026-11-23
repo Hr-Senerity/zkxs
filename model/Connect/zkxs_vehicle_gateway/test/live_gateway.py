@@ -112,6 +112,8 @@ class Simulation:
     def __init__(self, node):
         self.node = node
         self.binding = MapBinding(kind=1, map_id='yard-v1', version='9', coordinate_epoch=1)
+        self.localization_ready = True
+        self.localization_method = ''
         self.standstill = True
         self.cancel_can_finish = False
         self.odom_enabled = True
@@ -140,7 +142,9 @@ class Simulation:
     def publish(self):
         stamp = self.node.get_clock().now().to_msg()
         self.pubs['readiness'].publish(Readiness(stamp=stamp, binding=self.binding,
-            localization_ready=True, tf_ready=True, costmap_ready=True, navigation_ready=True))
+            localization_ready=self.localization_ready, tf_ready=self.localization_ready,
+            costmap_ready=True, navigation_ready=self.localization_ready,
+            localization_method=self.localization_method))
         if self.drive_enabled:
             self.pubs['safety'].publish(DriveSafety(stamp=stamp, healthy=self.drive_healthy,
                 standstill=self.standstill, emergency_stop=self.estop))
