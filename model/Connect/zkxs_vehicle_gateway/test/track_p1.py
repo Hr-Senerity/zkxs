@@ -460,8 +460,18 @@ def exercise(client, root, args, sim, board):
         snapshot = state()
         kind = 'navigate_to_pose' if len(points) == 1 else 'navigate_through_poses'
         goals = {'goal': points[0]} if len(points) == 1 else {'goals': points}
-        return write('/tasks', 202, snapshot['control']['revision'],
-                     binding=snapshot['localization']['binding'], type=kind, **goals, **fields)['task']
+        request = dict(vehicle_id=args.vehicle, request_id=str(uuid.uuid4()),
+                       expected_revision=snapshot['control']['revision'],
+                       binding=snapshot['localization']['binding'], type=kind, **goals, **fields)
+
+        def submit_ready():
+            reply = client.request('POST', '/tasks', (202, 503), request, token)
+            if 'task' in reply:
+                return reply['task']
+            assert reply['error']['code'] == 'NOT_READY'
+            return None
+
+        return eventually(submit_ready, timeout=2.)
 
     def pose_is(linear, yaw):
         def match():
