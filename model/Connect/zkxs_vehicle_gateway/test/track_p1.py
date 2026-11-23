@@ -59,6 +59,7 @@ class Board:
         self.valid = 7
         self.left = self.right = 0.
         self.skip = False
+        self.burst_next = False
         self.step = False
         self.requested_state = None
         self.transmitted = []
@@ -129,9 +130,14 @@ class Board:
                         self.requested_state = None
                     values = (self.left, self.right, 128, -64, 5460, 66, -131, 328,
                               0x1ff, self.safety, self.valid, 24000, 500, -520, 38, 40, 0, 0x7f)
-                    self.emit(frame(0x22, self.sequence, struct.pack('<ff6hHBBHhhBBBB', *values)))
-                    self.transmitted.append((self.sequence, instant))
-                    self.sequence = (self.sequence + 1) % 65536
+                    payload = struct.pack('<ff6hHBBHhhBBBB', *values)
+                    batch = bytearray()
+                    for _ in range(2 if self.burst_next else 1):
+                        batch.extend(frame(0x22, self.sequence, payload))
+                        self.transmitted.append((self.sequence, instant))
+                        self.sequence = (self.sequence + 1) % 65536
+                    self.emit(batch)
+                    self.burst_next = False
                     if self.step:
                         self.state_enabled = False
                 self.read_commands(instant)
@@ -514,6 +520,14 @@ def exercise(client, root, args, sim, board):
     initial = submit(points[:1])
     path = '/tasks/' + initial['task_id']
     eventually(lambda: board_motion(board, 0))
+    with board.lock:
+        board.burst_next = True
+    eventually(lambda: not board.burst_next)
+    after_burst = time.monotonic()
+    time.sleep(.3)
+    assert get_task()['status'] == 'RUNNING' and board_motion(board, after_burst)
+    assert len(sim.goals) == 1
+    print('PASS short contiguous STATE batch preserves the active grant and original Goal', flush=True)
     asserted = soft(True)
     assert asserted['app_soft_estop_active'] is True and asserted['chassis_estop_active'] is False
     waiting = task_is(lambda task: task['status'] == 'WAIT_ESTOP')

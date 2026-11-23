@@ -32,7 +32,7 @@ private:
   void disconnect();
   void reset_samples();
   void handle_heartbeat(const Frame & frame, Clock::time_point time);
-  void handle_state(const Frame & frame, Clock::time_point time);
+  bool handle_state(const Frame & frame, Clock::time_point time);
   void publish_motion(Clock::time_point time, const rclcpp::Time & stamp);
   Safety safety(Clock::time_point time, const rclcpp::Time & stamp) const;
   void publish_diagnostics(const Safety & feedback);

@@ -22,6 +22,7 @@ namespace
 using namespace std::chrono_literals;
 constexpr auto state_timeout = 100ms;
 constexpr auto heartbeat_timeout = 3s;
+constexpr auto short_batch_limit = 40ms;
 
 bool bit(unsigned bits, unsigned index)
 {
@@ -32,6 +33,15 @@ bool wheels_valid(const State & state)
 {
   return (state.measurement_valid & 3) == 3 && std::isfinite(state.left) &&
          std::isfinite(state.right);
+}
+
+bool same_drive_safety(const State & previous, const State & current)
+{
+  return previous.safety_state == current.safety_state &&
+         previous.safety_valid == current.safety_valid &&
+         previous.fault_state == current.fault_state &&
+         previous.fault_valid == current.fault_valid &&
+         wheels_valid(previous) == wheels_valid(current);
 }
 
 speed_t serial_speed(int baud)
@@ -185,12 +195,12 @@ void Driver::handle_heartbeat(const Frame & frame, Clock::time_point time)
   heartbeat_at_ = time;
 }
 
-void Driver::handle_state(const Frame & frame, Clock::time_point time)
+bool Driver::handle_state(const Frame & frame, Clock::time_point time)
 {
   if (!generation_ || time - heartbeat_at_ >= heartbeat_timeout ||
     (state_sequence_ && !newer(frame.sequence, *state_sequence_)))
   {
-    return;
+    return false;
   }
   if (state_sequence_ && static_cast<uint16_t>(frame.sequence - *state_sequence_) != 1) {
     odometry_at_.reset();
@@ -198,6 +208,7 @@ void Driver::handle_state(const Frame & frame, Clock::time_point time)
   state_sequence_ = frame.sequence;
   state_ = decode_state(frame);
   state_at_ = time;
+  return true;
 }
 
 Driver::Safety Driver::safety(Clock::time_point time, const rclcpp::Time & stamp) const
@@ -435,6 +446,8 @@ void Driver::poll()
       } else {
         auto frames = parser_.read(std::span(bytes).first(count > 0 ? count : 0), time);
         size_t states = 0;
+        bool stable_batch = previous_state_at != Clock::time_point{} &&
+          time - previous_state_at <= short_batch_limit;
         for (const auto & frame : frames) {
           if (frame.type == heartbeat_type) {
             const auto previous = generation_;
@@ -445,12 +458,22 @@ void Driver::poll()
               break;
             }
           } else {
-            handle_state(frame, time);
-            ++states;
+            const auto previous = state_;
+            const auto sequence = state_sequence_;
+            if (handle_state(frame, time) && ++states > 1) {
+              stable_batch = stable_batch && sequence &&
+                static_cast<uint16_t>(frame.sequence - *sequence) == 1 &&
+                same_drive_safety(previous, state_);
+            }
           }
         }
-        if (states > 1 || count == static_cast<ssize_t>(bytes.size())) {
-          // No source timestamps are available for queued samples.
+        if (states > 1) {
+          // Keep short and consistent status bursts without integrating across the queue.
+          odometry_at_.reset();
+        }
+        if ((states > 1 && (!stable_batch || states > 4)) ||
+          count == static_cast<ssize_t>(bytes.size()))
+        {
           reset_samples();
           tcflush(fd_, TCIFLUSH);
         }
