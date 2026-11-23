@@ -259,11 +259,23 @@ def initialize_map(client, identity, rig, vehicle, create_map):
     wait(lambda: (snapshot := state())['capabilities']['localization_mode_control'] and
          snapshot['health']['chassis'] == 'ONLINE')
 
+    def post_fresh(path, status, **fields):
+        def attempt():
+            reply = post(path, (status, 409), **fields)
+            code = reply.get('error', {}).get('code')
+            if code == 'STALE_REVISION':
+                return None
+            if code:
+                raise RuntimeError(reply['error'])
+            return reply
+
+        return wait(attempt, 5)
+
     def run_job(route, **options):
-        lease = post('/control/leases', 201)
+        lease = post_fresh('/control/leases', 201)
         fields = {key: lease[key] for key in ('lease_id', 'lease_epoch')}
         try:
-            job = post(route, 202, **fields, **options)['job']
+            job = post_fresh(route, 202, **fields, **options)['job']
         finally:
             def released():
                 response = post('/control/leases/' + lease['lease_id'] + '/release', (200, 409), **fields)
