@@ -5,6 +5,7 @@ from collections import deque
 import json
 import socketserver
 import struct
+import subprocess
 import threading
 import time
 
@@ -230,7 +231,12 @@ class FullIo:
 
 
 def initialize_map(client, identity, rig, vehicle, create_map):
-    ticket = provision(identity, 'p1-11-bootstrap', 'operator', client.port)
+    terminal = 'p1-11-bootstrap'
+    # Resume the same fixture without resetting the Windows pairings or keeping its old bootstrap session.
+    subprocess.run(['ros2', 'run', 'zkxs_vehicle_gateway', 'gateway_identity.py', '--directory',
+                    str(identity), 'revoke', '--terminal', terminal],
+                   check=True, stdout=subprocess.DEVNULL)
+    ticket = provision(identity, terminal, 'operator', client.port)
     token = client.request('POST', '/pair', 200, {
         key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')})['access_token']
 
@@ -285,3 +291,6 @@ def initialize_map(client, identity, rig, vehicle, create_map):
     run_job('/localization/initial_pose', binding=saved['binding'],
             pose=dict(x_m=.1, y_m=-.1, yaw_rad=.08))
     wait(lambda: state()['health']['navigation'] == 'READY')
+    subprocess.run(['ros2', 'run', 'zkxs_vehicle_gateway', 'gateway_identity.py', '--directory',
+                    str(identity), 'revoke', '--terminal', terminal],
+                   check=True, stdout=subprocess.DEVNULL)

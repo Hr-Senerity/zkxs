@@ -392,7 +392,8 @@ def main():
                 base.wait(lambda: stable.navigation_ready, 45, 'Synthetic localization / real Nav2 readiness')
                 print('P111_STABLE_LOCALIZATION synthetic_pose_grid_cloud real_coordinator_nav2_serial', flush=True)
             else:
-                initialize_map(client, identity, base, args.vehicle, create_map=args.fixture_map is None)
+                initialize_map(client, identity, base, args.vehicle,
+                               create_map=not (map_root / 'sim_airy' / 'v1').is_dir())
             print(f'P111_READY vehicle={args.vehicle} port={args.port}', flush=True)
         deadline = time.monotonic() + args.serve_s
         while not stopping and time.monotonic() < deadline:
