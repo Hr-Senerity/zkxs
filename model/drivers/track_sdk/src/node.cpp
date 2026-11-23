@@ -237,10 +237,14 @@ Driver::Safety Driver::safety(Clock::time_point time, const rclcpp::Time & stamp
   feedback.standstill = feedback.standstill_valid && std::abs(state_.left) <= standstill_limit_ &&
     std::abs(state_.right) <= standstill_limit_;
   constexpr unsigned critical_faults = 0x63;  // CAN timeouts, bus-off and bus voltage
+  constexpr unsigned required_chassis_faults = 0x23;  // Left/right CAN timeouts and bus-off
+  feedback.chassis_fault = (state_.fault_state & state_.fault_valid & critical_faults) != 0;
+  feedback.chassis_fault_valid = feedback.chassis_fault ||
+    (wheels_valid(state_) && (state_.fault_valid & required_chassis_faults) == required_chassis_faults);
   const bool sources_known = feedback.remote_estop_valid &&
     (physical_config_ == 0 || (physical_config_ == 1 && feedback.body_estop_valid));
   feedback.healthy = drive_.has_value() && feedback.standstill_valid && feedback.mode_valid &&
-    sources_known && (state_.fault_state & state_.fault_valid & critical_faults) == 0;
+    sources_known && !feedback.chassis_fault;
   return feedback;
 }
 

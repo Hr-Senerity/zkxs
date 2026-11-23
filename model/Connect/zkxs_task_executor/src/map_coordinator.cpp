@@ -370,6 +370,9 @@ struct MapCoordinator::Impl
     // within the bounded window still proves registration while the pose and TF stay fresh.
     const bool registered = initializing ? newest_fresh && matching >= 2 : matching > 0;
     output.localization_ready = pose_ready && current_tf && registered;
+    if (output.localization_ready) {
+      output.localization_method = live ? "MAPLESS" : "SLAM";
+    }
     output.costmap_ready = fresh(local_cost, 3000) && fresh(global_cost, 3500) &&
       ns(global_cost) > map_after && ns(local_cost) > pose_after;
     output.navigation_ready = output.localization_ready && output.costmap_ready;

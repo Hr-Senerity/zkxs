@@ -8,6 +8,7 @@ int main(int argc, char ** argv)
   executor->configure_teleop();
   executor->configure_follow_path();
   executor->configure_fleet_follow();
+  executor->configure_program();
   rclcpp::spin(executor);
   rclcpp::shutdown();
   return 0;

@@ -95,6 +95,12 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
       state_.updates.push_back(*incoming);
     });
   leases_ = create_publisher<Lease>("/task_executor/control_lease", rclcpp::QoS(1).reliable());
+  program_ = create_subscription<Program>("/zkxs_task_executor/program_state",
+    rclcpp::QoS(1).reliable().transient_local(), [this](Program::ConstSharedPtr incoming) {
+      std::lock_guard lock(mutex_);
+      update(state_.program, *incoming);
+    });
+  program_action_ = create_client<ProgramAction>("/zkxs_task_executor/program_action");
   mutate_ = create_client<Mutate>("/zkxs_task_executor/mutate");
   get_ = create_client<Get>("/zkxs_task_executor/get");
   reset_ = create_client<Reset>("/control/reset_estop_checked");
@@ -126,6 +132,7 @@ RosAdapter::State RosAdapter::sample(bool drain_updates)
   result.odom = state_.odom;
   result.pose = state_.pose;
   result.task = state_.task;
+  result.program = state_.program;
   result.binding_since_ns = state_.binding_since_ns;
   if (drain_updates) {
     result.updates.swap(state_.updates);
@@ -167,6 +174,14 @@ std::shared_ptr<RosAdapter::Get::Response> RosAdapter::get(
 }
 
 bool RosAdapter::mutate_ready() const {return mutate_->service_is_ready();}
+
+bool RosAdapter::program_ready() const {return program_action_->service_is_ready();}
+
+std::shared_ptr<RosAdapter::ProgramAction::Response> RosAdapter::program_action(
+  const ProgramAction::Request & request)
+{
+  return program_ready() ? call(*program_action_, request) : nullptr;
+}
 
 bool RosAdapter::reset_ready() const {return reset_->service_is_ready();}
 

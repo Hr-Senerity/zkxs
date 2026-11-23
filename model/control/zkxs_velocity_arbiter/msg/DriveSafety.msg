@@ -16,3 +16,6 @@ bool body_estop_config_known
 bool body_estop_configured
 bool body_estop_valid
 bool body_estop
+# Current chassis fault evidence from the same accepted STATE sample.
+bool chassis_fault_valid
+bool chassis_fault

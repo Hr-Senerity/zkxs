@@ -1,4 +1,5 @@
 #include "zkxs_task_executor/node.hpp"
+#include "zkxs_task_executor/program_manager.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -872,6 +873,18 @@ const char * TaskExecutor::resume_error(const Task & selected) const
     return "WAITING_FOR_STANDSTILL";
   }
   return nullptr;
+}
+
+TaskExecutor::~TaskExecutor() = default;
+
+void TaskExecutor::configure_program()
+{
+  programs_ = std::make_unique<ProgramManager>(*this, vehicle_id_,
+      [this](const ProgramManager::Action::Request & req) {
+        return fresh(lease_, lease_timeout_) && lease_->message.active && req.lease_epoch > 0 &&
+               lease_->message.principal == req.principal && lease_->message.lease_id == req.lease_id &&
+               lease_->message.lease_epoch == req.lease_epoch;
+      });
 }
 
 bool TaskExecutor::lease_matches(const Mutate::Request & req) const

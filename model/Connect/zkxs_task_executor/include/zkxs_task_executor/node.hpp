@@ -30,14 +30,18 @@
 
 namespace zkxs_task_executor
 {
+class ProgramManager;
+
 class TaskExecutor : public rclcpp::Node
 {
 public:
   TaskExecutor();
+  ~TaskExecutor() override;
   void configure_maps();
   void configure_teleop();
   void configure_follow_path();
   void configure_fleet_follow();
+  void configure_program();
 
 private:
   using Nav = nav2_msgs::action::NavigateToPose;
@@ -150,6 +154,7 @@ private:
 
   std::string vehicle_id_;
   Journal journal_;
+  std::unique_ptr<ProgramManager> programs_;
   Millis readiness_timeout_, lease_timeout_, drive_timeout_, action_timeout_, stop_timeout_,
     arbiter_timeout_, task_timeout_;
   bool recovery_required_{false}, storage_failed_{false};

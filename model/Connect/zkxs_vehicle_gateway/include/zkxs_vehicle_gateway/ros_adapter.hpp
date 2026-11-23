@@ -13,6 +13,7 @@
 #include <zkxs_task_executor/srv/get_task.hpp>
 #include <zkxs_task_executor/srv/fleet_follow.hpp>
 #include <zkxs_task_executor/srv/mutate_task.hpp>
+#include <zkxs_task_executor/srv/program_action.hpp>
 #include <zkxs_task_executor/srv/teleop.hpp>
 #include <zkxs_velocity_arbiter/msg/arbiter_status.hpp>
 #include <zkxs_velocity_arbiter/msg/drive_safety.hpp>
@@ -30,6 +31,8 @@ public:
   using TaskView = zkxs_task_executor::msg::TaskView;
   using Lease = zkxs_task_executor::msg::ControlLease;
   using Mutate = zkxs_task_executor::srv::MutateTask;
+  using ProgramAction = zkxs_task_executor::srv::ProgramAction;
+  using Program = zkxs_task_executor::msg::ProgramState;
   using Get = zkxs_task_executor::srv::GetTask;
   using Arbiter = zkxs_velocity_arbiter::msg::ArbiterStatus;
   using Drive = zkxs_velocity_arbiter::msg::DriveSafety;
@@ -47,6 +50,7 @@ public:
     std::optional<Odom> odom;
     std::optional<Odom> pose;
     std::optional<TaskView> task;
+    std::optional<Program> program;
     std::deque<TaskView> updates;
     std::int64_t binding_since_ns{};
     bool events_lost{};
@@ -59,6 +63,8 @@ public:
   std::shared_ptr<Mutate::Response> mutate(const Mutate::Request & request);
   std::shared_ptr<Get::Response> get(const std::string & vehicle_id, const std::string & task_id);
   bool mutate_ready() const;
+  bool program_ready() const;
+  std::shared_ptr<ProgramAction::Response> program_action(const ProgramAction::Request & request);
   std::shared_ptr<Reset::Response> reset_estop(std::uint64_t generation);
   bool reset_ready() const;
   std::shared_ptr<SoftEstop::Response> set_soft_estop(std::uint64_t generation, bool active);
@@ -77,8 +83,10 @@ private:
   rclcpp::Subscription<Drive>::SharedPtr drive_;
   rclcpp::Subscription<Odom>::SharedPtr odom_, pose_;
   rclcpp::Subscription<TaskView>::SharedPtr task_;
+  rclcpp::Subscription<Program>::SharedPtr program_;
   rclcpp::Publisher<Lease>::SharedPtr leases_;
   rclcpp::Client<Mutate>::SharedPtr mutate_;
+  rclcpp::Client<ProgramAction>::SharedPtr program_action_;
   rclcpp::Client<Get>::SharedPtr get_;
   rclcpp::Client<Reset>::SharedPtr reset_;
   rclcpp::Client<SoftEstop>::SharedPtr soft_estop_;

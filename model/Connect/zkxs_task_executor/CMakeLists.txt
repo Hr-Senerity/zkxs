@@ -14,11 +14,13 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/OrderedTaskStatus.msg" "msg/OrderedMutateReply.msg"
   "msg/RouteTaskStatus.msg" "msg/RouteMutateReply.msg"
   "msg/MapBinding.msg" "msg/Readiness.msg" "msg/ControlLease.msg" "msg/TaskStatus.msg" "msg/TaskView.msg"
-  "msg/MapJob.msg" "msg/MapView.msg"
-  "srv/MutateTask.srv" "srv/GetTask.srv" "srv/BeginMapJob.srv" "srv/Teleop.srv" "srv/FleetFollow.srv" DEPENDENCIES builtin_interfaces)
+  "msg/MapJob.msg" "msg/MapView.msg" "msg/ProgramState.msg"
+  "srv/MutateTask.srv" "srv/GetTask.srv" "srv/BeginMapJob.srv" "srv/Teleop.srv" "srv/FleetFollow.srv"
+  "srv/ProgramAction.srv" DEPENDENCIES builtin_interfaces)
 ament_export_dependencies(rosidl_default_runtime)
 rosidl_get_typesupport_target(typesupport ${PROJECT_NAME} rosidl_typesupport_cpp)
-add_executable(task_executor_node src/main.cpp src/node.cpp src/journal.cpp src/map_coordinator.cpp src/teleop.cpp src/fleet_follow.cpp)
+add_executable(task_executor_node src/main.cpp src/node.cpp src/journal.cpp src/map_coordinator.cpp
+  src/teleop.cpp src/fleet_follow.cpp src/program_manager.cpp)
 target_compile_features(task_executor_node PRIVATE cxx_std_20)
 target_include_directories(task_executor_node PRIVATE include)
 ament_target_dependencies(task_executor_node ${dependencies})

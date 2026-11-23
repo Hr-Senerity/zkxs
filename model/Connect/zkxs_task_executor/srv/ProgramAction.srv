@@ -1,0 +1,12 @@
+string vehicle_id
+string principal
+string request_id
+uint64 expected_revision
+string lease_id
+uint64 lease_epoch
+string action
+bool lookup_only
+---
+bool accepted
+string error_code
+zkxs_task_executor/ProgramState program

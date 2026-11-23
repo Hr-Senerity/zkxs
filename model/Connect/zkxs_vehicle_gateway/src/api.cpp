@@ -29,6 +29,7 @@ constexpr char prefix[] = "/api/v1";
 constexpr char lease_path[] = "/control/leases";
 constexpr char reset_path[] = "/safety/estop/reset";
 constexpr char soft_estop_path[] = "/safety/estop/soft";
+constexpr char program_path[] = "/programs/action";
 
 std::int64_t seconds_now()
 {
@@ -228,6 +229,21 @@ bool normalize_goal(Json & goal)
   return true;
 }
 
+Json program_json(const RosAdapter::Program * program)
+{
+  Json result = {{"revision", "0"}, {"state", "UNKNOWN"}, {"job", nullptr}};
+  if (program) {
+    result["revision"] = std::to_string(program->revision);
+    result["state"] = program->state;
+    if (!program->request_id.empty()) {
+      result["job"] = {{"request_id", program->request_id}, {"action", program->action},
+        {"status", program->status},
+        {"error_code", program->error_code.empty() ? Json(nullptr) : Json(program->error_code)}};
+    }
+  }
+  return result;
+}
+
 Json task_json(const Task & task, bool resume_allowed = false,
   std::string_view resume_block_reason = "TASK_NOT_WAITING_ESTOP")
 {
@@ -384,6 +400,7 @@ Reply Api::error(const std::string & code, const std::string & id, Json details)
   else if (code == "QUOTA_EXCEEDED") {status = 429;}
   else if (code == "TIMEOUT") {status = 504;}
   else if (code == "NOT_READY" || code == "UPSTREAM_FAILED" || code == "STORAGE_FAILED" ||
+    code == "PROGRAM_UNCONFIRMED" ||
     code == "RECOVERY_REQUIRED" || code == "RESET_UNCONFIRMED") {status = 503;}
   Json body = {{"vehicle_id", vehicle_id}, {"error", {{"code", code}, {"message", code},
       {"retryable", (status == 503 || status == 504) && code != "RECOVERY_REQUIRED" &&
@@ -641,6 +658,7 @@ Reply Api::install_session(const Actor & actor)
   }
   if (actor.role == "operator") {
     permissions.push_back("task:write");
+    permissions.push_back("program:write");
     if (actor.estop_reset) {
       permissions.push_back("estop:reset");
     }
@@ -686,12 +704,15 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
     (path.starts_with("/tasks/") && (path.ends_with("/cancel") || path.ends_with("/resume") ||
     path.ends_with("/continue")));
   const bool is_soft = path == soft_estop_path;
+  const bool is_program = path == program_path;
   const bool is_reset = path == reset_path;
   const bool is_teleop = path == "/teleop/start" || path == "/teleop/stop" || path == "/teleop/command";
   const bool is_map = maps_.enabled() &&
     (path == "/maps/load" || path == "/maps/save" || path == "/localization/initial_pose" ||
     path == "/localization/mode");
-  if (!is_lease && !is_task && !is_reset && !is_soft && !is_map && !is_teleop && !fleet_follow) {
+  if (!is_lease && !is_task && !is_reset && !is_soft && !is_map && !is_teleop && !fleet_follow &&
+    !is_program)
+  {
     return error("NOT_FOUND", id);
   }
   if (is_soft && (!body.contains("active") || !body["active"].is_boolean())) {
@@ -775,6 +796,9 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   if (is_reset || is_soft) {
     return reset_write(lock, body, *actor, id, digest, expected, prior, is_soft);
   }
+  if (is_program) {
+    return program_write(lock, body, *actor, id, digest, expected, prior);
+  }
   if (is_map) {
     return map_write(lock, path, body, *actor, id, digest, expected, prior);
   }
@@ -782,6 +806,66 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
     return teleop_write(lock, path, body, *actor, id, expected, digest, prior);
   }
   return task_write(lock, path, normalized, *actor, id, digest, expected, prior);
+}
+
+Reply Api::program_write(std::unique_lock<std::mutex> & lock, const Json & body, const Actor & actor,
+  const std::string & id, const std::string & digest, std::uint64_t expected,
+  const std::optional<Store::Row> & prior)
+{
+  const auto action = string(body, "action");
+  if (action != "start" && action != "stop") {
+    return error("INVALID_ARGUMENT", id);
+  }
+  if (!prior && !held(actor, body)) {
+    return error("LEASE_EXPIRED", id);
+  }
+  if (!ros_.program_ready()) {
+    return error("NOT_READY", id);
+  }
+  RosAdapter::ProgramAction::Request request;
+  request.vehicle_id = vehicle_id;
+  request.principal = actor.principal;
+  request.request_id = id;
+  request.expected_revision = expected;
+  request.lease_id = string(body, "lease_id");
+  request.lease_epoch = number(body, "lease_epoch");
+  request.action = action;
+  // An interrupted write can be looked up but is never dispatched a second time.
+  request.lookup_only = prior.has_value();
+  if (!prior) {
+    store_.execute("INSERT INTO requests VALUES (?,?,?,'program',0,'',?)",
+      {actor.principal, id, digest, std::to_string(seconds_now())});
+  }
+  lock.unlock();
+  auto answer = ros_.program_action(request);
+  // The executor may receive the Service call before the control-lease heartbeat.
+  for (int attempt = 0; attempt < 5 && !prior && answer &&
+    answer->error_code == "LEASE_EXPIRED"; ++attempt)
+  {
+    std::this_thread::sleep_for(40ms);
+    lock.lock();
+    expire();
+    const bool still_held = held(actor, body);
+    lock.unlock();
+    if (!still_held) {
+      break;
+    }
+    answer = ros_.program_action(request);
+  }
+  lock.lock();
+  if (!answer) {
+    return error("PROGRAM_UNCONFIRMED", id);
+  }
+  if (!answer->accepted) {
+    if (!prior) {
+      store_.execute("DELETE FROM requests WHERE principal=? AND id=?", {actor.principal, id});
+    }
+    return error(answer->error_code, id);
+  }
+  Reply response{202, {{"vehicle_id", vehicle_id}, {"program", program_json(&answer->program)}}};
+  store_.execute("UPDATE requests SET status='202', response=? WHERE principal=? AND id=?",
+    {response.body.dump(), actor.principal, id});
+  return response;
 }
 
 Reply Api::teleop_write(std::unique_lock<std::mutex> & lock, const std::string & path,
@@ -1841,7 +1925,10 @@ void Api::reconcile()
   const auto safety = update_safety(sample);
   const bool safe_fresh = safety.at("drive_feedback_fresh").get<bool>();
   Json replace = Json::object();
+  const auto method = ready ? sample.ready->localization_method : "";
+  const bool method_known = method == "MAPLESS" || method == "SLAM" || method == "RTK";
   Json localization = {{"ready", ready}, {"binding", ready_fresh ? current_binding() : Json(nullptr)},
+    {"method", method_known ? Json(method) : Json(nullptr)},
     {"confidence", nullptr}, {"rtk_mode", nullptr}};
   if (ready_fresh && binding_ && sample.ready->binding == *binding_) {
     const auto evidence = maps_.archive_evidence(*binding_);
@@ -1856,6 +1943,10 @@ void Api::reconcile()
     replace["control"] = control();
   }
   auto capabilities = state_.at("capabilities");
+  const auto program_age = sample.program ? ros_.age_ms(sample.program->stamp) : std::nullopt;
+  const bool program_fresh = program_age && *program_age <= 1000 &&
+    sample.program->vehicle_id == vehicle_id;
+  capabilities["program_control"] = program_fresh && ros_.program_ready();
   capabilities["teleop"] = ros_.teleop_ready();
   capabilities["app_soft_estop"] = ros_.soft_estop_ready();
   capabilities["task_continue"] = ros_.mutate_ready() && ros_.soft_estop_ready();
@@ -1864,12 +1955,19 @@ void Api::reconcile()
   if (capabilities != state_.at("capabilities")) {
     replace["capabilities"] = std::move(capabilities);
   }
+  const char * chassis = "UNKNOWN";
+  if (drive_fresh && sample.drive->board_feedback && sample.drive->board_online &&
+    sample.drive->state_fresh && sample.drive->chassis_fault_valid)
+  {
+    chassis = sample.drive->chassis_fault ? "FAULT" : "ONLINE";
+  }
   const Json next = {{"localization", localization}, {"safety", safety},
+        {"program", program_json(program_fresh ? &*sample.program : nullptr)},
         {"mode", maps_.enabled() ? maps_.mode() : ready ? "LOCALIZING" : "STANDBY"},
         {"health", {{"navigation", navigation ? "READY" : "UNAVAILABLE"},
           {"localization", ready ? "READY" : "UNAVAILABLE"},
           {"drive", !safe_fresh ? "UNKNOWN" : sample.drive->healthy ? "READY" : "DEGRADED"},
-          {"battery_pct", nullptr}}}};
+          {"chassis", chassis}, {"battery_pct", nullptr}}}};
   for (const auto & [key, value] : next.items()) {
     if (!state_.contains(key) || state_[key] != value) {
       replace[key] = value;
