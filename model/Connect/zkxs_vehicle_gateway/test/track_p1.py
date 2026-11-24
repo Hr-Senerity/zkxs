@@ -490,6 +490,7 @@ def exercise(client, root, args, sim, board):
         return write(path + '/' + name, code, get_task()['revision'], **fields)
 
     def submit(points):
+        renew()
         snapshot = state()
         kind = 'navigate_to_pose' if len(points) == 1 else 'navigate_through_poses'
         goals = {'goal': points[0]} if len(points) == 1 else {'goals': points}
