@@ -195,8 +195,9 @@ def administer(directory, vehicle, action, terminal=None):
             return ''
         elif action == 'show':
             return grouped(config(database, CODE_KEY))
-        elif action == 'allow':
-            row = database.execute("UPDATE pairings SET role='operator' WHERE terminal=?", (terminal,))
+        elif action in {'allow', 'observe'}:
+            role = 'operator' if action == 'allow' else 'observer'
+            row = database.execute('UPDATE pairings SET role=? WHERE terminal=?', (role, terminal))
             if row.rowcount != 1:
                 raise ValueError('No paired terminal with that ID')
         else:
@@ -320,7 +321,7 @@ def main():
     commands = parser.add_subparsers(dest='action', required=True)
     for name in ('init', 'list', 'show', 'rotate', 'desktop', 'desktop-gui', 'install-desktop'):
         commands.add_parser(name)
-    for name in ('allow', 'lost'):
+    for name in ('allow', 'observe', 'lost'):
         commands.add_parser(name).add_argument('terminal', type=identifier)
     args = parser.parse_args()
     os.umask(0o077)

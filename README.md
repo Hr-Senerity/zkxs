@@ -51,6 +51,8 @@ ZKXS_GATEWAY_ADDRESSES=127.0.0.1
 
 Jetson 桌面「车辆连接管理」提供查看配对码、允许指定终端操控、普通换码和终端丢失。部署时检测到 Zenity 即安装图形菜单。选择「允许此终端操控」后从已配对终端列表选取目标，选择「刷新配对码」后确认换码，已登记终端保持连接。未安装 Zenity 时，桌面入口打开终端菜单，也可运行 `bash /opt/zkxs/scripts/connect.sh --user nvidia --vehicle zkxs-001 desktop`。Avahi 已安装时，部署的宿主发现服务广播车辆 ID、API 和显示名。
 
+已停稳并释放控制租约后，部署用户可运行 `bash /opt/zkxs/scripts/connect.sh --user nvidia --vehicle zkxs-001 observe <terminal-id>`，将指定终端恢复为只读，保留现有配对。终端通过既有会话刷新读取权限；再次授予操控使用 `allow <terminal-id>`。
+
 首次部署或改动镜像定义后，在 Jetson 的 core 检出中执行。先按部署环境文件配置两份实际挂载工作树。首次只需构建缺失镜像，已存在的旧 core 镜像用以下命令显式迁移。
 
 ```bash
