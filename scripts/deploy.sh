@@ -89,12 +89,13 @@ runtime_assets=(
     scripts/connect.sh scripts/connect_identity.py
     model/Connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh
 )
-units=(zkxs.service zkxs-discovery.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer)
+units=(zkxs.service zkxs-discovery.service zkxs-nx-resources.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer)
 if [[ "$mode" == prepare ]]; then
     install -d -m 0700 /var/backups/zkxs
     backup=$(mktemp -d /var/backups/zkxs/deploy.XXXXXX)
     paths=(etc/zkxs/robot-core.env)
     [[ ! -r "$connect_env" ]] || paths+=(etc/zkxs/connect-runtime.env)
+    [[ ! -x "$runtime/bin/nx_resource_sampler" ]] || paths+=(opt/zkxs/bin/nx_resource_sampler)
     for asset in "${runtime_assets[@]}"; do
         [[ ! -e "$runtime/$asset" ]] || paths+=("opt/zkxs/$asset")
     done
@@ -179,6 +180,7 @@ if [[ "$mode" == prepare ]]; then
     done
     install -m 0644 "$root/docker/zkxs.service" /etc/systemd/system/
     install -m 0644 "$root/docker/zkxs-discovery.service" /etc/systemd/system/
+    install -m 0644 "$root/docker/zkxs-nx-resources.service" /etc/systemd/system/
     install -m 0644 "$root/docker/robot_core/deploy/"zkxs-robot-core-usb.{service,timer} /etc/systemd/system/
     bash "$runtime/scripts/connect.sh" --user "$deploy_user" --vehicle "$vehicle" install-desktop
     systemctl daemon-reload
@@ -207,6 +209,15 @@ for role in robot_core vision; do
             /workspace/zkxs/scripts/build-workspace.sh "$role"
     fi
 done
+
+# Read the build output directly because symlink-install uses container paths.
+workspace=$(service_value robot_core workspace)
+install -D -m 0755 "$workspace/build/robot_core/zkxs_vehicle_gateway/nx_resource_sampler" \
+    "$runtime/bin/nx_resource_sampler.new"
+mv -f -- "$runtime/bin/nx_resource_sampler.new" "$runtime/bin/nx_resource_sampler"
+if [[ -f /etc/systemd/system/zkxs-nx-resources.service ]]; then
+    systemctl restart zkxs-nx-resources.service
+fi
 
 if [[ "$mode" == prepare ]]; then
     for role in robot_core vision; do image_inputs "$role" >"$runtime/.image-inputs-$role"; done

@@ -1,7 +1,8 @@
 from pathlib import Path
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterFile
@@ -50,6 +51,15 @@ def start_navigation(context):
         name='lifecycle_manager_navigation', output='screen',
         parameters=[{'autostart': True, 'node_names': names}],
     ))
+    if LaunchConfiguration('required_nodes').perform(context) == 'true':
+        def on_exit(event, launch_context):
+            if not launch_context.is_shutdown:
+                raise RuntimeError(f'Nav2 process {event.process_name} exited ({event.returncode})')
+            return []
+
+        handlers = [RegisterEventHandler(OnProcessExit(target_action=node, on_exit=on_exit))
+                    for node in actions]
+        return handlers + actions
     return actions
 
 
@@ -70,6 +80,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'planner', default_value='cost_aware_smac_2d', choices=['cost_aware_smac_2d', 'smac_2d'],
             description='Planner implementation registered as GridBased.',
+        ),
+        DeclareLaunchArgument(
+            'required_nodes', default_value='false', choices=['true', 'false'],
+            description='Terminate the managed Nav2 launch if a required node exits.',
         ),
         OpaqueFunction(function=start_navigation),
     ])

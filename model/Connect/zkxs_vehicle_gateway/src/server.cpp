@@ -132,8 +132,12 @@ struct Wss : std::enable_shared_from_this<Wss>
         static constexpr auto period = 1s;
         next_heartbeat = now + period;
         // The application clock snapshot is the authoritative RFC3339 source.
-        enqueue({{"type", "heartbeat"}, {"vehicle_id", api.vehicle_id},
-          {"server_at", api.server_time()}});
+        Json heartbeat{{"type", "heartbeat"}, {"vehicle_id", api.vehicle_id},
+          {"server_at", api.server_time()}};
+        if (!media) {
+          heartbeat["nx_resources"] = api.nx_resources();
+        }
+        enqueue(std::move(heartbeat));
       }
       if (media && queue.empty()) {
         auto frame = api.media_frame(cursor);

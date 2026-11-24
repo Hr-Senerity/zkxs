@@ -40,7 +40,12 @@ ament_target_dependencies(vehicle_gateway_node rclcpp nav_msgs geometry_msgs sen
 target_link_libraries(vehicle_gateway_node Boost::boost OpenSSL::SSL OpenSSL::Crypto
   SQLite::SQLite3 Threads::Threads nlohmann_json::nlohmann_json ${OpenCV_LIBS} ${ZSTD_LIBRARY}
   "${pairing_archive}" ${CMAKE_DL_LIBS})
-install(TARGETS vehicle_gateway_node DESTINATION lib/${PROJECT_NAME})
+add_executable(nx_resource_sampler src/nx_resource_sampler.cpp)
+target_compile_features(nx_resource_sampler PRIVATE cxx_std_20)
+# The build image is newer than the Jetson host. Keep the sampler independent of its libc.
+target_link_options(nx_resource_sampler PRIVATE -static)
+target_link_libraries(nx_resource_sampler PRIVATE Threads::Threads)
+install(TARGETS vehicle_gateway_node nx_resource_sampler DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS scripts/gateway_identity.py DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 ament_package()

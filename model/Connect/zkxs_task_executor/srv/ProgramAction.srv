@@ -5,7 +5,9 @@ uint64 expected_revision
 string lease_id
 uint64 lease_epoch
 string action
+string mapping_disposition
 bool lookup_only
+bool query_only
 ---
 bool accepted
 string error_code

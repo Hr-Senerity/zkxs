@@ -1,0 +1,16 @@
+[Unit]
+Description=Sample Jetson NX host resource usage
+
+[Service]
+Environment=ZKXS_VEHICLE_ID=zkxs-001
+EnvironmentFile=/etc/zkxs/robot-core.env
+ExecStart=/opt/zkxs/bin/nx_resource_sampler ${ZKXS_VEHICLE_ID} /run/zkxs-nx-resources/snapshot.json
+DynamicUser=yes
+RuntimeDirectory=zkxs-nx-resources
+RuntimeDirectoryPreserve=yes
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+Restart=on-failure
+RestartSec=1

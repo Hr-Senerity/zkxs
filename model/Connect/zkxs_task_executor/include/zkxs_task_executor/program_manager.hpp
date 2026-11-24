@@ -4,6 +4,7 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -25,28 +26,41 @@ public:
   using Action = srv::ProgramAction;
   using Handler = std::function<ProgramResult()>;
   using CheckLease = std::function<bool(const Action::Request &)>;
+  using Prepare = std::function<std::optional<std::string>(const Action::Request &)>;
+  using Observe = std::function<std::string()>;
+  using StateChanged = std::function<void(bool)>;
 
   ProgramManager(rclcpp::Node & node, std::string vehicle_id, CheckLease check_lease);
   void register_handlers(Handler start, Handler stop);
+  void supervise(Prepare prepare, Observe observe, StateChanged changed);
+  bool busy() const {return state_.status == "ACCEPTED";}
 
 private:
   using Clock = std::chrono::steady_clock;
+  using Key = std::pair<std::string, std::string>;
   struct Receipt
   {
     Action::Request request;
     msg::ProgramState accepted;
+    std::optional<msg::ProgramState> terminal;
     Clock::time_point when;
   };
 
   void command(const Action::Request & request, Action::Response & response);
   void tick();
   void publish();
+  void complete(ProgramResult result);
 
   rclcpp::Node & node_;
   CheckLease check_lease_;
   Handler start_, stop_;
+  Prepare prepare_;
+  Observe observe_;
+  StateChanged changed_;
   msg::ProgramState state_;
-  std::map<std::pair<std::string, std::string>, Receipt> receipts_;
+  std::map<Key, Receipt> receipts_;
+  Key active_;
+  Clock::time_point next_observation_{};
   std::future<ProgramResult> result_;
   bool dispatch_{false};
   rclcpp::Publisher<msg::ProgramState>::SharedPtr status_;

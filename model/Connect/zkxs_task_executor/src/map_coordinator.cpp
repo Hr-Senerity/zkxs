@@ -560,6 +560,7 @@ struct MapCoordinator::Impl
   const bool mode_control;
   mutable std::mutex mutex;
   bool running{}, localized{}, session_closed{}, managed_session{};
+  bool business_available{true};
   std::string active_mode;
   std::string map_digest;
   bool map_digest_revoked{};
@@ -608,12 +609,55 @@ bool MapCoordinator::knows(const std::string & id) const
   return !id.empty() && impl_->status.job_id == id;
 }
 
+std::string MapCoordinator::confirm_program_stop(const std::string & disposition) const
+{
+  std::lock_guard lock(impl_->mutex);
+  if (impl_->running) {
+    return "MAP_JOB_BUSY";
+  }
+  if (impl_->active_mode != "mapping" || disposition == "discard") {
+    return {};
+  }
+  if (disposition == "saved" && impl_->status.type == "map_save" &&
+    impl_->status.status == "SUCCEEDED")
+  {
+    return {};
+  }
+  return "PROGRAM_MAP_CONFIRMATION_REQUIRED";
+}
+
+void MapCoordinator::set_business_available(bool available)
+{
+  std::lock_guard lock(impl_->mutex);
+  if (impl_->business_available == available) {
+    return;
+  }
+  impl_->business_available = available;
+  impl_->localized = false;
+  impl_->session_closed = true;
+  impl_->session_ready.reset();
+  impl_->active_mode = "disabled";
+  impl_->map_digest.clear();
+  impl_->map_digest_revoked = false;
+  const auto epoch = impl_->binding.coordinate_epoch + 1;
+  impl_->binding = Binding{};
+  impl_->binding.coordinate_epoch = epoch;
+  impl_->map_after = impl_->pose_after = impl_->ros.now().nanoseconds();
+  impl_->grid.reset();
+  impl_->pose.reset();
+  impl_->samples.clear();
+  impl_->local_cost = impl_->global_cost = Time{};
+}
+
 std::string MapCoordinator::begin(const msg::MapJob & job)
 {
   const bool mode_job = job.type == "localization_mode";
   const bool load_job = job.type == "map_load" || (mode_job && job.requested_mode == "saved_map");
   {
     std::lock_guard lock(impl_->mutex);
+    if (!impl_->business_available) {
+      return "NOT_READY";
+    }
     if (impl_->running) {
       return "TASK_BUSY";
     }
@@ -702,10 +746,16 @@ msg::Readiness MapCoordinator::publish()
 {
   std::lock_guard lock(impl_->mutex);
   auto ready = impl_->readiness_locked(false);
+  if (!impl_->business_available) {
+    const auto epoch = ready.binding.coordinate_epoch;
+    ready.binding = Binding{};
+    ready.binding.coordinate_epoch = epoch;
+    ready.localization_ready = ready.navigation_ready = ready.costmap_ready = false;
+  }
   ready.stamp = impl_->ros.now();
   msg::MapView view;
   view.stamp = ready.stamp;
-  view.binding = impl_->binding;
+  view.binding = impl_->business_available ? impl_->binding : ready.binding;
   if (!impl_->running && view.binding.kind == Binding::SAVED_MAP) {
     view.map_digest_revoked = impl_->map_digest_revoked;
     if (!view.map_digest_revoked && impl_->grid &&
@@ -715,11 +765,11 @@ msg::Readiness MapCoordinator::publish()
     }
   }
   view.busy = impl_->running;
-  view.mode_control_supported = impl_->mode_services_ready();
-  view.mode = impl_->running ? "SWITCHING" :
+  view.mode_control_supported = impl_->business_available && impl_->mode_services_ready();
+  view.mode = !impl_->business_available ? "STANDBY" : impl_->running ? "SWITCHING" :
     (impl_->active_mode == "mapping" ? "MAPPING" :
     (impl_->localized || impl_->live_session_locked()) ? "LOCALIZING" : "STANDBY");
-  view.preview_available = (!impl_->running || impl_->status.type == "map_save") &&
+  view.preview_available = impl_->business_available && (!impl_->running || impl_->status.type == "map_save") &&
     impl_->usable_grid_locked();
   if (view.preview_available) {
     view.grid_stamp = impl_->grid->header.stamp;

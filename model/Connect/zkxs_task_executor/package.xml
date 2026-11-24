@@ -10,6 +10,7 @@
   <depend>builtin_interfaces</depend>
   <depend>ament_index_cpp</depend>
   <depend>geometry_msgs</depend>
+  <depend>lifecycle_msgs</depend>
   <depend>map_msgs</depend>
   <depend>mola_msgs</depend>
   <depend>nav_msgs</depend>

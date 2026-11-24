@@ -4,7 +4,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 find_package(nlohmann_json REQUIRED)
 find_package(yaml-cpp REQUIRED)
-set(dependencies ament_index_cpp builtin_interfaces geometry_msgs map_msgs mola_msgs nav_msgs nav2_msgs
+set(dependencies ament_index_cpp builtin_interfaces geometry_msgs lifecycle_msgs map_msgs mola_msgs nav_msgs nav2_msgs
   rclcpp rclcpp_action sensor_msgs std_srvs tf2_ros zkxs_mola_grid zkxs_velocity_arbiter)
 foreach(dependency IN LISTS dependencies)
   find_package(${dependency} REQUIRED)
@@ -20,7 +20,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 ament_export_dependencies(rosidl_default_runtime)
 rosidl_get_typesupport_target(typesupport ${PROJECT_NAME} rosidl_typesupport_cpp)
 add_executable(task_executor_node src/main.cpp src/node.cpp src/journal.cpp src/map_coordinator.cpp
-  src/teleop.cpp src/fleet_follow.cpp src/program_manager.cpp)
+  src/teleop.cpp src/fleet_follow.cpp src/program_manager.cpp src/business_processes.cpp)
 target_compile_features(task_executor_node PRIVATE cxx_std_20)
 target_include_directories(task_executor_node PRIVATE include)
 ament_target_dependencies(task_executor_node ${dependencies})

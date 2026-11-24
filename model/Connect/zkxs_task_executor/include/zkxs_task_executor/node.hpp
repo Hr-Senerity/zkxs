@@ -22,6 +22,7 @@
 #include "zkxs_task_executor/srv/begin_map_job.hpp"
 #include "zkxs_task_executor/srv/teleop.hpp"
 #include "zkxs_task_executor/srv/fleet_follow.hpp"
+#include "zkxs_task_executor/srv/program_action.hpp"
 #include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
 #include "zkxs_velocity_arbiter/msg/authorized_twist.hpp"
 #include "zkxs_velocity_arbiter/msg/direct_motion_guard.hpp"
@@ -31,6 +32,7 @@
 namespace zkxs_task_executor
 {
 class ProgramManager;
+class BusinessProcesses;
 
 class TaskExecutor : public rclcpp::Node
 {
@@ -122,6 +124,7 @@ private:
   bool matches(const std::string & id, uint64_t generation) const;
   bool estop() const;
   bool stopped() const;
+  std::optional<std::string> prepare_program(const srv::ProgramAction::Request & request);
   const char * readiness_error(const msg::MapBinding & binding, bool through, bool follow) const;
   const char * start_error(const msg::MapBinding & binding, bool through, bool follow) const;
   bool lease_matches(const Mutate::Request & req) const;
@@ -154,7 +157,11 @@ private:
 
   std::string vehicle_id_;
   Journal journal_;
+  std::unique_ptr<BusinessProcesses> business_;
   std::unique_ptr<ProgramManager> programs_;
+  Clock::time_point program_stop_deadline_{};
+  uint64_t program_zero_epoch_{0};
+  int64_t program_zero_stamp_{0};
   Millis readiness_timeout_, lease_timeout_, drive_timeout_, action_timeout_, stop_timeout_,
     arbiter_timeout_, task_timeout_;
   bool recovery_required_{false}, storage_failed_{false};

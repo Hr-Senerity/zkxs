@@ -1,4 +1,5 @@
 #include "zkxs_task_executor/node.hpp"
+#include "zkxs_task_executor/program_manager.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -196,6 +197,9 @@ const char * TaskExecutor::teleop_request(const srv::Teleop::Request & request)
       stop_teleop();
     }
     return nullptr;
+  }
+  if (business_ && programs_->busy()) {
+    return "PROGRAM_BUSY";
   }
   if (estop()) {
     return "ESTOP_ACTIVE";

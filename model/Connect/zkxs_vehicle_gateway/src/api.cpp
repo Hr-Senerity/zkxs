@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <fstream>
 #include <numbers>
 #include <stdexcept>
 #include <thread>
@@ -331,6 +332,7 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
   std::string vehicle, std::string name, std::string fingerprint)
 : vehicle_id(std::move(vehicle)), ros_(ros), store_(directory), maps_(ros), media_(ros), name_(std::move(name)),
   fingerprint_(std::move(fingerprint)),
+  nx_snapshot_path_(ros.declare_parameter<std::string>("nx_snapshot_path", "")),
   fleet_session_(ros.declare_parameter<std::string>("fleet_session_id", "")),
   fleet_publisher_(ros.declare_parameter<std::string>("fleet_view_publisher", "")),
   fleet_readers_(ros.declare_parameter<std::vector<std::string>>("fleet_view_readers", std::vector<std::string>{})),
@@ -587,6 +589,18 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
   }
   if (method == "GET" && path.starts_with("/tasks/")) {
     return get_task(operation_id(path, "/tasks/", ""));
+  }
+  if (method == "GET" && path.starts_with("/programs/jobs/")) {
+    RosAdapter::ProgramAction::Request request;
+    request.vehicle_id = vehicle_id;
+    request.principal = actor->principal;
+    request.request_id = request_id({{"request_id", operation_id(path, "/programs/jobs/", "")}});
+    request.query_only = true;
+    const auto answer = ros_.program_action(request);
+    if (!answer || !answer->accepted) {
+      return error(answer ? answer->error_code : "NOT_READY", request.request_id);
+    }
+    return {200, {{"vehicle_id", vehicle_id}, {"program", program_json(&answer->program)}}};
   }
   return error("NOT_FOUND");
 }
@@ -862,7 +876,7 @@ Reply Api::program_write(std::unique_lock<std::mutex> & lock, const Json & body,
   const std::optional<Store::Row> & prior)
 {
   const auto action = string(body, "action");
-  if (action != "start" && action != "stop") {
+  if (action != "start" && action != "stop" && action != "restart") {
     return error("INVALID_ARGUMENT", id);
   }
   if (!prior && !held(actor, body)) {
@@ -879,6 +893,14 @@ Reply Api::program_write(std::unique_lock<std::mutex> & lock, const Json & body,
   request.lease_id = string(body, "lease_id");
   request.lease_epoch = number(body, "lease_epoch");
   request.action = action;
+  if (body.contains("mapping_disposition")) {
+    request.mapping_disposition = string(body, "mapping_disposition");
+    if (action == "start" || (request.mapping_disposition != "saved" &&
+      request.mapping_disposition != "discard"))
+    {
+      return error("INVALID_ARGUMENT", id);
+    }
+  }
   // An interrupted write can be looked up but is never dispatched a second time.
   request.lookup_only = prior.has_value();
   if (!prior) {
@@ -2123,12 +2145,45 @@ void Api::delta(Json replace, Json task)
 
 Json Api::current_binding() const {return binding_ ? public_binding(*binding_) : Json(nullptr);}
 
+Json Api::nx_resources() const
+{
+  if (nx_snapshot_path_.empty()) {
+    return nullptr;
+  }
+  std::ifstream input(nx_snapshot_path_, std::ios::binary);
+  char buffer[1024];
+  input.read(buffer, sizeof(buffer));
+  const auto size = input.gcount();
+  if (size <= 0 || size == static_cast<std::streamsize>(sizeof(buffer)) || input.bad()) {
+    return nullptr;
+  }
+  const auto sample = Json::parse(buffer, buffer + size, nullptr, false);
+  if (!sample.is_object() || !sample.contains("vehicle_id") || sample["vehicle_id"] != vehicle_id ||
+    !sample.contains("sampled_at") || !sample["sampled_at"].is_string() ||
+    sample["sampled_at"].get_ref<const std::string &>().empty())
+  {
+    return nullptr;
+  }
+  Json result{{"sampled_at", sample["sampled_at"]}};
+  for (const auto * field : {"cpu_pct", "memory_pct", "cpu_temp_c", "gpu_temp_c"}) {
+    const bool percent = std::string_view(field).ends_with("_pct");
+    result[field] = nullptr;
+    if (sample.contains(field) && sample[field].is_number()) {
+      const auto value = sample[field].get<double>();
+      if (std::isfinite(value) && value >= (percent ? 0 : -50) && value <= (percent ? 100 : 200)) {
+        result[field] = value;
+      }
+    }
+  }
+  return result;
+}
+
 Json Api::snapshot() const
 {
   auto result = state_;
   result.update(Json{{"vehicle_id", vehicle_id}, {"name", name_}, {"api", 1},
       {"cursor", {{"epoch", epoch_}, {"revision", std::to_string(revision_)}}},
-      {"server_at", datetime()}, {"pose", pose_}, {"speed", speed_}});
+      {"server_at", datetime()}, {"pose", pose_}, {"speed", speed_}, {"nx_resources", nx_resources()}});
   return result;
 }
 

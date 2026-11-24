@@ -1,4 +1,5 @@
 #include "zkxs_task_executor/node.hpp"
+#include "zkxs_task_executor/business_processes.hpp"
 #include "zkxs_task_executor/program_manager.hpp"
 
 #include <algorithm>
@@ -190,6 +191,8 @@ void TaskExecutor::configure_maps()
         response->error_code = "LEASE_EXPIRED";
       } else if (lease_->message.revision != request->expected_revision) {
         response->error_code = "STALE_REVISION";
+       } else if (business_ && programs_->busy()) {
+         response->error_code = "PROGRAM_BUSY";
       } else if (teleop_ || (!stopped_route &&
         (attempt_ || (!journal_.latest_id.empty() && !finished(task())))))
       {
@@ -885,6 +888,76 @@ void TaskExecutor::configure_program()
                lease_->message.principal == req.principal && lease_->message.lease_id == req.lease_id &&
                lease_->message.lease_epoch == req.lease_epoch;
       });
+  if (declare_parameter("enable_business_process_control", false)) {
+    business_ = std::make_unique<BusinessProcesses>(*this);
+    programs_->register_handlers(
+      [this] {return business_->start();}, [this] {return business_->stop();});
+    programs_->supervise(
+      [this](const auto & req) {return prepare_program(req);},
+      [this] {return business_->observe();},
+      [this](bool available) {
+        if (maps_) {
+          maps_->set_business_available(available);
+        }
+      });
+  }
+}
+
+std::optional<std::string> TaskExecutor::prepare_program(const srv::ProgramAction::Request & req)
+{
+  if (req.action == "start") {
+    if (maps_ && maps_->busy()) {
+      return "MAP_JOB_BUSY";
+    }
+    return std::string{};
+  }
+  if (program_stop_deadline_ == Clock::time_point{}) {
+    if (maps_) {
+      const auto error = maps_->confirm_program_stop(req.mapping_disposition);
+      if (!error.empty()) {
+        return error;
+      }
+    }
+    if (recovery_required_) {
+      return "RECOVERY_REQUIRED";
+    }
+    stop_teleop();
+    if (attempt_) {
+      start_stop(Task::CANCELED, "CANCELED_FOR_PROGRAM_CONTROL");
+    }
+    program_stop_deadline_ = Clock::now() + stop_timeout_;
+  }
+  if (!attempt_) {
+    if (!program_zero_epoch_ ||
+      (arbiter_ && arbiter_->message.lease_epoch > program_zero_epoch_))
+    {
+      program_zero_epoch_ = allocate_epoch();
+      highest_epoch_ = std::max(highest_epoch_, program_zero_epoch_);
+      program_zero_stamp_ = 0;
+    }
+    authorize(program_zero_epoch_, Authorization::NONE);
+    if (accepted_arbiter(program_zero_epoch_)) {
+      if (program_zero_stamp_ == 0) {
+        program_zero_stamp_ = stamp_ns(arbiter_->message.stamp);
+      }
+      if (stopped() && arbiter_->message.standstill_confirmed &&
+        stamp_ns(drive_->message.stamp) > program_zero_stamp_)
+      {
+        program_stop_deadline_ = {};
+        program_zero_epoch_ = 0;
+        if (maps_) {
+          maps_->set_business_available(false);
+        }
+        return std::string{};
+      }
+    }
+  }
+  if (Clock::now() >= program_stop_deadline_) {
+    program_stop_deadline_ = {};
+    program_zero_epoch_ = 0;
+    return "PROGRAM_STOP_UNCONFIRMED";
+  }
+  return std::nullopt;
 }
 
 bool TaskExecutor::lease_matches(const Mutate::Request & req) const
@@ -966,6 +1039,10 @@ void TaskExecutor::mutate(
   }
   if (!lease_matches(req)) {
     out.error_code = "LEASE_EXPIRED";
+    return;
+  }
+  if (business_ && programs_->busy()) {
+    out.error_code = "PROGRAM_BUSY";
     return;
   }
   if (journal_.requests.size() >= 4096 || journal_.tasks.size() >= 4096) {

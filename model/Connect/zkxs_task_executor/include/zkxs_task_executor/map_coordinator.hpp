@@ -19,6 +19,8 @@ public:
   bool busy() const;
   bool knows(const std::string & id) const;
   std::string begin(const msg::MapJob & job);
+  std::string confirm_program_stop(const std::string & disposition) const;
+  void set_business_available(bool available);
   msg::Readiness publish();
 
 private:

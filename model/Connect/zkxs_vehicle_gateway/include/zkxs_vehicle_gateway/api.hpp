@@ -66,6 +66,7 @@ public:
   std::vector<Json> events(Stream & stream);
   bool valid(const Stream & stream);
   std::string server_time() const;
+  Json nx_resources() const;
   void tick();
 
   const std::string vehicle_id;
@@ -156,6 +157,7 @@ private:
   VehicleMaps maps_;
   VehicleMedia media_;
   const std::string name_, fingerprint_;
+  const std::string nx_snapshot_path_;
   const std::string fleet_session_, fleet_publisher_;
   const std::vector<std::string> fleet_readers_;
   Json fleet_view_;
