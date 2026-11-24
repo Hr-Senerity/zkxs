@@ -1,8 +1,8 @@
 [Unit]
 Description=Start and stop the zkxs robot_core and vision containers
 Requires=docker.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
-Wants=zkxs-discovery.service zkxs-nx-resources.service
-After=docker.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer zkxs-nx-resources.service
+Wants=network-online.target zkxs-discovery.service zkxs-nx-resources.service
+After=network-online.target docker.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer zkxs-nx-resources.service
 Conflicts=zkxs-robot-core.service
 
 [Service]

@@ -11,7 +11,7 @@ ENV PATH=/opt/zkxs/rust/bin:$PATH
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential libgraphicsmagick++1-dev libompl-dev python3-serial \
+        build-essential ca-certificates curl git libgraphicsmagick++1-dev libompl-dev python3-serial \
         ros-jazzy-angles ros-jazzy-behaviortree-cpp ros-jazzy-bondcpp \
         ros-jazzy-diagnostic-updater ros-jazzy-eigen3-cmake-module ros-jazzy-geographic-msgs \
         ros-jazzy-laser-geometry ros-jazzy-map-msgs ros-jazzy-yaml-cpp-vendor \

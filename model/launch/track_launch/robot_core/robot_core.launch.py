@@ -29,10 +29,14 @@ def generate_launch_description():
     if not identity:
         return LaunchDescription([OpaqueFunction(function=standby)])
     core = Path(__file__).resolve().parent / 'launch'
+    gateway_config = (os.environ.get('ZKXS_GATEWAY_CONFIG') or
+                      get_package_share_path('zkxs_vehicle_gateway') / 'config/gateway.yaml')
+    executor_config = (os.environ.get('ZKXS_TASK_EXECUTOR_CONFIG') or
+                       get_package_share_path('zkxs_task_executor') / 'config/task_executor.yaml')
     gateway = Node(
         package='zkxs_vehicle_gateway', executable='vehicle_gateway_node',
         name='zkxs_vehicle_gateway', output='screen',
-        parameters=[str(get_package_share_path('zkxs_vehicle_gateway') / 'config/gateway.yaml'), {
+        parameters=[str(gateway_config), {
             'identity_directory': identity,
             'vehicle_id': os.environ['ZKXS_VEHICLE_ID'],
             'vehicle_name': os.environ['ZKXS_GATEWAY_NAME'],
@@ -45,7 +49,7 @@ def generate_launch_description():
     executor = Node(
         package='zkxs_task_executor', executable='task_executor_node',
         name='zkxs_task_executor', output='screen',
-        parameters=[str(get_package_share_path('zkxs_task_executor') / 'config/task_executor.yaml'), {
+        parameters=[str(executor_config), {
             'vehicle_id': os.environ['ZKXS_VEHICLE_ID'],
             'state_file': os.environ.get('ZKXS_TASK_STATE_FILE',
                                          '/workspace/zkxs/maps/task_executor/state.cbor'),

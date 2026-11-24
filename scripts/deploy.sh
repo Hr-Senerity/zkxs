@@ -131,7 +131,11 @@ for role in robot_core vision; do
     fingerprint="$(image_inputs "$role")"
     if [[ "$build_images" == "$role" || "$build_images" == all ]] ||
         { [[ "$mode" == prepare ]] && ! docker image inspect "$image" >/dev/null 2>&1; }; then
-        compose build "$role"
+        build_args=()
+        if [[ "${ZKXS_COLD_BUILD:-false}" == true ]]; then
+            build_args+=(--no-cache)
+        fi
+        compose build "${build_args[@]}" "$role"
     elif [[ -r "$stamp" ]] && [[ "$(<"$stamp")" != "$fingerprint" ]]; then
         echo "Image inputs changed for $role. Run scripts/deploy.sh --build-images $role." >&2
         exit 1
