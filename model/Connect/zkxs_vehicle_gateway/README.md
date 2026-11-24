@@ -25,7 +25,7 @@
 
 `capabilities.estop_reset` 和 `capabilities.task_resume` 表示接口已部署。两条请求均需当前租约，正文包含 `vehicle_id`、`lease_id`、`lease_epoch`、`request_id` 和 `expected_revision`。租约及 revision 用十进制字符串。
 
-- `POST /api/v1/safety/estop/reset` 使用 `safety.revision`。本地配对须显式授予 `estop:reset`，命令在 `--role operator` 后加 `--allow-estop-reset`。已有配对和普通 operator 的权限保持原样。只有急停已释放、锁存有效、健康反馈新鲜且停稳才允许复位。200 返回当前 `safety`，仲裁器仍保持锁零。网关崩溃或下游超时导致复位结果不明时，原请求返回 `RESET_UNCONFIRMED`，先核对最新状态，该请求不会再次执行复位。
+- `POST /api/v1/safety/estop/reset` 使用 `safety.revision`。已配对操作者持有本车当前有效租约即可请求复位。旧 `estop:reset` 仅为操作者会话兼容提示。只有急停已释放、锁存有效、健康反馈新鲜且停稳才允许复位。200 返回当前 `safety`，仲裁器仍保持锁零。网关崩溃或下游超时导致复位结果不明时，原请求返回 `RESET_UNCONFIRMED`，先核对最新状态，该请求不会再次执行复位。
 - `POST /api/v1/tasks/{task_id}/resume` 使用 `task.revision`。快照、任务 GET 与事件均携 `resume_allowed` 及 `resume_block_reason`。租约仍由 App 独立校验。202 表示已受理，任务 ID 保留，执行代次加一。新 Goal 接受后才进入 `RUNNING`。
 
 此次增加了 `TaskView`、`GetTask` 回执字段和仲裁状态/带代次复位 Service。网关、执行器、仲裁器与使用这些车内消息的客户端应以同一提交构建。旧版单点任务日志可读，新日志包含有序目标和已确认进度。

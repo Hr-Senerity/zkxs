@@ -430,14 +430,10 @@ def board_motion(board, after):
 
 
 def exercise(client, root, args, sim, board):
-    def pair(terminal, reset):
-        ticket = provision(root / 'identity', terminal, 'operator', args.port, reset)
-        return client.request('POST', '/pair', 200, {
-            key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')
-        })['access_token']
-
-    privileged = pair('p1-harness', True)
-    token = pair('p1-stop-only', False)
+    ticket = provision(root / 'identity', 'p1-harness', 'operator', args.port)
+    token = client.request('POST', '/pair', 200, {
+        key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')
+    })['access_token']
 
     def state():
         return client.request('GET', '/state', 200, token=token)
@@ -460,12 +456,14 @@ def exercise(client, root, args, sim, board):
     receipt = client.request('POST', '/safety/estop/soft', 200, body, token)
     assert receipt['safety']['app_soft_estop_active'] is True
     assert client.request('POST', '/safety/estop/soft', 200, body, token) == receipt
-    denied = write('/safety/estop/soft', 403, state()['safety']['revision'],
-                   active=False, **plain_fields)
-    assert denied['error']['code'] == 'FORBIDDEN'
     write('/control/leases/' + plain['lease_id'] + '/release', 200,
           state()['control']['revision'], **plain_fields)
-    token = privileged
+    for active in (True, False):
+        denied = write('/safety/estop/soft', 409, state()['safety']['revision'],
+                       active=active, **plain_fields)
+        assert denied['error']['code'] == 'LEASE_EXPIRED'
+    denied = write('/safety/estop/reset', 409, state()['safety']['revision'], **plain_fields)
+    assert denied['error']['code'] == 'LEASE_EXPIRED'
     lease = write('/control/leases', 201, state()['control']['revision'])
     fields = {key: lease[key] for key in ('lease_id', 'lease_epoch')}
     write('/safety/estop/soft', 200, state()['safety']['revision'], active=False, **fields)

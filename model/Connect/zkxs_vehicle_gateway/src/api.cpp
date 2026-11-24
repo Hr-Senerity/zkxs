@@ -627,13 +627,13 @@ Reply Api::pair(const Json & body)
   if (store_.one("SELECT count(*) FROM pairings")->front() == "64") {
     return error("QUOTA_EXCEEDED");
   }
-  const Actor actor{uuid(), terminal_id, ticket->front(), ticket->at(1) == "1"};
+  const Actor actor{uuid(), terminal_id, ticket->front()};
   if (actor.role != "observer" && actor.role != "operator") {
     return error("FORBIDDEN");
   }
   store_.execute("DELETE FROM tickets WHERE digest=?", {digest});
   store_.execute("INSERT INTO pairings (principal,terminal,role,estop_reset) VALUES (?,?,?,?)",
-    {actor.principal, actor.terminal, actor.role, actor.estop_reset ? "1" : "0"});
+    {actor.principal, actor.terminal, actor.role, ticket->at(1)});
   auto reply = install_session(actor);
   tx.commit();
   return reply;
@@ -670,7 +670,7 @@ Reply Api::pair_code(const Json & body, bool finish)
   if (store_.one("SELECT count(*) FROM pairings")->front() == "64") {
     return error("QUOTA_EXCEEDED");
   }
-  const Actor actor{uuid(), terminal, "observer", false, true};
+  const Actor actor{uuid(), terminal, "observer", true};
   store_.execute("INSERT INTO pairings (principal,terminal,role,estop_reset,code_pair) VALUES (?,?,?,0,1)",
     {actor.principal, actor.terminal, actor.role});
   auto reply = install_session(actor);
@@ -688,13 +688,13 @@ Reply Api::refresh(const Json & body)
     return error("UNAUTHORIZED");
   }
   Transaction tx(store_);
-  const auto row = store_.one("SELECT p.principal,p.terminal,p.role,p.estop_reset,p.code_pair FROM pairings p "
+  const auto row = store_.one("SELECT p.principal,p.terminal,p.role,p.code_pair FROM pairings p "
     "JOIN sessions s ON p.principal=s.principal WHERE s.refresh=? AND s.refresh_until>?",
     {sha256(refresh), std::to_string(seconds_now())});
   if (!row) {
     return error("UNAUTHORIZED");
   }
-  auto reply = install_session({(*row)[0], (*row)[1], (*row)[2], (*row)[3] == "1", (*row)[4] == "1"});
+  auto reply = install_session({(*row)[0], (*row)[1], (*row)[2], (*row)[3] == "1"});
   tx.commit();
   return reply;
 }
@@ -722,9 +722,8 @@ Reply Api::install_session(const Actor & actor)
   if (actor.role == "operator") {
     permissions.push_back("task:write");
     permissions.push_back("program:write");
-    if (actor.estop_reset) {
-      permissions.push_back("estop:reset");
-    }
+    // Older clients use this string to display reset controls. The operator lease is authoritative.
+    permissions.push_back("estop:reset");
   }
   return {200, {{"vehicle_id", vehicle_id}, {"terminal_id", actor.terminal}, {"role", actor.role},
       {"permissions", permissions}, {"tls_fingerprint", fingerprint_}, {"access_token", access},
@@ -737,13 +736,13 @@ std::optional<Api::Actor> Api::authenticate(const std::string & token_hash)
   if (token_hash.empty()) {
     return std::nullopt;
   }
-  const auto found = store_.one("SELECT p.principal,p.terminal,p.role,p.estop_reset,p.code_pair FROM pairings p "
+  const auto found = store_.one("SELECT p.principal,p.terminal,p.role,p.code_pair FROM pairings p "
     "JOIN sessions s ON p.principal=s.principal WHERE s.access=? AND s.access_until>?",
     {token_hash, std::to_string(seconds_now())});
   if (!found) {
     return std::nullopt;
   }
-  return Actor{(*found)[0], (*found)[1], (*found)[2], (*found)[3] == "1", (*found)[4] == "1"};
+  return Actor{(*found)[0], (*found)[1], (*found)[2], (*found)[3] == "1"};
 }
 
 Reply Api::write(const std::string & path, const Json & body, const std::string & token)
@@ -780,9 +779,6 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   }
   if (is_soft && (!body.contains("active") || !body["active"].is_boolean())) {
     return error("INVALID_ARGUMENT", id);
-  }
-  if ((is_reset || (is_soft && !body["active"].get<bool>())) && !actor->estop_reset) {
-    return error("FORBIDDEN", id);
   }
   if (path == "/teleop/command") {
     expire();

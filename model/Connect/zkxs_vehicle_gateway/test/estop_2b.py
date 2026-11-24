@@ -19,12 +19,16 @@ def exercise(client, identity, args, sim, provision):
         assert ticket['tls_fingerprint'] == client.fingerprint
         data = {key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')}
         reply = client.request('POST', '/pair', 200, data)
-        assert ('estop:reset' in reply['permissions']) == reset
-        return reply['access_token']
+        assert ('estop:reset' in reply['permissions']) == (role == 'operator')
+        refreshed = client.request('POST', '/session/refresh', 200, {
+            'vehicle_id': vehicle, 'refresh_token': reply['refresh_token']
+        })
+        assert refreshed['permissions'] == reply['permissions']
+        return refreshed['access_token']
 
     observer = pair('read-only-2b', 'observer')
-    plain = pair('operator-2b', 'operator')
-    operator = pair('safety-operator-2b', 'operator', True)
+    operator = pair('operator-2b', 'operator')
+    other_operator = pair('legacy-operator-2b', 'operator', True)
 
     def state():
         return client.request('GET', '/state', 200, token=observer)
@@ -51,14 +55,16 @@ def exercise(client, identity, args, sim, provision):
 
     first = eventually(lambda: s if (s := state())['safety']['standstill_confirmed'] else None)
     assert first['capabilities']['estop_reset'] and first['capabilities']['task_resume']
-    unprivileged_lease = acquire(plain)
-    request = write(state()['safety']['revision'], **fields_for(unprivileged_lease))
-    code(reset_uri, 403, request, observer, 'FORBIDDEN')
-    code(reset_uri, 403, request, plain, 'FORBIDDEN')
-    code(reset_uri, 409, request, operator, 'LEASE_EXPIRED')
-    lease_write(unprivileged_lease, plain, 'release')
     lease = acquire(operator)
     fields = fields_for(lease)
+    request = write(state()['safety']['revision'], **fields)
+    code(reset_uri, 403, request, observer, 'FORBIDDEN')
+    code(reset_uri, 409, request, other_operator, 'LEASE_EXPIRED')
+    code(reset_uri, 409, request, operator, 'ESTOP_NOT_LATCHED')
+    for active in (True, False):
+        soft_request = write(state()['safety']['revision'], active=active, **fields)
+        code('/safety/estop/soft', 403, soft_request, observer, 'FORBIDDEN')
+        code('/safety/estop/soft', 409, soft_request, other_operator, 'LEASE_EXPIRED')
 
     def renew():
         lease_write(lease, operator, 'renew')
@@ -123,7 +129,7 @@ def exercise(client, identity, args, sim, provision):
     unknown = write(before['revision'], **fields)
     payload = json.dumps(['POST', reset_uri, unknown], separators=(',', ':'), sort_keys=True)
     with sqlite3.connect(identity / 'gateway.sqlite3') as db:
-        actor = db.execute("SELECT principal FROM pairings WHERE terminal='safety-operator-2b'").fetchone()[0]
+        actor = db.execute("SELECT principal FROM pairings WHERE terminal='operator-2b'").fetchone()[0]
         db.execute("INSERT INTO requests VALUES (?,?,?,'reset',0,'',?)",
                    (actor, unknown['request_id'], hashlib.sha256(payload.encode()).hexdigest(), int(time.time())))
     code(reset_uri, 503, unknown, operator, 'RESET_UNCONFIRMED')

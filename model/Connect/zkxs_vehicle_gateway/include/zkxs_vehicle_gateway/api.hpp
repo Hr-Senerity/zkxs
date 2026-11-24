@@ -77,7 +77,6 @@ private:
   struct Actor
   {
     std::string principal, terminal, role;
-    bool estop_reset;
     bool code_pair{false};
   };
   struct Lease
