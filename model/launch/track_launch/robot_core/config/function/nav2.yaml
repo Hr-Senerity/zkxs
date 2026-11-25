@@ -51,6 +51,8 @@ controller_server:
       angular_granularity: 0.025
       # Score against the current leg of a folding path. One metre also
       # covers the 0.85 m maximum translation in the rollout above.
+      # Prune the old prefix at the same distance to avoid an empty local plan.
+      prune_distance: 1.0
       forward_prune_distance: 1.0
       transform_tolerance: 0.2
       xy_goal_tolerance: 0.15
