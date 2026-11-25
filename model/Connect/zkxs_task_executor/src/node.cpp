@@ -296,7 +296,6 @@ uint64_t TaskExecutor::allocate_epoch() const
 void TaskExecutor::configure_follow_path()
 {
   if (declare_parameter("enable_follow_path", false)) {
-    fixed_path_controller_id_ = declare_parameter("fixed_path_controller_id", std::string("FollowPath"));
     configure_motion_tf();
     follow_ = rclcpp_action::create_client<Follow>(this, "/follow_path");
   }
@@ -366,7 +365,7 @@ void TaskExecutor::dispatch(Attempt & execution)
   try {
     if (!task().path.empty()) {
       Follow::Goal goal;
-      goal.controller_id = fixed_path_controller_id_;
+      goal.controller_id = "FollowPath";
       goal.goal_checker_id = "goal_checker";
       goal.progress_checker_id = "progress_checker";
       goal.path.header.stamp = stamp;
