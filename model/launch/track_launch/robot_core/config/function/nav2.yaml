@@ -73,7 +73,7 @@ controller_server:
     FollowFixedPath:
       <<: *dwb_controller
       # An explicit fixed route may contain only its original sparse vertices.
-      trajectory_generator_name: zkxs_dwb_hot::StandardTrajectoryGenerator
+      trajectory_generator_name: dwb_plugins::StandardTrajectoryGenerator
       forward_prune_distance: 2.0
       # Keep a separate sequence so that RewrittenYaml emits a plain parameter file.
       critics: [RotateToGoal, Oscillation, BaseObstacle, ObstacleFootprint, GoalAlign, PathAlign, PathDist, GoalDist]

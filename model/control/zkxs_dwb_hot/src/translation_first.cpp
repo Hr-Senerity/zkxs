@@ -5,12 +5,6 @@
 namespace zkxs_dwb_hot
 {
 
-// Export both generators from the same library. The upstream implementation is
-// also a linked dependency and cannot be loaded again as an independent factory.
-class StandardTrajectoryGenerator : public dwb_plugins::StandardTrajectoryGenerator
-{
-};
-
 void TranslationFirstTrajectoryGenerator::startNewIteration(
   const nav_2d_msgs::msg::Twist2D & current_velocity)
 {
@@ -48,5 +42,3 @@ nav_2d_msgs::msg::Twist2D TranslationFirstTrajectoryGenerator::nextTwist()
 
 PLUGINLIB_EXPORT_CLASS(
   zkxs_dwb_hot::TranslationFirstTrajectoryGenerator, dwb_core::TrajectoryGenerator)
-PLUGINLIB_EXPORT_CLASS(
-  zkxs_dwb_hot::StandardTrajectoryGenerator, dwb_core::TrajectoryGenerator)
