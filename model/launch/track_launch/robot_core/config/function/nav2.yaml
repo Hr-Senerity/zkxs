@@ -52,8 +52,11 @@ controller_server:
       xy_goal_tolerance: 0.15
       trans_stopped_velocity: 0.05
       short_circuit_trajectory_evaluation: true
-      critics: [RotateToGoal, Oscillation, BaseObstacle, GoalAlign, PathAlign, PathDist, GoalDist]
+      critics: [RotateToGoal, Oscillation, BaseObstacle, ObstacleFootprint, GoalAlign, PathAlign, PathDist, GoalDist]
       BaseObstacle.scale: 0.02
+      # BaseObstacle checks the trajectory center. Reject a collision at the
+      # edge of the rectangular track footprint before the vehicle gets there.
+      ObstacleFootprint.scale: 0.02
       PathAlign.scale: 24.0
       PathAlign.forward_point_distance: 0.1
       GoalAlign.scale: 20.0
