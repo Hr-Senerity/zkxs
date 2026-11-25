@@ -177,6 +177,7 @@ private:
   };
   std::optional<FleetReference> fleet_reference_;
   std::string fleet_tree_;
+  std::string fixed_path_controller_id_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr follow_goal_;
   rclcpp::Service<Fleet>::SharedPtr fleet_server_;
   rclcpp::TimerBase::SharedPtr fleet_watchdog_;

@@ -56,6 +56,7 @@ def generate_launch_description():
             'enable_map_management': True,
             'enable_localization_mode_control': True,
             'enable_business_process_control': True,
+            'fixed_path_controller_id': 'FollowFixedPath',
             'program_navigation_map_topic': os.environ.get('ZKXS_NAVIGATION_MAP_TOPIC', '/map'),
             'program_navigation_map_file': os.environ.get('ZKXS_NAVIGATION_MAP_FILE', ''),
         }],

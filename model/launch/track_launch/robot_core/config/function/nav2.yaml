@@ -14,7 +14,7 @@ controller_server:
     controller_frequency: 15.0
     odom_topic: /odom
     enable_stamped_cmd_vel: true
-    controller_plugins: [FollowPath]
+    controller_plugins: [FollowPath, FollowFixedPath]
     progress_checker_plugins: [progress_checker]
     goal_checker_plugins: [goal_checker]
     progress_checker:
@@ -26,7 +26,7 @@ controller_server:
       plugin: nav2_controller::SimpleGoalChecker
       xy_goal_tolerance: 0.15
       yaw_goal_tolerance: 0.20
-    FollowPath:
+    FollowPath: &dwb_controller
       plugin: zkxs_dwb_hot::HotDwbLocalPlanner
       trajectory_generator_name: zkxs_dwb_hot::TranslationFirstTrajectoryGenerator
       min_vel_x: 0.0
@@ -70,6 +70,13 @@ controller_server:
       RotateToGoal.scale: 24.0
       RotateToGoal.slowing_factor: 5.0
       RotateToGoal.lookahead_time: -1.0
+    FollowFixedPath:
+      <<: *dwb_controller
+      # An explicit fixed route may contain only its original sparse vertices.
+      trajectory_generator_name: dwb_plugins::StandardTrajectoryGenerator
+      forward_prune_distance: 2.0
+      # Keep a separate sequence so that RewrittenYaml emits a plain parameter file.
+      critics: [RotateToGoal, Oscillation, BaseObstacle, ObstacleFootprint, GoalAlign, PathAlign, PathDist, GoalDist]
 
 local_costmap:
   local_costmap:
