@@ -211,6 +211,59 @@ def run(h):
     print("PASS leader fencing, durable registrations/receipt, restart never resurrects live peers, dependent invalidation")
 
 
+def dispatch_feedback_reasons(h):
+    a = binding("A")
+    member = h.member("A", preview("A", a, pose()))
+    group = {"vehicle_id": "A", "binding": a, "registration_revision": member["registration"]["registration_revision"],
+             "type": "navigate_to_pose", "points": [pose(1, 2)]}
+    prepare = {"fleet_session_id": "review", "reference_version": "1", "groups": [group]}
+
+    def prepare_task(name):
+        request = {**prepare, "dispatch_id": name}
+        row = h.post("/dispatch/prepare", request)["groups"][0]
+        assert row["status"] == "READY", row
+        return request, {"dispatch_id": name, "vehicle_id": "A", "request_id": row["request_id"], "task_id": name}
+
+    success_prepare, success = prepare_task("success")
+    _, failure = prepare_task("failure")
+    _, legacy = prepare_task("legacy")
+
+    def feedback(task, status, **reason):
+        return h.post("/dispatch/feedback", {**task, "status": status, **reason})["groups"][0]
+
+    assert feedback(success, "UNKNOWN", reason="OFFLINE")["reason"] == "OFFLINE"
+    assert feedback(success, "UNKNOWN")["reason"] == "OFFLINE"
+    assert feedback(success, "SUCCEEDED")["reason"] is None
+    assert feedback(success, "SUCCEEDED", reason="OFFLINE")["reason"] is None
+    assert feedback(failure, "UNKNOWN", reason="OFFLINE")["reason"] == "OFFLINE"
+    assert feedback(failure, "RUNNING", reason=None)["reason"] is None
+    assert feedback(failure, "FAILED", reason="UPSTREAM_FAILED")["reason"] == "UPSTREAM_FAILED"
+    assert feedback(failure, "FAILED", reason=None)["reason"] == "UPSTREAM_FAILED"
+    assert feedback(failure, "FAILED")["reason"] == "UPSTREAM_FAILED"
+    assert feedback(legacy, "SUCCEEDED")["reason"] is None
+
+    h.stop()
+    ledger_path = h.dir / "ledger" / "session.json"
+    ledger = json.loads(ledger_path.read_text(encoding="utf8"))
+    rows = {name: job["output"]["groups"][0] for name, job in ledger["jobs"].items()}
+    assert rows["success"]["reason"] is None and rows["failure"]["reason"] == "UPSTREAM_FAILED"
+    # Emulate a successful row written by the old coordinator, only in this isolated ledger.
+    rows["legacy"]["reason"] = "OFFLINE"
+    ledger_path.write_text(json.dumps(ledger), encoding="utf8")
+    h.start()
+
+    def read(name):
+        return h.call("/dispatch/" + name)[0]["groups"][0]
+
+    assert read("success") == h.post("/dispatch/prepare", success_prepare)["groups"][0]
+    assert read("success")["reason"] is None
+    assert read("failure")["reason"] == "UPSTREAM_FAILED"
+    repaired = read("legacy")
+    assert repaired["status"] == "SUCCEEDED" and repaired["task_id"] == "legacy" and repaired["reason"] is None
+    assert json.loads(ledger_path.read_text(encoding="utf8"))["jobs"]["legacy"]["output"]["groups"][0] == repaired
+    print("PASS dispatch reason transitions, repeats, preserved failure, legacy repair and HTTP read/replay after restart")
+
+
 def ambiguity_and_digest(h):
     h.member("A",preview("A",binding("A"),pose(),"symmetric"))
     h.member("B",preview("B",binding("B"),pose(),"symmetric"))
@@ -325,6 +378,12 @@ if __name__=="__main__":
         h=Harness(args.exe.resolve(),tmp)
         try:
             run(h)
+        finally:
+            h.stop()
+    with tempfile.TemporaryDirectory() as tmp:
+        h=Harness(args.exe.resolve(),tmp)
+        try:
+            dispatch_feedback_reasons(h)
         finally:
             h.stop()
     with tempfile.TemporaryDirectory() as tmp:

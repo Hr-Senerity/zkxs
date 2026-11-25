@@ -113,6 +113,7 @@ impl Authority {
                 "reader and current writer tokens must differ",
             ));
         }
+        s.clear_legacy_success_reasons();
         s.expire(u64::MAX);
         let previous = match fs::read_to_string(c.state_dir.join("revision.limit")) {
             Ok(v) => v.trim().parse::<u64>().map_err(IoError::other)?,

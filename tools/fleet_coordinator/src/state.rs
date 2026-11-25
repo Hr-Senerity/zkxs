@@ -261,6 +261,17 @@ impl State {
             .map(|j| j.output.clone())
             .ok_or_else(|| err("NOT_FOUND", "unknown dispatch"))
     }
+    pub fn clear_legacy_success_reasons(&mut self) {
+        for job in self.jobs.values_mut() {
+            if let Some(groups) = job.output.get_mut("groups").and_then(Value::as_array_mut) {
+                for row in groups {
+                    if row["status"] == "SUCCEEDED" {
+                        row["reason"] = Value::Null;
+                    }
+                }
+            }
+        }
+    }
     pub fn expire(&mut self, at: u64) -> bool {
         let mut changed = false;
         for m in self.members.values_mut() {
@@ -956,6 +967,17 @@ impl State {
         ) {
             return Err(err("INVALID_ARGUMENT", "unknown task status"));
         }
+        let reason = b
+            .get("reason")
+            .filter(|v| !v.is_null())
+            .map(|reason| {
+                reason
+                    .as_str()
+                    .filter(|v| v.len() <= 512)
+                    .ok_or_else(|| err("INVALID_ARGUMENT", "invalid reason"))
+            })
+            .transpose()?;
+        let clear_reason = next == "SUCCEEDED" || (old != next && reason.is_none());
         if let Some(task) = b.get("task_id") {
             let task = id(task)?;
             if row["task_id"].as_str().is_some_and(|old| old != task) {
@@ -964,12 +986,10 @@ impl State {
             row["task_id"] = json!(task);
         }
         row["status"] = json!(next);
-        if let Some(reason) = b.get("reason").filter(|v| !v.is_null()) {
-            let reason = reason
-                .as_str()
-                .filter(|v| v.len() <= 512)
-                .ok_or_else(|| err("INVALID_ARGUMENT", "invalid reason"))?;
-            row["reason"] = json!(reason)
+        if clear_reason {
+            row["reason"] = Value::Null;
+        } else if let Some(reason) = reason {
+            row["reason"] = json!(reason);
         }
         Ok(job.output.clone())
     }
