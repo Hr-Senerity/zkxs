@@ -29,6 +29,8 @@ BusinessProcesses::BusinessProcesses(rclcpp::Node & node)
   share_(ament_index_cpp::get_package_share_directory("track_launch")),
   nav_map_topic_(node.declare_parameter("program_navigation_map_topic", std::string("/map"))),
   nav_map_file_(node.declare_parameter("program_navigation_map_file", std::string())),
+  navigation_active_(node.create_client<std_srvs::srv::Trigger>(
+    "/lifecycle_manager_navigation/is_active")),
   processes_{{
     {"mola.launch.py", {
         node.create_client<mola_msgs::srv::MolaRuntimeParamGet>("/mola_runtime_param_get"),
@@ -42,7 +44,7 @@ BusinessProcesses::BusinessProcesses(rclcpp::Node & node)
         node.create_client<lifecycle_msgs::srv::GetState>("/behavior_server/get_state"),
         node.create_client<lifecycle_msgs::srv::GetState>("/bt_navigator/get_state"),
         node.create_client<nav2_msgs::srv::ManageLifecycleNodes>(
-          "/lifecycle_manager_navigation/manage_nodes")}}
+          "/lifecycle_manager_navigation/manage_nodes"), navigation_active_}}
   }}
 {
   if (!nav_map_file_.empty()) {
@@ -125,6 +127,26 @@ bool BusinessProcesses::services_ready(const Process & process) const
   });
 }
 
+bool BusinessProcesses::wait_for_navigation_active(Process & process)
+{
+  const auto deadline = Clock::now() + 30s;
+  while (rclcpp::ok() && reap(process) && Clock::now() < deadline) {
+    if (navigation_active_->service_is_ready()) {
+      auto request = navigation_active_->async_send_request(
+        std::make_shared<std_srvs::srv::Trigger::Request>());
+      if (request.wait_for(250ms) == std::future_status::ready) {
+        if (request.get()->success) {
+          return true;
+        }
+      } else {
+        navigation_active_->remove_pending_request(request.request_id);
+      }
+    }
+    std::this_thread::sleep_for(100ms);
+  }
+  return false;
+}
+
 bool BusinessProcesses::exit(Process & process)
 {
   reap(process);
@@ -196,6 +218,11 @@ ProgramResult BusinessProcesses::start()
       RCLCPP_ERROR(node_.get_logger(), "Required services unavailable for %s", process.launch);
       return start_failure();
     }
+  }
+  // Nav2 advertises its services before configuration and activation finish.
+  if (!wait_for_navigation_active(processes_.back())) {
+    RCLCPP_ERROR(node_.get_logger(), "Nav2 lifecycle activation was not confirmed");
+    return start_failure();
   }
   return observe() == "RUNNING" ? ProgramResult{"RUNNING", {}} : start_failure();
 }
