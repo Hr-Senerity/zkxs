@@ -49,6 +49,9 @@ controller_server:
       sim_time: 1.7
       linear_granularity: 0.05
       angular_granularity: 0.025
+      # Score against the current leg of a folding path. One metre also
+      # covers the 0.85 m maximum translation in the rollout above.
+      forward_prune_distance: 1.0
       transform_tolerance: 0.2
       xy_goal_tolerance: 0.15
       trans_stopped_velocity: 0.05
