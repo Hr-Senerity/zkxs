@@ -74,6 +74,19 @@ Value memory_pct(const fs::path & proc)
   return 100.0 * (total - available) / total;
 }
 
+Value gpu_pct(const fs::path & platform)
+{
+  for (const auto * device : {"17000000.gpu", "17000000.ga10b",
+      "bus@0/17000000.gpu", "bus@0/17000000.ga10b"}) {
+    std::ifstream input(platform / device / "load");
+    int load;
+    if (input >> load && load >= 0 && load <= 1000 && (input >> std::ws).eof()) {
+      return load / 10.0;
+    }
+  }
+  return {};
+}
+
 std::array<Value, 2> temperatures(const fs::path & thermal)
 {
   std::array<Value, 2> values;
@@ -125,6 +138,7 @@ int main(int argc, char ** argv)
   while (true) {
     const auto current = cpu_counters("/proc");
     const auto memory = memory_pct("/proc");
+    const auto gpu = gpu_pct("/sys/devices/platform");
     const auto thermal = temperatures("/sys/class/thermal");
     const auto stamp = system_clock::to_time_t(system_clock::now());
     std::tm utc{};
@@ -138,6 +152,7 @@ int main(int argc, char ** argv)
     out << "{\"vehicle_id\":\"" << argv[1] << "\",\"sampled_at\":\"" << utc_text
         << "\"";
     write_value(out, "cpu_pct", cpu_pct(previous, current));
+    write_value(out, "gpu_pct", gpu);
     write_value(out, "memory_pct", memory);
     write_value(out, "cpu_temp_c", thermal[0]);
     write_value(out, "gpu_temp_c", thermal[1]);

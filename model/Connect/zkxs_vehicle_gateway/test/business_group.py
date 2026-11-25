@@ -46,13 +46,24 @@ def check_resources(client, vehicle, token, source, snapshot, state):
     assert all(0 <= original[k] <= 100 for k in fields[:2])
     assert datetime.fromisoformat(original['sampled_at']).tzinfo == timezone.utc
     write(original)
-    assert state()['nx_resources']['sampled_at'] == original['sampled_at']
+    accepted = state()['nx_resources']
+    assert accepted['sampled_at'] == original['sampled_at']
+    assert accepted['gpu_pct'] == original.get('gpu_pct')
     with EventStream(client, token, vehicle, state()['cursor']) as stream:
-        missing = dict(eventually(fresh), gpu_temp_c=None)
+        full = dict(eventually(fresh), gpu_pct=0)
+        write(full)
+        assert state()['nx_resources']['gpu_pct'] == 0
+        assert stream.until(lambda event: event['type'] == 'heartbeat' and
+                            (event['nx_resources'] or {}).get('gpu_pct') == 0)
+        write(dict(full, gpu_pct=101))
+        assert state()['nx_resources']['gpu_pct'] is None
+        missing = dict(full, gpu_temp_c=None)
+        del missing['gpu_pct']
         write(missing)
         for _ in range(5):
             heartbeat = stream.until(lambda event: event['type'] == 'heartbeat')
             assert heartbeat['nx_resources']['gpu_temp_c'] is None
+            assert heartbeat['nx_resources']['gpu_pct'] is None
             assert heartbeat['nx_resources']['cpu_pct'] == missing['cpu_pct']
             assert heartbeat['nx_resources']['sampled_at'] == missing['sampled_at']
         snapshot.unlink()
@@ -60,7 +71,7 @@ def check_resources(client, vehicle, token, source, snapshot, state):
         assert absent['vehicle_id'] == vehicle and state()['nx_resources'] is None
         write(eventually(fresh))
         stream.until(lambda e: e['type'] == 'heartbeat' and e['nx_resources'] is not None)
-    print('PASS host four metrics, missing field, stable last sample and absent/recovered snapshot')
+    print('PASS host metrics, GPU usage, missing fields, stable last sample and absent/recovered snapshot')
 
 
 def main():

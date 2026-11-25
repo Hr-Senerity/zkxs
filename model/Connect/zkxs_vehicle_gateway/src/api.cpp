@@ -2161,7 +2161,7 @@ Json Api::nx_resources() const
     return nullptr;
   }
   Json result{{"sampled_at", sample["sampled_at"]}};
-  for (const auto * field : {"cpu_pct", "memory_pct", "cpu_temp_c", "gpu_temp_c"}) {
+  for (const auto * field : {"cpu_pct", "gpu_pct", "memory_pct", "cpu_temp_c", "gpu_temp_c"}) {
     const bool percent = std::string_view(field).ends_with("_pct");
     result[field] = nullptr;
     if (sample.contains(field) && sample[field].is_number()) {
