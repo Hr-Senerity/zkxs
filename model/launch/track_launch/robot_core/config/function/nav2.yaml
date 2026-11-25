@@ -28,6 +28,7 @@ controller_server:
       yaw_goal_tolerance: 0.20
     FollowPath:
       plugin: zkxs_dwb_hot::HotDwbLocalPlanner
+      trajectory_generator_name: zkxs_dwb_hot::TranslationFirstTrajectoryGenerator
       min_vel_x: 0.0
       max_vel_x: 0.50
       min_vel_y: 0.0
