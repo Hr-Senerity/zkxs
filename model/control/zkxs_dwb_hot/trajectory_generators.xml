@@ -2,4 +2,7 @@
   <class type="zkxs_dwb_hot::TranslationFirstTrajectoryGenerator" base_class_type="dwb_core::TrajectoryGenerator">
     <description>Standard candidates with translations evaluated before in-place rotations.</description>
   </class>
+  <class type="zkxs_dwb_hot::StandardTrajectoryGenerator" base_class_type="dwb_core::TrajectoryGenerator">
+    <description>Standard DWB sampling and candidate order.</description>
+  </class>
 </library>
