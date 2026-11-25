@@ -30,22 +30,39 @@ mkdir -p "$build"
 exec 9>"$build/_mola-build.lock"
 flock 9
 
-# Build the local Bridge change from a clean copy of the pinned upstream package.
+# Build local changes from clean copies of the pinned upstream packages.
 mola_root="model/localization/mola"
 bridge_source="$build/_mola_bridge_source"
-bridge_patch="$locks/mola-bridge-deskewed-events.patch"
-bridge_id="$(git -C "$mola_root" rev-parse HEAD):$(sha256sum "$bridge_patch" | cut -d' ' -f1)"
-if [[ ! -r "$bridge_source/.zkxs-source-id" ||
-      "$(cat "$bridge_source/.zkxs-source-id")" != "$bridge_id" ]]; then
-    bridge_stage=$(mktemp -d "$build/_mola_bridge_stage.XXXXXX")
-    trap 'rm -rf -- "$bridge_stage"' EXIT
-    git -C "$mola_root" archive HEAD mola_bridge_ros2 | tar -xf - -C "$bridge_stage"
-    (cd "$bridge_stage"; GIT_CEILING_DIRECTORIES="$build" git apply --no-index "$bridge_patch")
-    printf '%s\n' "$bridge_id" > "$bridge_stage/.zkxs-source-id"
-    rm -rf -- "$bridge_source"
-    mv -- "$bridge_stage" "$bridge_source"
-    trap - EXIT
+odometry_root="model/localization/mola_lidar_odometry"
+odometry_source="$build/_mola_odometry_source"
+cmake_cache_args=()
+
+stage_patched_source() (
+    local upstream=$1 destination=$2 patch=$3
+    shift 3
+    local source_id stage
+    source_id="$(git -C "$upstream" rev-parse HEAD):$(sha256sum "$patch" | cut -d' ' -f1)"
+    if [[ -r "$destination/.zkxs-source-id" &&
+          "$(cat "$destination/.zkxs-source-id")" == "$source_id" ]]; then
+        return
+    fi
+    stage=$(mktemp -d "$build/_mola_source_stage.XXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    git -C "$upstream" archive HEAD "$@" | tar -xf - -C "$stage"
+    (cd "$stage"; GIT_CEILING_DIRECTORIES="$build" git apply --no-index "$patch")
+    printf '%s\n' "$source_id" > "$stage/.zkxs-source-id"
+    rm -rf -- "$destination"
+    mv -- "$stage" "$destination"
+)
+
+# The existing CMake cache may still point at the unstaged odometry checkout.
+odometry_cache="$build/_mola_build/mola_lidar_odometry/CMakeCache.txt"
+if [[ -r "$odometry_cache" ]] &&
+   ! grep -Fqx "CMAKE_HOME_DIRECTORY:INTERNAL=$odometry_source" "$odometry_cache"; then
+    cmake_cache_args+=(--cmake-clean-cache)
 fi
+stage_patched_source "$mola_root" "$bridge_source" "$locks/mola-bridge-deskewed-events.patch" mola_bridge_ros2
+stage_patched_source "$odometry_root" "$odometry_source" "$locks/mola-odometry-near-navigation.patch"
 
 # Extract each dependency set into a separate prefix keyed by its locks.
 key=$(cat "$locks/mola-apt-noble-arm64.lock" "$locks/mola-sources.lock" | sha256sum | cut -d' ' -f1)
@@ -126,15 +143,16 @@ export MAKEFLAGS="${MAKEFLAGS:--j4}"
 model_paths=()
 for path in model/* model/localization/* "$mola_root"/*; do
     if [[ -d "$path" && "$path" != model/localization &&
-          "$path" != "$mola_root" && "$path" != "$mola_root/mola_bridge_ros2" ]]; then
+          "$path" != "$mola_root" && "$path" != "$mola_root/mola_bridge_ros2" &&
+          "$path" != "$odometry_root" ]]; then
         model_paths+=("$path")
     fi
 done
-colcon build --base-paths "${model_paths[@]}" "$sources" "$bridge_source/mola_bridge_ros2" \
+colcon build --base-paths "${model_paths[@]}" "$sources" "$bridge_source/mola_bridge_ros2" "$odometry_source" \
     --build-base "$build/_mola_build" --executor parallel --parallel-workers 2 \
     --packages-up-to track_launch date_adapter zkxs_mola_grid \
         mola_lidar_odometry mola_bridge_ros2 mola_launcher mola_metric_maps \
-    --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
+    "${cmake_cache_args[@]}" --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
         '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG' \
         -DMP2PICP_BUILD_TESTING=OFF -DMP2PICP_BUILD_PYTHON=OFF -DMP2PICP_BUILD_APPLICATIONS=OFF
 

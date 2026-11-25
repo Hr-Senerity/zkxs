@@ -44,6 +44,11 @@ def start_mola(context):
     arguments = {key: str(value) for key, value in config['launch_arguments'].items()}
     arguments.setdefault('mola_lo_pipeline', str(share / 'pipelines/lidar3d-gicp.yaml'))
     environment = [
+        SetEnvironmentVariable(
+            'MOLA_LO_BLOCK_DESKEW_EARLY',
+            str(Path(__file__).resolve().parents[2] / 'config/function/mola-navigation-deskew.yaml'),
+        ),
+    ] + [
         SetEnvironmentVariable(key, str(value))
         for key, value in config['environment'].items()
     ]
