@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <new>
 #include <stdexcept>
+#include <tuple>
 
 #include "rcl_interfaces/msg/parameter_descriptor.hpp"
 #include "rclcpp/create_timer.hpp"
@@ -26,11 +28,6 @@ MolaGrid::MolaGrid()
   const auto parameter = [this, &readonly](const char * name, auto value) {
       return declare_parameter(name, value, readonly);
     };
-  initial_geometry_ = {
-    parameter("width", int64_t{500}), parameter("height", int64_t{500}),
-    parameter("resolution", 0.10), parameter("origin_x", -25.0), parameter("origin_y", -25.0)};
-  initial_geometry_.validate();
-  geometry_ = initial_geometry_;
   limits_ = {
     parameter("min_height", 0.05), parameter("max_height", 0.50), parameter("min_range", 0.25),
     parameter("marking_range", 6.0), parameter("clearing_range", 8.0),
@@ -128,11 +125,13 @@ void MolaGrid::on_scan(Cloud::ConstSharedPtr message)
 void MolaGrid::process_scan()
 {
   std::optional<Scan> scan;
-  Geometry geometry;
+  std::optional<Geometry> current;
   {
     std::lock_guard lock(mutex_);
     scan = pending_scan_;
-    geometry = geometry_;
+    if (seeded_) {
+      current = geometry_;
+    }
   }
   if (!scan) {
     return;
@@ -164,15 +163,20 @@ void MolaGrid::process_scan()
 
   forget_scan();
   Evidence evidence;
+  std::optional<Geometry> next;
   try {
     auto points = read_xyz(*scan->message, limits_.max_points);
     if (transform) {
       transform_points(points, *transform);
     }
     const auto & p = sensor.translation;
-    evidence = scan_evidence(geometry, limits_, {p.x, p.y, p.z}, points);
-  } catch (const std::invalid_argument & error) {
-    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Skipped invalid scan: %s", error.what());
+    const Point origin{p.x, p.y, p.z};
+    next = live_geometry(current, limits_, origin, points);
+    if (next) {
+      evidence = scan_evidence(*next, limits_, origin, points);
+    }
+  } catch (const std::exception & error) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Skipped grid scan: %s", error.what());
     return;
   }
 
@@ -183,6 +187,22 @@ void MolaGrid::process_scan()
   last_stamp_ = scan->stamp;
   if (pending_scan_ && pending_scan_->stamp <= last_stamp_) {
     pending_scan_.reset();
+  }
+  if (!next || (evidence.free.empty() && evidence.occupied.empty())) {
+    return;
+  }
+  if (!seeded_ || geometry_ != *next) {
+    try {
+      auto resized = seeded_ ? retain_cells(geometry_, cells_, *next) : Cells(next->size(), unknown);
+      geometry_ = *next;
+      cells_ = std::move(resized);
+      seeded_ = true;
+      dirty_ = true;
+    } catch (const std::bad_alloc &) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+        "Unable to expand live grid; preserving previous grid");
+      return;
+    }
   }
   for (const auto i : evidence.free) {
     dirty_ |= cells_[i] != free_cell;
@@ -230,6 +250,7 @@ void MolaGrid::replace_grid_locked(Geometry geometry, Cells cells, bool frozen)
   discard_scans_locked();
   geometry_ = geometry;
   cells_ = std::move(cells);
+  seeded_ = false;
   frozen_ = frozen;
   const auto stamp = now();
   stamp_floor_ = stamp.nanoseconds();
@@ -304,13 +325,9 @@ void MolaGrid::save_map(const MapVersion::Request & request, MapVersion::Respons
     Cells cells;
     {
       std::lock_guard lock(mutex_);
-      if (std::ranges::all_of(cells_, [](int8_t cell) {return cell == unknown;})) {
-        throw std::runtime_error("No observed cells to save");
-      }
+      std::tie(geometry, cells) = archive_grid(geometry_, cells_);
       switching_ = true;
       discard_scans_locked();
-      geometry = geometry_;
-      cells = cells_;
     }
     staging = create_staging(destination.parent_path());
     write_grid(staging, geometry, cells);
@@ -374,9 +391,9 @@ void MolaGrid::new_map(Trigger::Response & response)
 {
   try {
     require_idle_mola();
-    Cells cells(initial_geometry_.size(), unknown);
+    Cells cells(empty_geometry_.size(), unknown);
     std::lock_guard lock(mutex_);
-    replace_grid_locked(initial_geometry_, std::move(cells), false);
+    replace_grid_locked(empty_geometry_, std::move(cells), false);
     load_unconfirmed_ = false;
     response.success = true;
     response.message = "Empty live grid started. MOLA mode is managed separately.";
@@ -389,9 +406,9 @@ void MolaGrid::pause_map(Trigger::Response & response)
 {
   try {
     require_idle_mola();
-    Cells cells(initial_geometry_.size(), unknown);
+    Cells cells(empty_geometry_.size(), unknown);
     std::lock_guard lock(mutex_);
-    replace_grid_locked(initial_geometry_, std::move(cells), true);
+    replace_grid_locked(empty_geometry_, std::move(cells), true);
     load_unconfirmed_ = false;
     response.success = true;
   } catch (const std::exception & error) {

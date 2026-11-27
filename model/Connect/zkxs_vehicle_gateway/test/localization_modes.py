@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -15,11 +16,13 @@ import uuid
 
 import rclpy
 from nav2_msgs.srv import ClearEntireCostmap
+from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py.point_cloud2 import create_cloud_xyz32
 from std_msgs.msg import Header
 from std_srvs.srv import Trigger
 from zkxs_velocity_arbiter.msg import DirectMotionGuard
+import yaml
 
 from client import Client
 from live_gateway import clean_identity, fixture_session, setup_identity, stop, wait_https
@@ -44,8 +47,21 @@ def archive_digest(bundle):
     return hashlib.sha256(material.encode()).hexdigest()
 
 
-def exercise(base, node, client, identity, vehicle, map_root):
+def exercise(base, node, client, identity, vehicle, map_root, dynamic_grid=False):
     token = fixture_session(identity, client, 'localization-mode-test', 'operator')['access_token']
+    wall = (1.525, 0.025, 0.25)
+    scan_points = [wall]
+    if dynamic_grid:
+        publisher = node.create_publisher(PointCloud2, '/fixture/grid_scan', qos_profile_sensor_data)
+
+        def publish_grid_scan():
+            # Use the real deskew timestamp so the grid still has to resolve stamped sensor TF.
+            sample = base.latest.get('/lidar_odometry/deskewed_scan_points')
+            if sample:
+                header = Header(stamp=sample.header.stamp, frame_id='map')
+                publisher.publish(create_cloud_xyz32(header, scan_points))
+
+        node.create_timer(.05, publish_grid_scan)
 
     def state():
         return client.request('GET', '/state', 200, token=token)
@@ -94,10 +110,59 @@ def exercise(base, node, client, identity, vehicle, map_root):
         print('PASS mode ' + mode + ' stage=' + stage, flush=True)
         return item
 
+    def wall_grid(topic='/map', width=None, height=None):
+        grid = base.latest.get(topic)
+        if not grid:
+            return None
+        info = grid.info
+        if width is not None and (info.width, info.height) != (width, height):
+            return None
+        assert math.isclose(info.resolution, .05, abs_tol=1e-7)
+        origin = info.origin.position
+        x = math.floor((wall[0] - origin.x) / .05)
+        y = math.floor((wall[1] - origin.y) / .05)
+        if 0 <= x < info.width and 0 <= y < info.height and grid.data[y * info.width + x] == 100:
+            return info, x, y
+        return None
+
+    def log_grid(phase, result):
+        info, x, y = result
+        print(f'PASS {phase}: {info.width}x{info.height} res={info.resolution:.5f} '
+              f'origin={info.origin.position.x:.3f},{info.origin.position.y:.3f} '
+              f'wall_cell={x},{y} load_stamp={info.map_load_time.sec}.{info.map_load_time.nanosec:09d}',
+              flush=True)
+
+    def preview(result, binding):
+        info, x, y = result
+        image = client.request('GET', '/map/preview', 200, token=token)
+        assert image['binding'] == binding
+        assert (image['width_px'], image['height_px']) == (info.width, info.height)
+        assert math.isclose(image['resolution_m'], .05, abs_tol=1e-7)
+        assert (image['origin']['x_m'], image['origin']['y_m']) == (
+            info.origin.position.x, info.origin.position.y)
+        print('PASS V1 preview revision=' + image['grid_revision'] +
+              f' wall_pixel={x},{info.height - 1 - y} binding=' + json.dumps(binding), flush=True)
+        return image['grid_revision']
+
     first = change('mapping')['binding']
     assert first['kind'] == 'localization_session'
     await_value(lambda: state()['mode'] == 'MAPPING' and state()['localization']['ready'], 8)
     assert state()['localization']['method'] == 'MAPLESS'
+    if dynamic_grid:
+        seeded = await_value(wall_grid, 8)
+        log_grid('seeded grid', seeded)
+        seeded_revision = preview(seeded, first)
+        scan_points.append((-3.525, -2.775, .25))
+        grown = await_value(lambda: wall_grid(width=seeded[0].width + 64,
+                                              height=seeded[0].height + 64), 10)
+        log_grid('negative XY growth', grown)
+        assert grown[0].map_load_time == seeded[0].map_load_time
+        assert grown[1:] == (seeded[1] + 64, seeded[2] + 64)
+        assert state()['localization']['binding'] == first
+        log_grid('real Nav2 static layer after growth', await_value(
+            lambda: wall_grid('/global_costmap/costmap', grown[0].width, grown[0].height), 15))
+        time.sleep(1.1)
+        assert preview(grown, first) != seeded_revision
     job('/maps/save', 'COMPLETE', map_id='isolated', version='v1')
     body = transfer(client, token, 'GET', '/maps/isolated/v1/bundle', 200)
     digest = archive_digest(body)
@@ -122,6 +187,27 @@ def exercise(base, node, client, identity, vehicle, map_root):
     await_value(lambda: matches(saved), 8)
     assert not state()['localization']['ready']
     assert state()['localization']['method'] is None
+    if dynamic_grid:
+        archive = map_root / 'isolated' / 'v1'
+        with (archive / 'map.pgm').open('rb') as pgm:
+            assert pgm.readline() == b'P5\n'
+            width, height = map(int, pgm.readline().split())
+        archive_origin = tuple(yaml.safe_load((archive / 'map.yaml').read_text())['origin'][:2])
+
+        def reloaded():
+            result = wall_grid(width=width, height=height)
+            if result and (result[0].origin.position.x, result[0].origin.position.y) == archive_origin:
+                return result
+
+        cropped = await_value(reloaded, 8)
+        log_grid('archive crop reloaded', cropped)
+        data = base.latest['/map'].data
+        known_x, known_y = zip(*((i % width, i // width) for i, cell in enumerate(data)
+                                 if cell >= 0))
+        for cells, size in ((known_x, width), (known_y, height)):
+            lo, hi = min(cells), max(cells)
+            margin = math.ceil((hi - lo + 1) / 10)
+            assert lo == margin and size - hi - 1 == margin
     job('/localization/initial_pose', 'COMPLETE', binding=saved, pose=dict(x_m=0., y_m=0., yaw_rad=0.))
     await_value(lambda: state()['health']['navigation'] == 'READY', 15)
     assert state()['localization']['method'] == 'SLAM'
@@ -175,6 +261,8 @@ def main():
     parser.add_argument('--fixture-map', type=Path)
     parser.add_argument('--fixture-guard', action='store_true')
     parser.add_argument('--archive-only', action='store_true')
+    parser.add_argument('--dynamic-grid', action='store_true',
+                        help='verify resize and crop with controlled grid input in the static rig')
     parser.add_argument('--resume-fixture', action='store_true')
     parser.add_argument('--p1-11', action='store_true')
     parser.add_argument('--stable-localization', action='store_true')
@@ -190,6 +278,8 @@ def main():
         parser.error('P1-11 serial IO requires the isolated serving options')
     if args.stable_localization and (not args.p1_11 or args.fixture_map):
         parser.error('Stable localization requires P1-11 with no archive bootstrap')
+    if args.dynamic_grid and (args.serve_s or args.archive_only):
+        parser.error('Dynamic grid checks require the isolated localization test')
     fleet = {}
     if args.fleet_session or args.fleet_publisher or args.fleet_reader:
         if not args.p1_11 or not (args.fleet_session and args.fleet_publisher and args.fleet_reader):
@@ -198,7 +288,6 @@ def main():
             parser.error('Fleet writer and readers must have independent terminal identities')
         fleet = dict(fleet_session_id=args.fleet_session, fleet_view_publisher=args.fleet_publisher,
                      fleet_view_readers=args.fleet_reader, enable_fleet_follow=True)
-    import yaml
     if not args.archive_only:
         if args.rig_path is None:
             parser.error('--rig-path is required for the real MOLA and Nav2 fixture')
@@ -369,6 +458,8 @@ def main():
             launch('track_launch', 'mola.launch.py')
             grid = yaml.safe_load(Path('model/launch/track_launch/robot_core/config/function/mola_grid.yaml').read_text())
             grid['zkxs_mola_grid']['ros__parameters']['map_root'] = str(map_root)
+            if args.dynamic_grid:
+                grid['zkxs_mola_grid']['ros__parameters']['scan_topic'] = '/fixture/grid_scan'
             grid_file = directory / 'grid.yaml'
             grid_file.write_text(yaml.safe_dump(grid))
             launch('track_launch', 'mola_grid.launch.py', 'params_file:=' + str(grid_file))
@@ -383,7 +474,7 @@ def main():
         if stopping:
             return
         if not args.serve_s:
-            exercise(base, node, client, identity, args.vehicle, map_root)
+            exercise(base, node, client, identity, args.vehicle, map_root, args.dynamic_grid)
             return
         if args.p1_11:
             if args.stable_localization:

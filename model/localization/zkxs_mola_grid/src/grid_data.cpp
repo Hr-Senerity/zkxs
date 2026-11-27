@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 
 #include "tf2/LinearMath/Transform.hpp"
 
@@ -13,7 +14,7 @@ namespace zkxs_mola_grid
 {
 void Geometry::validate() const
 {
-  if (width < 1 || width > 2048 || height < 1 || height > 2048) {
+  if (width < 1 || width > max_grid_side || height < 1 || height > max_grid_side) {
     throw std::invalid_argument("Grid width and height must be between 1 and 2048 cells");
   }
   if (!std::isfinite(resolution) || resolution <= 0 || !std::isfinite(origin_x) ||
@@ -38,6 +39,56 @@ void ScanLimits::validate() const
 
 namespace
 {
+constexpr int64_t growth_block = 64, edge_guard = 10, min_initial_padding = 20;
+using Cell = std::array<int64_t, 2>;
+
+double snap_integer(double value)
+{
+  const double rounded = std::round(value);
+  return std::abs(value - rounded) <= 1e-8 ? rounded : value;
+}
+
+int64_t world_cell(double value)
+{
+  return static_cast<int64_t>(std::floor(snap_integer(value / live_resolution)));
+}
+
+double observed_range(const ScanLimits & limits, const Point & origin, const Point & point)
+{
+  if (!std::isfinite(point[0]) || !std::isfinite(point[1]) ||
+    !(point[2] >= limits.min_height && point[2] <= limits.max_height))
+  {
+    return 0;
+  }
+  const double distance = std::hypot(point[0] - origin[0], point[1] - origin[1]);
+  return distance >= limits.min_range &&
+    distance <= std::max(limits.marking_range, limits.clearing_range) ? distance : 0;
+}
+
+// One-tenth of a span, rounded outward to a whole cell.
+int64_t padding(int64_t cells) {return (cells + 9) / 10;}
+
+std::pair<int64_t, int64_t> grow_axis(
+  int64_t old_start, int64_t old_size, int64_t observed_start, int64_t observed_end)
+{
+  const int64_t old_end = old_start + old_size - 1;
+  const auto start = std::min(old_start, observed_start);
+  const auto end = std::max(old_end, observed_end);
+  const auto needed = end - start + 1;
+  if (needed > max_grid_side) {
+    throw std::length_error("Live grid extent exceeds 2048 cells; preserving previous grid");
+  }
+  const auto block = [](int64_t cells) {
+      return (std::max<int64_t>(0, cells) + growth_block - 1) / growth_block * growth_block;
+    };
+  const auto left = old_start - block(old_start + edge_guard - observed_start);
+  const auto right = old_end + block(observed_end + edge_guard - old_end);
+  const auto available = max_grid_side - needed;
+  const auto extend_left = std::min(start - left, available);
+  const auto extend_right = std::min(right - end, available - extend_left);
+  return {start - extend_left, end + extend_right};
+}
+
 template<typename T>
 double read_number(const uint8_t * start, bool swap)
 {
@@ -118,14 +169,115 @@ void transform_points(std::vector<Point> & points, const geometry_msgs::msg::Tra
   }
 }
 
+std::optional<Geometry> live_geometry(
+  const std::optional<Geometry> & current, const ScanLimits & limits,
+  const Point & origin, const std::vector<Point> & points)
+{
+  // Bound the absolute origin before converting meter coordinates to integer cells.
+  if (!std::isfinite(origin[0]) || !std::isfinite(origin[1]) ||
+    std::abs(origin[0]) > 1e6 || std::abs(origin[1]) > 1e6)
+  {
+    throw std::invalid_argument("Sensor origin outside dynamic grid coordinate bounds");
+  }
+  std::array<double, 2> minimum{origin[0], origin[1]}, maximum = minimum;
+  const auto include = [&](size_t axis, double coordinate) {
+      if (!std::isfinite(coordinate) || std::abs(coordinate) > 1e6) {
+        throw std::length_error("Observed endpoint outside dynamic grid coordinate bounds");
+      }
+      minimum[axis] = std::min(minimum[axis], coordinate);
+      maximum[axis] = std::max(maximum[axis], coordinate);
+    };
+  bool has_observation = false;
+  for (const auto & point : points) {
+    const double distance = observed_range(limits, origin, point);
+    if (distance <= 0) {
+      continue;
+    }
+    has_observation = true;
+    const double scale = std::min(1.0, limits.clearing_range / distance);
+    for (size_t axis = 0; axis < 2; ++axis) {
+      include(axis, origin[axis] + (point[axis] - origin[axis]) * scale);
+      if (distance <= limits.marking_range) {
+        include(axis, point[axis]);
+      }
+    }
+  }
+  if (!has_observation) {
+    return {};
+  }
+  Cell start{}, end{};
+  for (size_t axis = 0; axis < 2; ++axis) {
+    start[axis] = world_cell(minimum[axis]);
+    end[axis] = world_cell(maximum[axis]);
+    if (current) {
+      const auto offset = world_cell(axis == 0 ? current->origin_x : current->origin_y);
+      const auto size = axis == 0 ? current->width : current->height;
+      std::tie(start[axis], end[axis]) = grow_axis(offset, size, start[axis], end[axis]);
+    } else {
+      const auto margin = std::max(min_initial_padding, static_cast<int64_t>(
+          std::ceil(snap_integer((maximum[axis] - minimum[axis]) / live_resolution / 10.0))));
+      start[axis] -= margin;
+      end[axis] += margin;
+    }
+  }
+  Geometry result{end[0] - start[0] + 1, end[1] - start[1] + 1, live_resolution,
+    start[0] * live_resolution, start[1] * live_resolution};
+  result.validate();
+  return result;
+}
+
+Cells retain_cells(const Geometry & from, const Cells & cells, const Geometry & to)
+{
+  Cells result(to.size(), unknown);
+  const auto dx = std::llround((from.origin_x - to.origin_x) / from.resolution);
+  const auto dy = std::llround((from.origin_y - to.origin_y) / from.resolution);
+  const auto left = std::max<int64_t>(0, dx);
+  const auto right = std::min<int64_t>(to.width, dx + from.width);
+  for (auto y = std::max<int64_t>(0, dy); y < std::min<int64_t>(to.height, dy + from.height); ++y) {
+    if (left < right) {
+      const auto first = cells.begin() + (y - dy) * from.width + left - dx;
+      std::copy_n(first, right - left, result.begin() + y * to.width + left);
+    }
+  }
+  return result;
+}
+
+std::pair<Geometry, Cells> archive_grid(const Geometry & geometry, const Cells & cells)
+{
+  Cell start{geometry.width, geometry.height}, end{-1, -1};
+  for (int64_t y = 0; y < geometry.height; ++y) {
+    for (int64_t x = 0; x < geometry.width; ++x) {
+      if (cells[y * geometry.width + x] != unknown) {
+        start = {std::min(start[0], x), std::min(start[1], y)};
+        end = {std::max(end[0], x), std::max(end[1], y)};
+      }
+    }
+  }
+  if (end[0] < 0) {
+    throw std::runtime_error("No observed cells to save");
+  }
+  for (size_t axis = 0; axis < 2; ++axis) {
+    const auto margin = padding(end[axis] - start[axis] + 1);
+    start[axis] -= margin;
+    end[axis] += margin;
+    if (end[axis] - start[axis] + 1 > max_grid_side) {
+      throw std::length_error("Archive grid with 10% unknown padding exceeds 2048 cells");
+    }
+  }
+  const Geometry result{end[0] - start[0] + 1, end[1] - start[1] + 1, geometry.resolution,
+    geometry.origin_x + start[0] * geometry.resolution,
+    geometry.origin_y + start[1] * geometry.resolution};
+  return {result, retain_cells(geometry, cells, result)};
+}
+
 Evidence scan_evidence(
   const Geometry & geometry, const ScanLimits & limits, const Point & origin,
   const std::vector<Point> & points)
 {
   const std::array<int, 2> size{static_cast<int>(geometry.width), static_cast<int>(geometry.height)};
   const std::array<double, 2> start{
-    (origin[0] - geometry.origin_x) / geometry.resolution,
-    (origin[1] - geometry.origin_y) / geometry.resolution};
+    snap_integer((origin[0] - geometry.origin_x) / geometry.resolution),
+    snap_integer((origin[1] - geometry.origin_y) / geometry.resolution)};
   if (!(start[0] >= 0 && start[0] < size[0] && start[1] >= 0 && start[1] < size[1])) {
     return {};
   }
@@ -138,23 +290,16 @@ Evidence scan_evidence(
   std::vector<std::array<int, 2>> ends;
   ends.reserve(points.size());
   for (const auto & p : points) {
-    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) ||
-      !(p[2] >= limits.min_height && p[2] <= limits.max_height))
-    {
-      continue;
-    }
+    const double distance = observed_range(limits, origin, p);
     const double dx = p[0] - origin[0], dy = p[1] - origin[1];
-    const double distance = std::hypot(dx, dy);
-    if (!(distance > 0 && distance >= limits.min_range &&
-      distance <= std::max(limits.marking_range, limits.clearing_range)))
-    {
+    if (distance <= 0) {
       continue;
     }
     const std::array<double, 2> delta{dx / geometry.resolution, dy / geometry.resolution};
     if (!std::isfinite(delta[0]) || !std::isfinite(delta[1])) {
       continue;
     }
-    const double x = start[0] + delta[0], y = start[1] + delta[1];
+    const double x = snap_integer(start[0] + delta[0]), y = snap_integer(start[1] + delta[1]);
     if (x >= 0 && x < size[0] && y >= 0 && y < size[1]) {
       const auto i = index(static_cast<int>(x), static_cast<int>(y));
       hits[i] = true;
@@ -173,7 +318,7 @@ Evidence scan_evidence(
     }
     std::array<int, 2> end{};
     for (size_t axis = 0; axis < 2; ++axis) {
-      const double cell = std::floor(start[axis] + delta[axis] * scale);
+      const double cell = std::floor(snap_integer(start[axis] + delta[axis] * scale));
       end[axis] = static_cast<int>(std::clamp(cell, 0.0, static_cast<double>(size[axis] - 1)));
     }
     ends.push_back(end);

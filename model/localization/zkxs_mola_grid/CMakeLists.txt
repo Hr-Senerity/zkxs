@@ -38,4 +38,13 @@ target_link_libraries(grid_node "${typesupport}" zkxs_map_bundle)
 install(TARGETS grid_node RUNTIME DESTINATION lib/${PROJECT_NAME})
 install(FILES README.md DESTINATION share/${PROJECT_NAME})
 
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(dynamic_grid_test test/dynamic_grid_test.cpp)
+  target_link_libraries(dynamic_grid_test PRIVATE zkxs_map_bundle)
+  add_test(NAME dynamic_grid_test COMMAND dynamic_grid_test)
+  set_tests_properties(dynamic_grid_test PROPERTIES
+    ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:zkxs_map_bundle>:$ENV{LD_LIBRARY_PATH}")
+endif()
+
 ament_package()

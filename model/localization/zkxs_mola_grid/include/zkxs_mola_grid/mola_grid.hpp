@@ -62,7 +62,8 @@ private:
   void new_map(Trigger::Response & response);
   void pause_map(Trigger::Response & response);
 
-  Geometry initial_geometry_, geometry_;
+  static constexpr Geometry empty_geometry_{1, 1, live_resolution, 0., 0.};
+  Geometry geometry_{empty_geometry_};
   ScanLimits limits_;
   std::string map_frame_, sensor_frame_;
   std::filesystem::path root_;
@@ -73,7 +74,7 @@ private:
   uint64_t epoch_{0};
   int64_t stamp_floor_{0}, last_stamp_{0};
   std::optional<Scan> pending_scan_;
-  bool frozen_{false}, switching_{false}, dirty_{true}, load_unconfirmed_{false};
+  bool seeded_{false}, frozen_{false}, switching_{false}, dirty_{true}, load_unconfirmed_{false};
   Cells cells_;
   builtin_interfaces::msg::Time map_time_;
   std::shared_ptr<MolaRequest> pending_call_;

@@ -8,13 +8,6 @@ zkxs_mola_grid:
     mola_save_service: /map_save
     mola_load_service: /map_load
 
-    # Dimensions in cells, origin and resolution in meters.
-    width: 500
-    height: 500
-    origin_x: -25.0
-    origin_y: -25.0
-    resolution: 0.10
-
     # Height in the map frame, distances in the horizontal plane.
     min_height: 0.05
     max_height: 0.50
