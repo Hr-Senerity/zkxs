@@ -9,6 +9,7 @@ use hyper::{
     StatusCode,
 };
 use hyper_util::rt::TokioIo;
+use mdns_sd::{ServiceDaemon, ServiceInfo};
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -16,8 +17,8 @@ use state::{hash, Error, State};
 use std::{
     convert::Infallible,
     fs::{self, File},
-    io::Write,
-    net::SocketAddr,
+    io::{BufRead, Read, Write},
+    net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -39,12 +40,16 @@ struct Config {
     writer_token: String,
     tls_cert_pem: Option<PathBuf>,
     tls_key_pem: Option<PathBuf>,
+    #[serde(default)]
+    auto_register: bool,
+    advertise_mdns: Option<String>,
 }
 struct Authority {
     dir: PathBuf,
     state: State,
     reader_hash: String,
     revision_limit: u64,
+    auto_register: bool,
     _lock: File,
 }
 // Reserve revisions by blocks. A restart always skips potentially observed live
@@ -75,7 +80,7 @@ fn valid_secret(s: &str) -> bool {
     s.len() >= 32 && s.len() <= 512 && s.bytes().all(|b| b.is_ascii_graphic())
 }
 impl Authority {
-    fn open(c: &Config) -> std::io::Result<Self> {
+    fn open(c: &Config, managed: bool) -> std::io::Result<Self> {
         use std::io::Error as IoError;
         if !valid_secret(&c.reader_token)
             || !valid_secret(&c.writer_token)
@@ -101,17 +106,32 @@ impl Authority {
         let mut s = match File::open(path) {
             Ok(f) => serde_json::from_reader::<_, State>(f).map_err(IoError::other)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                State::new(&c.fleet_session_id, &c.writer_token)
+                let mut state = State::new(&c.fleet_session_id, &c.writer_token);
+                state.managed = managed;
+                state
             }
             Err(e) => return Err(e),
         };
         if s.fleet_session_id != c.fleet_session_id {
             return Err(IoError::other("session ID mismatch"));
         }
+        if s.managed != managed {
+            return Err(IoError::other("ledger launch mode mismatch"));
+        }
         if hash(&c.reader_token) == s.writer_hash {
             return Err(IoError::other(
                 "reader and current writer tokens must differ",
             ));
+        }
+        if managed && hash(&c.writer_token) != s.writer_hash {
+            if !s.fence_members.is_empty() {
+                return Err(IoError::other("managed ledger has an unresolved LAN fence"));
+            }
+            s.writer_hash = hash(&c.writer_token);
+            s.leader_epoch = s
+                .leader_epoch
+                .checked_add(1)
+                .ok_or_else(|| IoError::other("leader epoch exhausted"))?;
         }
         s.clear_legacy_success_reasons();
         s.expire(u64::MAX);
@@ -132,6 +152,7 @@ impl Authority {
             state: s,
             reader_hash: hash(&c.reader_token),
             revision_limit,
+            auto_register: c.auto_register,
             _lock: lock,
         })
     }
@@ -164,6 +185,13 @@ impl Authority {
             self.state.revision += 1;
         }
         if method == Method::GET {
+            if path == "/roster" {
+                let mut roster = self.state.roster();
+                roster["fleet_session_id"] = json!(self.state.fleet_session_id);
+                roster["leader_epoch"] = json!(self.state.leader_epoch.to_string());
+                roster["role"] = json!(if writer { "writer" } else { "reader" });
+                return Ok((roster, None));
+            }
             if path == "/snapshot" {
                 let full = match query {
                     "" => true,
@@ -211,8 +239,8 @@ impl Authority {
                 "vehicle gateways have not all acknowledged the new writer epoch".into(),
             ));
         }
-        if path == "/members" && self.state.telemetry_only(b) {
-            let result = self.state.member(b)?;
+        if path == "/members" && self.state.telemetry_only(b, self.auto_register) {
+            let result = self.state.member(b, false)?;
             self.state.revision += 1;
             return Ok((result, None));
         }
@@ -222,7 +250,8 @@ impl Authority {
         }
         let mut next = self.state.clone();
         let result = match path {
-            "/members" => next.member(b)?,
+            "/members" => next.member(b, self.auto_register)?,
+            "/roster" => next.set_roster(b)?,
             "/registrations" => {
                 let previous = self
                     .state
@@ -421,10 +450,44 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cfg = std::env::args_os()
+    let input = std::env::args_os()
         .nth(1)
         .ok_or("usage: zkxs-fleet-coordinator path/to/config.json")?;
-    let cfg: Config = serde_json::from_reader(File::open(cfg)?)?;
+    let (cfg, shutdown) = if input == "--managed-stdio" {
+        let (config_tx, config_rx) = tokio::sync::oneshot::channel();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let mut input = std::io::stdin().lock();
+            let mut line = Vec::new();
+            let result = input.by_ref().take(65537).read_until(b'\n', &mut line);
+            if result.is_err() || line.len() > 65536 || line.last() != Some(&b'\n') {
+                return;
+            }
+            if config_tx
+                .send(serde_json::from_slice::<Config>(&line))
+                .is_ok()
+            {
+                let _ = input.read(&mut [0; 1]);
+                let _ = shutdown_tx.send(());
+            }
+        });
+        let cfg = config_rx
+            .await
+            .map_err(|_| "missing managed configuration")?
+            .map_err(|_| "invalid managed configuration")?;
+        if cfg.listen != SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+            || !cfg.auto_register
+            || cfg.tls_cert_pem.is_some()
+            || cfg.tls_key_pem.is_some()
+            || cfg.advertise_mdns.is_some()
+        {
+            return Err("managed configuration requires IPv4 loopback port zero, auto-registration, and no TLS or mDNS".into());
+        }
+        (cfg, Some(shutdown_rx))
+    } else {
+        (serde_json::from_reader(File::open(input)?)?, None)
+    };
+    let managed = shutdown.is_some();
     let tls = match (&cfg.tls_cert_pem, &cfg.tls_key_pem) {
         (Some(cert), Some(key)) => {
             let certs =
@@ -439,26 +502,63 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, None) if cfg.listen.ip().is_loopback() => None,
         _ => return Err("non-loopback listener requires TLS certificate and private key".into()),
     };
-    let state = Arc::new(Mutex::new(Authority::open(&cfg)?));
+    let state = Arc::new(Mutex::new(Authority::open(&cfg, managed)?));
     let sock = TcpListener::bind(cfg.listen).await?;
-    eprintln!("fleet coordinator listening on {}", sock.local_addr()?);
+    let address = sock.local_addr()?;
+    let _discovery = if let Some(name) = &cfg.advertise_mdns {
+        if tls.is_none() || address.ip().is_loopback() || address.ip().is_unspecified() {
+            return Err("mDNS requires TLS and a specific LAN bind address".into());
+        }
+        let hostname = format!("zkxs-fleet-{}.local.", &hash(&cfg.fleet_session_id)[..10]);
+        let service = ServiceInfo::new(
+            "_zkxs-fleet._tcp.local.",
+            name,
+            &hostname,
+            address.ip(),
+            address.port(),
+            &[("sid", cfg.fleet_session_id.as_str()), ("v", "1")][..],
+        )?;
+        let daemon = ServiceDaemon::new()?;
+        daemon.register(service)?;
+        Some(daemon)
+    } else {
+        None
+    };
+    if managed {
+        println!("{}", json!({"port": address.port()}));
+        std::io::stdout().flush()?;
+    }
+    eprintln!("fleet coordinator listening on {address}");
     let concurrent = Arc::new(Semaphore::new(24));
-    loop {
-        let permit = concurrent.clone().acquire_owned().await?;
-        let (io, _) = sock.accept().await?;
-        let (s, tls) = (state.clone(), tls.clone());
-        tokio::spawn(async move {
-            let _permit = permit;
-            let _ = tokio::time::timeout(Duration::from_secs(15), async move {
-                if let Some(tls) = tls {
-                    if let Ok(io) = tls.accept(io).await {
+    let connections = async {
+        loop {
+            let Ok(permit) = concurrent.clone().acquire_owned().await else {
+                return Ok::<(), std::io::Error>(());
+            };
+            let (io, _) = sock.accept().await?;
+            let (s, tls) = (state.clone(), tls.clone());
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = tokio::time::timeout(Duration::from_secs(15), async move {
+                    if let Some(tls) = tls {
+                        if let Ok(io) = tls.accept(io).await {
+                            serve(io, s).await
+                        }
+                    } else {
                         serve(io, s).await
                     }
-                } else {
-                    serve(io, s).await
-                }
-            })
-            .await;
-        });
+                })
+                .await;
+            });
+        }
+    };
+    if let Some(shutdown) = shutdown {
+        tokio::select! {
+            result = connections => result?,
+            _ = shutdown => (),
+        }
+    } else {
+        connections.await?;
     }
+    Ok(())
 }

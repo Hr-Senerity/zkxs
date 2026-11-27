@@ -50,7 +50,7 @@ def preview(name, bind, origin, kind="feature"):
 
 
 class Harness:
-    def __init__(self, exe, directory):
+    def __init__(self, exe, directory, **config):
         self.exe = exe
         self.dir = Path(directory)
         self.reader, self.writer = secrets.token_hex(32), secrets.token_hex(32)
@@ -58,7 +58,8 @@ class Harness:
         self.epoch = "1"
         self.config = self.dir / "config.json"
         self.config.write_text(json.dumps({"listen":"127.0.0.1:0","state_dir":str(self.dir / "ledger"),
-             "fleet_session_id":"review","reader_token":self.reader,"writer_token":self.writer}), encoding="utf8")
+             "fleet_session_id":"review","reader_token":self.reader,"writer_token":self.writer,
+             **config}), encoding="utf8")
         self.start()
 
     def start(self):
@@ -97,6 +98,47 @@ class Harness:
     def register(self,v,via="A",**kw):
         return self.post("/registrations",{"vehicle_id":v,"via_vehicle_id":via,"binding":binding(v),
                          "reference_version":"1",**kw})
+
+
+def automatic_admission(h):
+    assert h.call("/roster")[0] == dict(vehicle_ids=None, fleet_session_id="review",
+                                        leader_epoch="1", role="reader")
+    h.post("/roster", {"vehicle_ids":["A","B","C","D"]},token=h.reader,expect=403)
+    h.post("/roster", {"vehicle_ids":["A","A"]},expect=400)
+    h.post("/roster", {"vehicle_ids":["A","B","C","D"]})
+    h.post("/members",{"vehicle_id":"unlisted","online":True,"binding":binding("unknown")},expect=403)
+    assert h.member("A")["registration"]["status"]=="PENDING"
+    assert h.call("/snapshot")[0]["view"]["anchor_vehicle_id"] is None
+    anchor = dict(kind="saved_map",frame_id="map",map_id="yard",version="v1",coordinate_epoch="1")
+    assert h.member("A",preview("A",anchor,pose()),binding=anchor,map_digest="a"*64)["registration"]["status"]=="VALID"
+    assert h.member("B")["registration"]["status"]=="PENDING"
+    b = preview("B",binding("B"),pose(-2,-3,-math.pi/2))
+    reg = h.member("B",b)["registration"]
+    t = reg["transform"]
+    assert reg["status"]=="VALID" and math.hypot(t["x_m"]+3,t["y_m"]-2)<.25,reg
+    assert abs(t["yaw_rad"]-math.pi/2)<.08
+    assert h.member("B",b,pose_seq="2")["registration"]==reg
+    assert h.member("C",binding=anchor,map_digest="a"*64)["registration"]["status"]=="PENDING"
+    same = h.member("C",preview("C",anchor,pose()),binding=anchor,map_digest="a"*64)["registration"]
+    assert same["quality"]["method"]=="archive_identity" and same["transform"]==pose()
+    empty = preview("D",binding("D"),pose(),"empty")
+    rejected = h.member("D",empty)["registration"]
+    assert rejected["transform"] is None and rejected["reason"]=="INSUFFICIENT_GEOMETRY",rejected
+    assert h.member("D",empty,pose_seq="2")["registration"]==rejected
+    h.member("A",online=False)
+    assert h.member("B",online=False)["registration"]==reg
+    h.stop()
+    h.start()
+    assert h.call("/roster")[0]["vehicle_ids"]==["A","B","C","D"]
+    assert h.member("B",b)["registration"]==reg
+    new = binding("B","2")
+    rebound = h.member("B",preview("B",new,pose(1,2,.2)),binding=new)["registration"]
+    assert rebound["status"]=="VALID" and rebound != reg
+    assert h.call("/snapshot")[0]["view"]["anchor_vehicle_id"]=="A"
+    h.post("/roster", {"vehicle_ids":["A","C","D"]})
+    assert not next(v for v in h.call("/snapshot")[0]["view"]["members"] if v["vehicle_id"]=="B")["online"]
+    h.post("/members",{"vehicle_id":"B","online":True,"binding":new},expect=403)
+    print("PASS automatic anchor, same archive, independent SE(2), rejected geometry, restart/rebind and protected roster")
 
 
 def run(h):
@@ -370,6 +412,44 @@ def verify_bandwidth(h):
     print(f"PASS 2 x 500x500 synthetic grids: full={full} B refs={refs} B unchanged={h.response_bytes} B (HTTP bodies)")
 
 
+def managed_stdio(exe, directory):
+    def start(config):
+        process = subprocess.Popen([exe, "--managed-stdio"], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        process.stdin.write(json.dumps(config) + "\n")
+        process.stdin.flush()
+        return process
+
+    config = dict(listen="127.0.0.1:0", state_dir=str(Path(directory) / "ledger"),
+                  fleet_session_id="private", reader_token=secrets.token_hex(32),
+                  writer_token=secrets.token_hex(32), auto_register=True)
+    process = start(dict(config, listen="0.0.0.0:0"))
+    assert process.communicate(timeout=5)[0]=="" and process.returncode!=0
+    previous = config["writer_token"]
+    for epoch in ("1","2"):
+        with start(config) as process:
+            line = process.stdout.readline()
+            port = json.loads(line)["port"]
+            assert 1 <= port <= 65535
+            def roster(token):
+                request = urllib.request.Request(f"http://127.0.0.1:{port}/fleet/v1/roster",
+                                                headers={"Authorization":"Bearer " + token})
+                return json.load(urllib.request.urlopen(request, timeout=5))
+            assert roster(config["writer_token"]) == dict(role="writer", leader_epoch=epoch,
+                                                          fleet_session_id="private", vehicle_ids=None)
+            if epoch == "2":
+                try:
+                    roster(previous)
+                except urllib.error.HTTPError as error:
+                    assert error.code==401
+                else:
+                    raise AssertionError("Former managed credential survived restart")
+            process.stdin.close()
+            assert process.wait(timeout=5)==0
+        config["writer_token"] = secrets.token_hex(32)
+    print("PASS managed stdin startup, loopback restriction, credential renewal and EOF teardown")
+
+
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("exe",type=Path)
@@ -404,3 +484,11 @@ if __name__=="__main__":
             verify_bandwidth(h)
         finally:
             h.stop()
+    with tempfile.TemporaryDirectory() as tmp:
+        h=Harness(args.exe.resolve(),tmp,auto_register=True)
+        try:
+            automatic_admission(h)
+        finally:
+            h.stop()
+    with tempfile.TemporaryDirectory() as tmp:
+        managed_stdio(args.exe.resolve(),tmp)

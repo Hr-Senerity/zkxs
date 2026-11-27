@@ -187,10 +187,14 @@ pub struct State {
     pub leader_epoch: u64,
     pub revision: u64,
     pub writer_hash: String,
+    #[serde(default)]
+    pub managed: bool,
     reference_version: u64,
     anchor_id: Option<String>,
     anchor: Option<Member>,
     pub members: BTreeMap<String, Member>,
+    #[serde(default)]
+    roster: Option<Vec<String>>,
     jobs: BTreeMap<String, Job>,
     #[serde(default)]
     streams: BTreeMap<String, Stream>,
@@ -209,7 +213,9 @@ impl State {
             anchor_id: None,
             anchor: None,
             writer_hash: hash(writer),
+            managed: false,
             members: BTreeMap::new(),
+            roster: None,
             jobs: BTreeMap::new(),
             streams: BTreeMap::new(),
             fence_members: Vec::new(),
@@ -229,7 +235,33 @@ impl State {
         }
         Ok(&m.grid)
     }
-    pub fn telemetry_only(&self, b: &Value) -> bool {
+    pub fn roster(&self) -> Value {
+        json!({"vehicle_ids": self.roster})
+    }
+    pub fn set_roster(&mut self, b: &Value) -> Result<Value> {
+        self.check_epoch(b)?;
+        let requested = b["vehicle_ids"]
+            .as_array()
+            .filter(|ids| ids.len() <= 32)
+            .ok_or_else(|| err("INVALID_ARGUMENT", "vehicle_ids must contain up to 32 IDs"))?;
+        let mut vehicles = Vec::with_capacity(requested.len());
+        for item in requested {
+            let name = id(item)?;
+            if vehicles.iter().any(|stored| stored == name) {
+                return Err(err("INVALID_ARGUMENT", "duplicate vehicle ID"));
+            }
+            vehicles.push(name.to_owned());
+        }
+        self.roster = Some(vehicles);
+        for (name, member) in &mut self.members {
+            if !self.roster.as_ref().unwrap().contains(name) {
+                member.online = false;
+                member.pose = None;
+            }
+        }
+        Ok(self.roster())
+    }
+    pub fn telemetry_only(&self, b: &Value, auto_register: bool) -> bool {
         let Some(id) = b["vehicle_id"].as_str() else {
             return false;
         };
@@ -238,9 +270,15 @@ impl State {
         };
         let same_binding =
             b["online"] == false || binding(&b["binding"]).ok().as_ref() == Some(&m.binding);
+        let changes_matching_input = auto_register
+            && b["online"] == true
+            && (!m.online
+                || m.binding_unavailable
+                || (!b["grid"].is_null() && b["grid"] != m.grid));
         // Keep accepted registration snapshots on disk. Grid growth and new live readings
         // can be re-fetched from the vehicle when the authority restarts.
-        same_binding
+        !changes_matching_input
+            && same_binding
             && (b["map_digest_revoked"] != true || m.map_digest_revoked)
             && b.get("map_digest")
                 .and_then(Value::as_str)
@@ -342,9 +380,16 @@ impl State {
             }
         }
     }
-    pub fn member(&mut self, b: &Value) -> Result<Value> {
+    pub fn member(&mut self, b: &Value, auto_register: bool) -> Result<Value> {
         self.check_epoch(b)?;
         let name = id(&b["vehicle_id"])?.to_owned();
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|roster| !roster.contains(&name))
+        {
+            return Err(err("FORBIDDEN", "vehicle is outside the session roster"));
+        }
         let online = b["online"]
             .as_bool()
             .ok_or_else(|| err("INVALID_ARGUMENT", "online required"))?;
@@ -479,7 +524,12 @@ impl State {
         if changed {
             self.invalidate(&name);
         }
-        if self.anchor_id.is_none() && online && !m.binding_unavailable && !m.binding.is_null() {
+        if self.anchor_id.is_none()
+            && online
+            && !m.binding_unavailable
+            && !m.binding.is_null()
+            && (!auto_register || !m.grid.is_null())
+        {
             self.anchor_id = Some(name.clone());
             m.registration = Registration::accepted(
                 self.revision + 1,
@@ -496,9 +546,42 @@ impl State {
         {
             self.anchor = Some(m.clone());
         }
-        let view = m.view(false);
-        self.members.insert(name, m);
-        Ok(view)
+        self.members.insert(name.clone(), m);
+        if auto_register {
+            self.auto_register_pending()?;
+        }
+        Ok(self.members[&name].view(false))
+    }
+    fn auto_register_pending(&mut self) -> Result<()> {
+        let Some(anchor) = self.anchor.as_ref().filter(|anchor| !anchor.grid.is_null()) else {
+            return Ok(());
+        };
+        let via = anchor.vehicle_id.clone();
+        let requests: Vec<_> = self
+            .members
+            .values()
+            .filter(|member| {
+                member.online
+                    && !member.binding_unavailable
+                    && !member.grid.is_null()
+                    && !member.map_digest_revoked
+                    && (member.registration.status == "PENDING"
+                        || member.registration.reason.as_deref() == Some("REFERENCE_CHANGED"))
+            })
+            .map(|member| {
+                json!({
+                    "leader_epoch": self.leader_epoch.to_string(),
+                    "reference_version": self.reference_version.to_string(),
+                    "vehicle_id": member.vehicle_id,
+                    "binding": member.binding,
+                    "via_vehicle_id": via,
+                })
+            })
+            .collect();
+        for request in requests {
+            self.register_against(&request, true)?;
+        }
+        Ok(())
     }
     pub fn invalidate_registration(&mut self, b: &Value) -> Result<Value> {
         self.check_epoch(b)?;
@@ -528,6 +611,9 @@ impl State {
         Ok(view)
     }
     pub fn register(&mut self, b: &Value) -> Result<Value> {
+        self.register_against(b, false)
+    }
+    fn register_against(&mut self, b: &Value, use_anchor: bool) -> Result<Value> {
         self.check_epoch(b)?;
         let name = id(&b["vehicle_id"])?;
         let via_id = id(&b["via_vehicle_id"])?;
@@ -552,7 +638,13 @@ impl State {
         let via = self
             .members
             .get(via_id)
-            .filter(|v| v.registration.transform.is_some())
+            .filter(|v| {
+                v.registration.transform.is_some()
+                    && (!use_anchor
+                        || self.anchor.as_ref().is_some_and(|anchor| {
+                            v.online && v.binding == anchor.binding && !v.grid.is_null()
+                        }))
+            })
             .or_else(|| self.anchor.as_ref().filter(|a| a.vehicle_id == via_id))
             .ok_or_else(|| err("NOT_READY", "via member has no accepted transform"))?;
         // The original reference is an immutable snapshot, so the anchor itself can
@@ -563,6 +655,7 @@ impl State {
             .ok_or_else(|| err("NOT_READY", "via transform unavailable"))?;
         let attempt = hash(
             &json!([
+                self.reference_version,
                 m.binding,
                 m.grid["grid_revision"],
                 m.map_digest,
