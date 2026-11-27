@@ -10,7 +10,7 @@ import struct
 import subprocess
 
 from client import Client, Connection
-from live_gateway import clean_identity, provision, setup_identity, stop, wait_https
+from live_gateway import clean_identity, fixture_session, setup_identity, stop, wait_https
 
 
 def source_bundle(directory, marker=b'metric-map-fixture'):
@@ -63,10 +63,7 @@ def transfer(client, token, method, path, expected, body=None, code=None, length
 
 
 def pair(client, identity, label, role):
-    ticket = provision(identity, label, role, client.port)
-    assert ticket['tls_fingerprint'] == client.fingerprint
-    data = {key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')}
-    return client.request('POST', '/pair', 200, data)['access_token']
+    return fixture_session(identity, client, label, role)['access_token']
 
 
 def gateway(cleanup, directory, letter, port):

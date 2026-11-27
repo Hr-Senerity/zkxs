@@ -15,7 +15,7 @@ import uuid
 import yaml
 
 from client import Client, EventStream
-from live_gateway import clean_identity, eventually, provision, setup_identity, wait_https
+from live_gateway import clean_identity, eventually, fixture_session, setup_identity, wait_https
 from track_p1 import Board, MODEL, RADIUS, TRACK
 
 
@@ -113,10 +113,7 @@ def main():
         cleanup.callback(stop_core, process)
         wait_https(client, lambda: process.poll() is not None)
         assert process.poll() is None, f'Core launch exited. See {directory / "core.log"}'
-        ticket = provision(identity, 'p0-operator', 'operator', port)
-        token = client.request('POST', '/pair', 200, {
-            key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')
-        })['access_token']
+        token = fixture_session(identity, client, 'p0-operator', 'operator')['access_token']
 
         def state():
             return client.request('GET', '/state', 200, token=token)

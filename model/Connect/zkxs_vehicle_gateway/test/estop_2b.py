@@ -10,15 +10,12 @@ from live_gateway import eventually
 from zkxs_task_executor.msg import MapBinding
 
 
-def exercise(client, identity, args, sim, provision):
+def exercise(client, identity, args, sim, fixture_session):
     vehicle = args.vehicle
     reset_uri = '/safety/estop/reset'
 
     def pair(terminal, role, reset=False):
-        ticket = provision(identity, terminal, role, args.port, reset)
-        assert ticket['tls_fingerprint'] == client.fingerprint
-        data = {key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')}
-        reply = client.request('POST', '/pair', 200, data)
+        reply = fixture_session(identity, client, terminal, role, reset)
         assert ('estop:reset' in reply['permissions']) == (role == 'operator')
         refreshed = client.request('POST', '/session/refresh', 200, {
             'vehicle_id': vehicle, 'refresh_token': reply['refresh_token']

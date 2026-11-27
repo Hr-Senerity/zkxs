@@ -11,10 +11,10 @@ import time
 import uuid
 
 from client import Client
-from live_gateway import provision
+from live_gateway import fixture_code, fixture_database, fixture_session
 
 
-def renew_isolated_ticket(root, terminal, port, host):
+def renew_isolated_code(root, terminal, port, host):
     identity = root / 'identity'
     database = (identity / 'gateway.sqlite3').as_uri() + '?mode=ro'
     with sqlite3.connect(database, uri=True) as store:
@@ -28,9 +28,7 @@ def renew_isolated_ticket(root, terminal, port, host):
 
         observer = 'fixture-observer-' + uuid.uuid4().hex[:12]
         client = Client(port, (root / 'fingerprint').read_text().strip())
-        ticket = provision(identity, observer, 'observer', port)
-        body = {key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')}
-        token = client.request('POST', '/pair', 200, body)['access_token']
+        token = fixture_session(identity, client, observer, 'observer')['access_token']
         try:
             deadline = time.monotonic() + 5.
             while True:
@@ -43,7 +41,7 @@ def renew_isolated_ticket(root, terminal, port, host):
         finally:
             revoke(observer)
         revoke(terminal)
-    return provision(identity, terminal, 'operator', port, True, host)
+    return fixture_code(identity, terminal, port, host)
 
 
 def main():
@@ -52,7 +50,7 @@ def main():
     parser.add_argument('--terminal', required=True)
     parser.add_argument('--host', required=True)
     parser.add_argument('--port', required=True, type=int)
-    parser.add_argument('--op', required=True, choices=('pair', 'estop-on', 'estop-off',
+    parser.add_argument('--op', required=True, choices=('pair', 'allow', 'estop-on', 'estop-off',
                         'block-on', 'block-off', 'drive-on', 'drive-off', 'path-on', 'path-off'))
     args = parser.parse_args()
     root = args.root.resolve()
@@ -63,7 +61,14 @@ def main():
     if args.port not in (18470, 18471, 18472) or not (root / 'identity/private-key.pem').is_file():
         parser.error('The isolated fixture is not running')
     if args.op == 'pair':
-        payload = renew_isolated_ticket(root, args.terminal, args.port, args.host)
+        payload = renew_isolated_code(root, args.terminal, args.port, args.host)
+    elif args.op == 'allow':
+        with fixture_database(root / 'identity') as store:
+            row = store.execute("UPDATE pairings SET role='operator' WHERE terminal=? AND code_pair=1",
+                                (args.terminal,))
+            if row.rowcount != 1:
+                parser.error('Complete the OPAQUE pairing first')
+        payload = {'fixture': root.name, 'operation': args.op}
     else:
         if root.name == 'c':
             parser.error('C provides the archive interface only')

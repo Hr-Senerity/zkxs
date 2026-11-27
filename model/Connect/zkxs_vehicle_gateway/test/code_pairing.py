@@ -16,7 +16,6 @@ import time
 import uuid
 
 from client import Client, EventStream
-from live_gateway import provision
 
 
 def observed_pin(port):
@@ -146,9 +145,17 @@ def main(args):
     vehicle_a, vehicle_b = 'zkxs-code-test-a', 'zkxs-code-test-b'
     admin(args, legacy, vehicle_a, 'init')
     with gateway(args, legacy, vehicle_a, 18472, 217, legacy=True) as old:
-        ticket = provision(legacy, 'existing-a', 'operator', old.port)
-        existing = old.request('POST', '/pair', 200, {key: ticket[key] for key in
-                                                       ('vehicle_id', 'terminal_id', 'pairing_code')})
+        def legacy_ticket(terminal):
+            token = secrets.token_hex(24)
+            with contextlib.closing(sqlite3.connect(legacy / 'gateway.sqlite3')) as database, database:
+                database.execute(
+                    'INSERT INTO tickets (digest,terminal,role,expires) VALUES (?,?,?,?)',
+                    (hashlib.sha256(token.encode()).hexdigest(), terminal, 'operator', int(time.time() + 300)),
+                )
+            return dict(vehicle_id=vehicle_a, terminal_id=terminal, pairing_code=token)
+
+        existing = old.request('POST', '/pair', 200, legacy_ticket('existing-a'))
+        outstanding = legacy_ticket('unused-a')
         old_pin = old.fingerprint
     with contextlib.closing(sqlite3.connect(legacy / 'gateway.sqlite3')) as database, database:
         database.execute("DELETE FROM config WHERE key IN ('pair_code_v1','pair_generation_v1')")
@@ -164,6 +171,7 @@ def main(args):
 
     with gateway(args, a, vehicle_a, 18472, 217) as car_a, gateway(args, b, vehicle_b, 18473, 218) as car_b:
         assert car_a.fingerprint == old_pin
+        car_a.request('POST', '/pair', 404, outstanding)
         original = refresh(car_a, vehicle_a, existing)
         assert original['role'] == 'operator'
         assert car_b.request('GET', '/pair/info', 200)['vehicle_id'] == vehicle_b

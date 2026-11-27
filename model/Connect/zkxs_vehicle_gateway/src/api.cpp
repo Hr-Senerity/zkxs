@@ -532,8 +532,7 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
     return pair_code(body, path == "/pair/finish");
   }
   if (method == "POST" && path == "/pair") {
-    std::lock_guard lock(mutex_);
-    return pair(body);
+    return error("NOT_FOUND");
   }
   if (method == "POST" && path == "/session/refresh") {
     std::lock_guard lock(mutex_);
@@ -603,40 +602,6 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
     return {200, {{"vehicle_id", vehicle_id}, {"program", program_json(&answer->program)}}};
   }
   return error("NOT_FOUND");
-}
-
-Reply Api::pair(const Json & body)
-{
-  if (string(body, "vehicle_id") != vehicle_id) {
-    return error("FORBIDDEN");
-  }
-  const auto terminal_id = string(body, "terminal_id");
-  const auto code = string(body, "pairing_code");
-  if (!identifier(terminal_id) || !secret(code, 48)) {
-    return error("UNAUTHORIZED");
-  }
-  Transaction tx(store_);
-  const auto digest = sha256(code);
-  const auto now = std::to_string(seconds_now());
-  const auto ticket = store_.one(
-    "SELECT role,estop_reset FROM tickets WHERE digest=? AND terminal=? AND expires>?",
-    {digest, terminal_id, now});
-  if (!ticket) {
-    return error("UNAUTHORIZED");
-  }
-  if (store_.one("SELECT count(*) FROM pairings")->front() == "64") {
-    return error("QUOTA_EXCEEDED");
-  }
-  const Actor actor{uuid(), terminal_id, ticket->front()};
-  if (actor.role != "observer" && actor.role != "operator") {
-    return error("FORBIDDEN");
-  }
-  store_.execute("DELETE FROM tickets WHERE digest=?", {digest});
-  store_.execute("INSERT INTO pairings (principal,terminal,role,estop_reset) VALUES (?,?,?,?)",
-    {actor.principal, actor.terminal, actor.role, ticket->at(1)});
-  auto reply = install_session(actor);
-  tx.commit();
-  return reply;
 }
 
 Reply Api::pair_code(const Json & body, bool finish)

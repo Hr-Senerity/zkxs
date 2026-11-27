@@ -3,14 +3,11 @@
 import time
 import uuid
 
-from live_gateway import eventually, provision
+from live_gateway import eventually, fixture_session
 
 
 def exercise_timing(client, root, args, fixture):
-    ticket = provision(root / 'identity', 'p1-7-local-timing', 'operator', args.port, True)
-    token = client.request('POST', '/pair', 200, {
-        key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')
-    })['access_token']
+    token = fixture_session(root / 'identity', client, 'p1-7-local-timing', 'operator', True)['access_token']
 
     def state():
         return client.request('GET', '/state', 200, token=token)

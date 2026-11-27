@@ -4,16 +4,14 @@ import sqlite3
 import uuid
 
 from client import EventStream
-from live_gateway import eventually, provision
+from live_gateway import eventually, fixture_session
 
 
 def exercise_program(client, root, args, fixture):
     path = '/programs/action'
 
     def pair(role):
-        ticket = provision(root / 'identity', 'p1-program-' + role, role, args.port)
-        reply = client.request('POST', '/pair', 200, {
-            key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')})
+        reply = fixture_session(root / 'identity', client, 'p1-program-' + role, role)
         assert ('program:write' in reply['permissions']) == (role == 'operator')
         return reply['access_token']
 

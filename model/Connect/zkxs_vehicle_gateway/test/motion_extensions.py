@@ -22,7 +22,7 @@ from sensor_msgs.msg import PointCloud2
 from tf2_ros import TransformBroadcaster
 
 from client import Client
-from live_gateway import Simulation, clean_identity, eventually, provision, setup_identity, stop, wait_https
+from live_gateway import Simulation, clean_identity, eventually, fixture_session, setup_identity, stop, wait_https
 
 
 class MotionFixture(Simulation):
@@ -108,9 +108,7 @@ class MotionFixture(Simulation):
 
 def exercise(client, directory, fixture):
     def pair(role, reset=False):
-        ticket = provision(directory, 'motion-' + role, role, client.port, reset)
-        fields = ('vehicle_id', 'terminal_id', 'pairing_code')
-        return client.request('POST', '/pair', 200, {field: ticket[field] for field in fields})['access_token']
+        return fixture_session(directory, client, 'motion-' + role, role, reset)['access_token']
 
     read = pair('observer')
     write = pair('operator', True)

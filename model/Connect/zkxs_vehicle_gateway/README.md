@@ -5,7 +5,7 @@
 | 外部入口 | 用途 |
 | --- | --- |
 | `_zkxs-robot._tcp.local.` | 宿主 Avahi 在本链路发布，TXT 含 `id`、`api=1`、`name`。不同网口上的候选按认证后的车号和证书身份去重。 |
-| `POST /api/v1/pair`、`POST /api/v1/session/refresh` | 一次性配对、访问和刷新凭据。 |
+| `GET /api/v1/pair/info`、`POST /api/v1/pair/start`、`POST /api/v1/pair/finish`、`POST /api/v1/session/refresh` | OPAQUE 一车一码配对及会话续期。 |
 | `GET /api/v1/state`、`WSS /api/v1/events` | 全量快照、事件游标、重放、心跳和新鲜位姿、车速。 |
 | `POST /api/v1/control/leases`、`/{lease_id}/renew`、`/{lease_id}/release` | 两个入口共用单租约，取得或释放变更控制 revision，正常续期保留 revision。租约过期只撤销后续远程写权限，本地任务仍受车内就绪和安全链约束。 |
 | `POST /api/v1/tasks`、`GET /api/v1/tasks/{task_id}`、`POST /api/v1/tasks/{task_id}/cancel` | 单点或有序多点导航、查询和取消。拒绝旧租约或错误坐标绑定。坐标代次改变也会推进控制 revision，覆盖同一地图版本重新加载的情况。 |
@@ -35,7 +35,7 @@
 1. 为容器用户准备 owner-only 身份目录，放置车辆 `certificate.pem` 和 `private-key.pem`，私钥权限 `0600`。正式证书、私钥、配对凭据和 SQLite 状态留在车端。默认 `/workspace/zkxs/maps/vehicle_gateway` 已被 Git 忽略。证书或车号变化会拒绝复用原数据库，需要现场重新建立信任。
 2. 在已有 core 环境加载 `install/robot_core/local_setup.bash`。启动 `ros2 launch zkxs_vehicle_gateway gateway.launch.py params_file:=/path/to/gateway.yaml`。默认只监听回环。部署 LAN 时在 `bind_addresses` 明确填写同一台 NX 的各个入口，保证 Avahi 广播接口与 HTTPS 可达入口一致。
 3. 在 NX **宿主**启用 Avahi 后，单独运行 `bash model/Connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh <vehicle_id> <port> <name>`。部署时先启动 HTTPS，再启动发现发布；关闭顺序相反。在哪些接口发现由宿主 Avahi 配置决定，应用容器无需访问 D-Bus。
-4. 操作者在本地安全终端运行 `ros2 run zkxs_vehicle_gateway gateway_identity.py --directory /absolute/identity pair --terminal <id> --address https://<host>:<port>`。默认签发只读配对票，现场授予任务写权限时加 `--role operator`。本地命令输出二维码所需的车号、地址、叶证书 SHA-256 指纹和一次性票据。终端先验证 TLS 身份，再发送票据。撤销用 `revoke --terminal <id>`，会使该终端凭据和租约失效。
+4. 使用 Jetson 本机车辆连接管理显示一车一码。终端经 OPAQUE 配对后初始为观察者，本机按终端授权操控。旧 `POST /api/v1/pair` 返回 404。可用本地 `gateway_identity.py revoke --terminal <id>` 撤销指定终端的配对和会话。
 
 网关将票据和令牌以散列形式存储。SQLite 持久记录资源计数、已受理写入和发送给执行器前的任务意图。重启会清除活动租约、产生新 WSS 事件代次，同时保留终端会话和幂等记录。重试会用执行器的只读 `lookup_only` 确认上次是否受理，失效租约不能凭旧意图启动新任务。修改了内部 `MutateTask.srv`，执行器、网关与内部 ROS 测试客户端须由同一提交重新构建。外部 JSON 接口未引入该字段。
 

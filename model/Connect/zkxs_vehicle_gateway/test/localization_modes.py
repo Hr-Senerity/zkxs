@@ -22,7 +22,7 @@ from std_srvs.srv import Trigger
 from zkxs_velocity_arbiter.msg import DirectMotionGuard
 
 from client import Client
-from live_gateway import clean_identity, provision, setup_identity, stop, wait_https
+from live_gateway import clean_identity, fixture_session, setup_identity, stop, wait_https
 from map_bundle_transfer import transfer
 
 
@@ -45,9 +45,7 @@ def archive_digest(bundle):
 
 
 def exercise(base, node, client, identity, vehicle, map_root):
-    ticket = provision(identity, 'localization-mode-test', 'operator', client.port)
-    token = client.request('POST', '/pair', 200, {key: ticket[key] for key in
-                           ('vehicle_id', 'terminal_id', 'pairing_code')})['access_token']
+    token = fixture_session(identity, client, 'localization-mode-test', 'operator')['access_token']
 
     def state():
         return client.request('GET', '/state', 200, token=token)

@@ -5,11 +5,10 @@ import uuid
 from live_gateway import eventually
 
 
-def exercise(c, identity, args, sim, provision):
+def exercise(c, identity, args, sim, fixture_session):
     sim.cancel_can_finish=True
     def token(name, role):
-        p=provision(identity,name,role,args.port)
-        return c.request('POST','/pair',200,{k:p[k] for k in ('vehicle_id','terminal_id','pairing_code')})['access_token']
+        return fixture_session(identity, c, name, role)['access_token']
     pub=token('fleet-publisher','observer')
     writer=token('motion-test','operator')
     state=lambda:c.request('GET','/state',200,token=writer)

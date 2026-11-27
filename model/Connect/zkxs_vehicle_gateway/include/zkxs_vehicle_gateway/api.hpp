@@ -94,7 +94,6 @@ private:
   Reply dispatch(std::string_view method, const std::string & path,
     std::string_view authorization, const Json & body, std::string_view etag);
   Reply error(const std::string & code, const std::string & id = {}, Json details = Json::object());
-  Reply pair(const Json & body);
   Reply pair_code(const Json & body, bool finish);
   Reply refresh(const Json & body);
   Reply install_session(const Actor & actor);

@@ -204,7 +204,6 @@ def administer(directory, vehicle, action, terminal=None):
             if action == 'lost':
                 if not database.execute('SELECT 1 FROM pairings WHERE terminal=?', (terminal,)).fetchone():
                     raise ValueError('No paired terminal with that ID')
-                database.execute('DELETE FROM tickets WHERE terminal=?', (terminal,))
                 database.execute('DELETE FROM pairings WHERE terminal=?', (terminal,))
             selected = generated(config(database, CODE_KEY))
             write_code(database, selected)

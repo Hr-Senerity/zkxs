@@ -18,7 +18,7 @@ from zkxs_task_executor.msg import TaskView
 from zkxs_velocity_arbiter.msg import ArbiterStatus, DriveSafety
 
 from track_p1 import Board, FixtureControl, RADIUS, TRACK
-from live_gateway import provision
+from live_gateway import fixture_session
 import uuid
 
 
@@ -236,9 +236,7 @@ def initialize_map(client, identity, rig, vehicle, create_map):
     subprocess.run(['ros2', 'run', 'zkxs_vehicle_gateway', 'gateway_identity.py', '--directory',
                     str(identity), 'revoke', '--terminal', terminal],
                    check=True, stdout=subprocess.DEVNULL)
-    ticket = provision(identity, terminal, 'operator', client.port)
-    token = client.request('POST', '/pair', 200, {
-        key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')})['access_token']
+    token = fixture_session(identity, client, terminal, 'operator')['access_token']
 
     def state():
         return client.request('GET', '/state', 200, token=token)

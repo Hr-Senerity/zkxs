@@ -3,14 +3,14 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-import errno
 import hashlib
 import json
 import os
 from pathlib import Path
-import pty
+import secrets
 import signal
 import sqlite3
+import stat
 import ssl
 import subprocess
 import time
@@ -57,36 +57,57 @@ def stop(process):
         process.wait(timeout=3)
 
 
-def provision(root, terminal, role, port, allow_estop_reset=False, host='127.0.0.1'):
-    fd, tty = pty.openpty()
-    command = ['ros2', 'run', 'zkxs_vehicle_gateway', 'gateway_identity.py',
-               '--directory', str(root), 'pair', '--terminal', terminal, '--role', role,
-               '--address', f'https://{host}:{port}']
-    if allow_estop_reset:
-        command.append('--allow-estop-reset')
-    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=tty, stderr=tty)
-    os.close(tty)
-    try:
-        data = b''
-        while True:
-            try:
-                chunk = os.read(fd, 4096)
-            except OSError as error:
-                if error.errno == errno.EIO:
-                    break
-                raise
-            if not chunk:
-                break
-            data += chunk
-        assert proc.wait(timeout=5) == 0, 'Local pairing command failed'
-        return json.loads(data)
-    finally:
-        os.close(fd)
+def fixture_database(root):
+    info = root.lstat()
+    marker = root / ".isolated-test-identity"
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077 or not marker.is_file() or marker.is_symlink()):
+        raise RuntimeError("Identity was not created by the isolated test harness")
+    path = root / "gateway.sqlite3"
+    if path.is_symlink():
+        raise RuntimeError("Isolated gateway database must not be a symlink")
+    return sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=4)
+
+
+def fixture_session(root, client, terminal, role, allow_estop_reset=False):
+    """Seed an isolated principal and exercise actual HTTPS refresh."""
+    principal = str(uuid.uuid4())
+    refresh = secrets.token_hex(32)
+    digest = hashlib.sha256(refresh.encode()).hexdigest()
+    with fixture_database(root) as database:
+        vehicle = database.execute("SELECT value FROM config WHERE key='vehicle_id'").fetchone()[0]
+        database.execute(
+            "INSERT INTO pairings (principal,terminal,role,estop_reset) VALUES (?,?,?,?)",
+            (principal, terminal, role, int(allow_estop_reset)),
+        )
+        database.execute("INSERT INTO sessions VALUES (?,?,?,?,?)",
+                         (principal, secrets.token_hex(32), digest, 0, int(time.time() + 30)))
+    return client.request("POST", "/session/refresh", 200,
+                          dict(vehicle_id=vehicle, refresh_token=refresh))
+
+
+def fixture_code(root, terminal, port, host):
+    """Return the normal OPAQUE vehicle code for an externally driven fixture."""
+    with fixture_database(root) as database:
+        database.execute("BEGIN IMMEDIATE")
+        vehicle = database.execute("SELECT value FROM config WHERE key='vehicle_id'").fetchone()[0]
+        row = database.execute("SELECT value FROM config WHERE key='pair_code_v1'").fetchone()
+        if row:
+            code = row[0]
+        else:
+            alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+            code = "".join(secrets.choice(alphabet) for _ in range(12))
+            database.executemany("INSERT INTO config (key,value) VALUES (?,?)",
+                                 [("pair_code_v1", code), ("pair_generation_v1", "1")])
+    leaf = ssl.PEM_cert_to_DER_cert((root / "certificate.pem").read_text())
+    return dict(vehicle_id=vehicle, terminal_id=terminal, address=f"https://{host}:{port}",
+                pairing_code=code, scheme="opaque-v1", tls_fingerprint=hashlib.sha256(leaf).hexdigest())
 
 
 def setup_identity(directory, bind):
     directory.mkdir(mode=0o700)
     os.umask(0o077)
+    (directory / '.isolated-test-identity').touch(mode=0o600)
     names = ','.join('IP:' + host for host in dict.fromkeys(['127.0.0.1', bind]))
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt',
                     'ec_paramgen_curve:P-256', '-nodes', '-days', '1',
@@ -104,7 +125,7 @@ def clean_identity(directory):
         raise RuntimeError('Refusing to clean an identity directory replaced by a symlink')
     for name in ('private-key.pem', 'gateway.sqlite3', 'gateway.sqlite3-journal',
                  'gateway.sqlite3-wal', 'gateway.sqlite3-shm', 'certificate.pem',
-                 'gateway.lock'):
+                 'gateway.lock', '.isolated-test-identity'):
         (directory / name).unlink(missing_ok=True)
 
 
@@ -200,12 +221,10 @@ def test(client, identity, args, sim, gateway):
     vehicle = args.vehicle
     port = args.port
     def credential(terminal, role):
-        ticket = provision(identity, terminal, role, port)
-        assert ticket['tls_fingerprint'] == client.fingerprint and ticket['vehicle_id'] == vehicle
-        body = {'vehicle_id': vehicle, 'terminal_id': ticket['terminal_id'],
-                'pairing_code': ticket['pairing_code']}
-        result = client.request('POST', '/pair', 200, body)
-        client.request('POST', '/pair', 401, body)
+        result = fixture_session(identity, client, terminal, role)
+        client.request('POST', '/pair', 404, {
+            'vehicle_id': vehicle, 'terminal_id': terminal, 'pairing_code': '0' * 48,
+        })
         assert result['role'] == role and result['tls_fingerprint'] == client.fingerprint
         return result
 
@@ -475,13 +494,13 @@ def run(args, cleanup, stopping):
     print('READY for independent LAN discovery', flush=True)
     if args.scenario == '2b':
         from estop_2b import exercise
-        exercise(client, identity, args, sim, provision)
+        exercise(client, identity, args, sim, fixture_session)
     elif args.scenario == 'fleet':
         from fleet_view import exercise
-        exercise(client, identity, args, sim, provision, gateway)
+        exercise(client, identity, args, sim, fixture_session, gateway)
     elif args.scenario == 'fleet_follow':
         from fleet_follow_gateway import exercise
-        exercise(client,identity,args,sim,provision)
+        exercise(client,identity,args,sim,fixture_session)
     elif args.scenario == 'v1':
         test(client, identity, args, sim, gateway)
     else:

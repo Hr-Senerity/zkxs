@@ -59,6 +59,8 @@ def main():
     ticket = commands.add_parser('pair')
     ticket.add_argument('role', choices=('operator', 'observer'))
     ticket.add_argument('terminal')
+    grant = commands.add_parser('allow')
+    grant.add_argument('terminal')
     args = parser.parse_args()
     root, port = ((COMPLETE_ROOT, COMPLETE_PORT) if args.complete else
                   (STATUS_ROOT, STATUS_PORT) if args.program_status else (ROOT, PORT))
@@ -67,10 +69,8 @@ def main():
         if not re.fullmatch(r'windows-[a-z0-9-]{8,56}', args.terminal):
             parser.error('Expected a dedicated Windows terminal ID')
         request({'command': 'snapshot'}, root)
-        # Only ticket issuance needs the sourced ROS environment.
-        from live_gateway import provision
-        value = provision(root / 'identity', args.terminal, args.role, port,
-                          args.role == 'operator', ADDRESS)
+        from live_gateway import fixture_code
+        value = fixture_code(root / 'identity', args.terminal, port, ADDRESS)
         path = root / (args.role + '-ticket.json')
         temporary = path.with_suffix('.tmp')
         with temporary.open('x') as stream:
@@ -78,6 +78,18 @@ def main():
             json.dump(value, stream)
         temporary.replace(path)
         print(path)
+        return
+
+    if args.command == 'allow':
+        if not re.fullmatch(r'windows-[a-z0-9-]{8,56}', args.terminal):
+            parser.error('Expected a dedicated Windows terminal ID')
+        request({'command': 'snapshot'}, root)
+        from live_gateway import fixture_database
+        with fixture_database(root / 'identity') as store:
+            updated = store.execute("UPDATE pairings SET role='operator' WHERE terminal=? AND code_pair=1",
+                                    (args.terminal,))
+            if updated.rowcount != 1:
+                parser.error('Complete the OPAQUE pairing first')
         return
 
     if args.command == 'receipt':

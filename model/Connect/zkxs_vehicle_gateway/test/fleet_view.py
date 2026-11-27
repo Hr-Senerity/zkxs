@@ -8,11 +8,9 @@ from client import Connection
 from live_gateway import eventually, stop, wait_https
 
 
-def exercise(client, identity, args, sim, provision, gateway):
+def exercise(client, identity, args, sim, fixture_session, gateway):
     def credential(terminal, role='observer'):
-        ticket = provision(identity, terminal, role, args.port)
-        return client.request('POST', '/pair', 200,
-            {key:ticket[key] for key in ('vehicle_id','terminal_id','pairing_code')})
+        return fixture_session(identity, client, terminal, role)
 
     publisher = credential('fleet-publisher')
     radio = credential('radio-reader')

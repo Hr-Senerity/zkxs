@@ -30,7 +30,7 @@ from zkxs_task_executor.msg import MapBinding, TaskView
 from zkxs_velocity_arbiter.msg import ArbiterStatus, DriveSafety
 
 from client import Client
-from live_gateway import clean_identity, eventually, provision, setup_identity, stop, wait_https
+from live_gateway import clean_identity, eventually, fixture_code, fixture_session, setup_identity, stop, wait_https
 from motion_extensions import MotionFixture
 
 MODEL = 0x5a4b0001  # Test-only model and dimensions.
@@ -430,10 +430,7 @@ def board_motion(board, after):
 
 
 def exercise(client, root, args, sim, board):
-    ticket = provision(root / 'identity', 'p1-harness', 'operator', args.port)
-    token = client.request('POST', '/pair', 200, {
-        key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')
-    })['access_token']
+    token = fixture_session(root / 'identity', client, 'p1-harness', 'operator')['access_token']
 
     def state():
         return client.request('GET', '/state', 200, token=token)
@@ -780,7 +777,7 @@ def run(args, cleanup, stopping):
         exercise(client, root, args, sim, board)
         return
     eventually(lambda: bool(sim.odometry))
-    ticket = provision(identity, args.terminal, 'operator', args.port, True, args.bind)
+    ticket = fixture_code(identity, args.terminal, args.port, args.bind)
     ticket_file = root / 'windows-pairing.json'
     ticket_file.write_text(json.dumps(ticket))
     cleanup.callback(ticket_file.unlink, missing_ok=True)

@@ -15,7 +15,7 @@ import time
 import uuid
 
 from client import Client
-from live_gateway import provision, wait_https
+from live_gateway import fixture_session, wait_https
 
 
 def prior_fixture(root):
@@ -39,9 +39,7 @@ def prior_fixture(root):
 def confirm_idle(root, client, vehicle):
     identity = root / 'identity'
     observer = 'restart-observer-' + uuid.uuid4().hex[:12]
-    ticket = provision(identity, observer, 'observer', client.port)
-    body = {key: ticket[key] for key in ('vehicle_id', 'terminal_id', 'pairing_code')}
-    token = client.request('POST', '/pair', 200, body)['access_token']
+    token = fixture_session(identity, client, observer, 'observer')['access_token']
     try:
         state = client.request('GET', '/state', 200, token=token)
         if (state['vehicle_id'] != vehicle or state['active_task'] or state['mode'] == 'SWITCHING' or
