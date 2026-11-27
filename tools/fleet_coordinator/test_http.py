@@ -229,11 +229,16 @@ def run(h):
     h.member("C",preview("C",binding("C"),b["origin"]))
     regc=h.register("C",via="B",initial=pose())["registration"]
     assert regc["status"]=="VALID",regc
+    tc=regc["transform"]
+    assert math.hypot(tc["x_m"]-loc["x_m"],tc["y_m"]-loc["y_m"])<.1
+    assert abs(tc["yaw_rad"]-loc["yaw_rad"])<.04
     h.member("D",preview("D",binding("D"),pose(),"empty"))
     assert h.register("D",via="B",initial=pose())["registration"]["status"]=="PENDING"
     # The two asymmetric maps geometrically match; explicitly wrong prior has zero common known area.
     h.member("E",preview("E",binding("E"),pose()))
-    assert h.register("E",via="B",initial=pose(500,500))["registration"]["status"]=="PENDING"
+    nonoverlap=h.register("E",via="B",initial=pose(500,500))["registration"]
+    assert nonoverlap["status"]=="PENDING" and nonoverlap["reason"]=="LOW_OVERLAP_OR_SCORE"
+    assert nonoverlap["transform"] is None
     print("PASS A offline, C via B; no usable geometry and nonoverlapping prior stay pending")
     replacement=secrets.token_hex(32)
     h.post("/handover",{"new_writer_token":replacement})
