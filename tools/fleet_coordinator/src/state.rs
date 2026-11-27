@@ -707,6 +707,7 @@ impl State {
             .ok_or_else(|| err("NOT_READY", "via transform unavailable"))?;
         let attempt = hash(
             &json!([
+                "bidirectional-v1",
                 self.reference_version,
                 m.binding,
                 m.grid["grid_revision"],

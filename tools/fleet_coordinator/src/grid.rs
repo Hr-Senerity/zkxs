@@ -192,6 +192,17 @@ fn informative(points: &[Point], res: f64) -> bool {
     xx * yy - xy * xy > res * res * (xx + yy)
 }
 
+impl Quality {
+    fn json(self) -> Value {
+        json!({
+            "score": self.score,
+            "known_overlap": self.overlap,
+            "matched_occupied": self.matched,
+            "residual_m": self.residual,
+        })
+    }
+}
+
 // Transform the incoming vehicle's map into the registered via member's map.
 pub fn align(
     source: &Grid,
@@ -201,6 +212,63 @@ pub fn align(
     if !informative(&source.walls, source.res) || !informative(&target.walls, target.res) {
         return Err("INSUFFICIENT_GEOMETRY");
     }
+    if initial.is_some_and(|pose| !pose.valid()) {
+        return Err("INVALID_INITIAL");
+    }
+    let forward = align_one_way(source, target, initial);
+    if matches!(forward, Err("AMBIGUOUS_MATCH")) {
+        return Err("AMBIGUOUS_MATCH");
+    }
+    let reverse = align_one_way(target, source, initial.map(Pose::inverse));
+    let center = centroid(&source.walls);
+    let (pose, quality, direction) =
+        select_direction(forward, reverse, center, source.res.max(target.res))?;
+    let mut result = quality.json();
+    result["scored_direction"] = json!(direction);
+    result["source_to_via"] = assess(target, &source.walls, &source.free, pose).json();
+    result["via_to_source"] = assess(source, &target.walls, &target.free, pose.inverse()).json();
+    Ok((pose, result))
+}
+
+type DirectionalMatch = Result<(Pose, Quality), &'static str>;
+
+fn select_direction(
+    forward: DirectionalMatch,
+    reverse: DirectionalMatch,
+    center: Point,
+    resolution: f64,
+) -> Result<(Pose, Quality, &'static str), &'static str> {
+    match (forward, reverse) {
+        (Err("AMBIGUOUS_MATCH"), _) | (_, Err("AMBIGUOUS_MATCH")) => Err("AMBIGUOUS_MATCH"),
+        (Ok((direct, quality)), Ok((inverse, _))) => {
+            let other = inverse.inverse();
+            let (x, y) = direct.apply(center.0, center.1);
+            let (other_x, other_y) = other.apply(center.0, center.1);
+            if (x - other_x).hypot(y - other_y) > 2.0 * resolution
+                || angle(direct.yaw_rad - other.yaw_rad).abs() > 4.0_f64.to_radians()
+            {
+                return Err("DIRECTION_CONFLICT");
+            }
+            Ok((direct, quality, "source_to_via"))
+        }
+        (Ok((direct, quality)), Err("LOW_OVERLAP_OR_SCORE")) => {
+            Ok((direct, quality, "source_to_via"))
+        }
+        (Err("LOW_OVERLAP_OR_SCORE"), Ok((inverse, quality))) => {
+            Ok((inverse.inverse(), quality, "via_to_source"))
+        }
+        _ => Err("LOW_OVERLAP_OR_SCORE"),
+    }
+}
+
+fn centroid(walls: &[Point]) -> Point {
+    let count = walls.len() as f64;
+    walls
+        .iter()
+        .fold((0., 0.), |(x, y), p| (x + p.0 / count, y + p.1 / count))
+}
+
+fn align_one_way(source: &Grid, target: &Grid, initial: Option<Pose>) -> DirectionalMatch {
     let walls = sample(&source.walls, 96);
     let free = sample(&source.free, 64);
     let source_seed = sample(&source.walls, 36);
@@ -208,9 +276,6 @@ pub fn align(
     let bin = 3. * source.res.max(target.res);
     let mut candidates: Vec<(Pose, Quality)> = Vec::new();
     if let Some(initial) = initial {
-        if !initial.valid() {
-            return Err("INVALID_INITIAL");
-        }
         for degrees in [-8f64, -4., 0., 4., 8.] {
             for ix in -2..=2 {
                 for iy in -2..=2 {
@@ -257,11 +322,9 @@ pub fn align(
     }
     candidates.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
     let mut refined = Vec::new();
+    // Rotate around the source centroid to avoid magnifying angular steps on offset maps.
+    let center = centroid(&walls);
     for (mut t, mut q) in candidates.into_iter().take(18) {
-        // Rotate around the source centroid to avoid magnifying angular steps on offset maps.
-        let center = walls.iter().fold((0., 0.), |(x, y), p| {
-            (x + p.0 / walls.len() as f64, y + p.1 / walls.len() as f64)
-        });
         for (step, degrees) in [(bin, 4f64), (bin / 2., 2.), (bin / 4., 1.), (bin / 8., 0.5)] {
             let old = t;
             let c = old.apply(center.0, center.1);
@@ -299,8 +362,41 @@ pub fn align(
     }) {
         return Err("AMBIGUOUS_MATCH");
     }
-    Ok((
-        best,
-        json!({"score":q.score,"known_overlap":q.overlap,"matched_occupied":q.matched,"residual_m":q.residual}),
-    ))
+    Ok((best, q))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_directional_ambiguity_and_conflicts() {
+        let direction = Ok((Pose::default(), Quality::default()));
+        let center = (10.0, 5.0);
+        let conflicting = Ok((
+            Pose {
+                x_m: 0.25,
+                ..Pose::default()
+            },
+            Quality::default(),
+        ));
+        assert_eq!(
+            select_direction(direction, conflicting, center, 0.1).unwrap_err(),
+            "DIRECTION_CONFLICT"
+        );
+        assert_eq!(
+            select_direction(direction, Err("AMBIGUOUS_MATCH"), center, 0.1).unwrap_err(),
+            "AMBIGUOUS_MATCH"
+        );
+        assert_eq!(
+            select_direction(
+                Err("LOW_OVERLAP_OR_SCORE"),
+                Err("LOW_OVERLAP_OR_SCORE"),
+                center,
+                0.1
+            )
+            .unwrap_err(),
+            "LOW_OVERLAP_OR_SCORE"
+        );
+    }
 }
