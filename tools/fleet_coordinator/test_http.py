@@ -136,9 +136,20 @@ def automatic_admission(h):
     assert rebound["status"]=="VALID" and rebound != reg
     assert h.call("/snapshot")[0]["view"]["anchor_vehicle_id"]=="A"
     h.post("/roster", {"vehicle_ids":["A","C","D"]})
-    assert not next(v for v in h.call("/snapshot")[0]["view"]["members"] if v["vehicle_id"]=="B")["online"]
+    assert all(v["vehicle_id"]!="B" for v in h.call("/snapshot")[0]["view"]["members"])
+    h.call("/grids/B?revision=1",expect=404)
     h.post("/members",{"vehicle_id":"B","online":True,"binding":new},expect=403)
-    print("PASS automatic anchor, same archive, independent SE(2), rejected geometry, restart/rebind and protected roster")
+    h.post("/roster", {"vehicle_ids":["C","D"]})
+    snapshot = h.call("/snapshot?layers=refs")[0]["view"]
+    assert snapshot["anchor_vehicle_id"]=="A" and snapshot["reference_grid"] is None
+    assert [v["vehicle_id"] for v in snapshot["members"]]==["C","D"]
+    assert snapshot["reference_grid_ref"]==dict(vehicle_id="A",binding=anchor,grid_revision="1")
+    reference, etag = h.call("/reference/grid?revision=1")
+    assert reference == preview("A",anchor,pose())
+    assert h.call("/snapshot")[0]["view"]["reference_grid"]==reference
+    h.call("/reference/grid?revision=1",expect=304,headers={"If-None-Match":etag})
+    h.call("/grids/A?revision=1",expect=404)
+    print("PASS automatic anchor, same archive, independent SE(2), rejected geometry, restart/rebind and roster projection")
 
 
 def run(h):

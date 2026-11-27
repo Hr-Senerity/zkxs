@@ -208,12 +208,16 @@ impl Authority {
                     Some(tag),
                 ));
             }
-            if let Some(id) = path.strip_prefix("/grids/") {
+            if path == "/reference/grid" || path.starts_with("/grids/") {
                 let rev = query
                     .strip_prefix("revision=")
                     .ok_or_else(|| Error("INVALID_ARGUMENT", "grid revision required".into()))?;
-                let grid = self.state.grid(id, rev)?;
-                let tag = hash(&format!("{id}|{}|{rev}", grid["binding"]));
+                let grid = if let Some(id) = path.strip_prefix("/grids/") {
+                    self.state.grid(id, rev)?
+                } else {
+                    self.state.reference_grid(rev)?
+                };
+                let tag = hash(&format!("{path}|{}|{rev}", grid["binding"]));
                 let tag = format!("\"{tag}\"");
                 return Ok((
                     if tag == etag {

@@ -223,9 +223,63 @@ impl State {
         }
     }
     pub fn snapshot(&self, include_grids: bool) -> Value {
-        json!({"fleet_session_id":self.fleet_session_id,"leader_epoch":self.leader_epoch.to_string(),"revision":self.revision.to_string(),"view":{"reference_version":self.reference_version.to_string(),"anchor_vehicle_id":self.anchor_id,"handover_waiting_for":self.fence_members,"members":self.members.values().map(|m|m.view(include_grids)).collect::<Vec<_>>()}})
+        let members = self
+            .members
+            .values()
+            .filter(|member| self.in_roster(&member.vehicle_id))
+            .map(|member| member.view(include_grids))
+            .collect::<Vec<_>>();
+        let reference = self.anchor.as_ref().filter(|anchor| !anchor.grid.is_null());
+        let reference_grid_ref = reference.map(|anchor| {
+            json!({
+                "vehicle_id": anchor.vehicle_id,
+                "binding": anchor.binding,
+                "grid_revision": anchor.grid["grid_revision"],
+            })
+        });
+        let reference_grid = reference
+            .filter(|anchor| {
+                include_grids
+                    && (!self.in_roster(&anchor.vehicle_id)
+                        || !self.members.get(&anchor.vehicle_id).is_some_and(|member| {
+                            !member.binding_unavailable && member.grid == anchor.grid
+                        }))
+            })
+            .map(|anchor| &anchor.grid);
+        json!({
+            "fleet_session_id": self.fleet_session_id,
+            "leader_epoch": self.leader_epoch.to_string(),
+            "revision": self.revision.to_string(),
+            "view": {
+                "reference_version": self.reference_version.to_string(),
+                "anchor_vehicle_id": self.anchor_id,
+                "reference_grid_ref": reference_grid_ref,
+                "reference_grid": reference_grid,
+                "handover_waiting_for": self.fence_members,
+                "members": members,
+            }
+        })
+    }
+    fn in_roster(&self, id: &str) -> bool {
+        self.roster
+            .as_ref()
+            .is_none_or(|roster| roster.iter().any(|member| member == id))
+    }
+    pub fn reference_grid(&self, revision: &str) -> Result<&Value> {
+        let anchor = self
+            .anchor
+            .as_ref()
+            .filter(|anchor| !anchor.grid.is_null())
+            .ok_or_else(|| err("NOT_FOUND", "reference grid"))?;
+        if anchor.grid["grid_revision"] != revision {
+            return Err(err("STALE_CONTEXT", "reference grid changed"));
+        }
+        Ok(&anchor.grid)
     }
     pub fn grid(&self, id: &str, revision: &str) -> Result<&Value> {
+        if !self.in_roster(id) {
+            return Err(err("NOT_FOUND", "vehicle"));
+        }
         let m = self
             .members
             .get(id)
@@ -252,13 +306,15 @@ impl State {
             }
             vehicles.push(name.to_owned());
         }
-        self.roster = Some(vehicles);
         for (name, member) in &mut self.members {
-            if !self.roster.as_ref().unwrap().contains(name) {
+            if !vehicles.contains(name) {
                 member.online = false;
                 member.pose = None;
+                member.pose_seq = None;
+                member.pose_sample_unix_ms = None;
             }
         }
+        self.roster = Some(vehicles);
         Ok(self.roster())
     }
     pub fn telemetry_only(&self, b: &Value, auto_register: bool) -> bool {
@@ -383,11 +439,7 @@ impl State {
     pub fn member(&mut self, b: &Value, auto_register: bool) -> Result<Value> {
         self.check_epoch(b)?;
         let name = id(&b["vehicle_id"])?.to_owned();
-        if self
-            .roster
-            .as_ref()
-            .is_some_and(|roster| !roster.contains(&name))
-        {
+        if !self.in_roster(&name) {
             return Err(err("FORBIDDEN", "vehicle is outside the session roster"));
         }
         let online = b["online"]

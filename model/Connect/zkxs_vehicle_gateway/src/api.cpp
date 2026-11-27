@@ -550,12 +550,16 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
       return error("UNAUTHORIZED");
     }
     if (method == "GET" && (path == "/fleet/view" || path == "/fleet/view?layers=refs" ||
-      path.starts_with("/fleet/grids/"))) {
+      path.starts_with("/fleet/grids/") || path.starts_with("/fleet/reference/grid?"))) {
       if (!fleet_reader(actor->terminal)) {
         return error("FORBIDDEN");
       }
       if (path.starts_with("/fleet/grids/")) {
         return fleet_grid_read(path.substr(std::string_view("/fleet/grids/").size()), etag);
+      }
+      if (path.starts_with("/fleet/reference/grid?")) {
+        return fleet_grid_read(path.substr(std::string_view("/fleet/reference/grid").size()),
+          etag, true);
       }
       return fleet_read(etag, path.ends_with("?layers=refs"));
     }
@@ -1417,37 +1421,52 @@ Json Api::fleet_store_grid(const std::string & id, const Json & grid)
     throw std::invalid_argument("Fleet grid cache capacity reached");
   }
   auto & frames = fleet_grids_[id];
-  if (frames.size() == 2) {
+  if (frames.size() == 3) {
     const Json * active = nullptr;
+    const Json * reference = nullptr;
     if (!fleet_view_.is_null()) {
-      for (const auto & member : fleet_view_.at("view").at("members")) {
+      const auto & view = fleet_view_.at("view");
+      if (view.contains("reference_grid_ref") && view.at("reference_grid_ref").is_object()) {
+        reference = fleet_grid(view.at("reference_grid_ref"));
+      }
+      for (const auto & member : view.at("members")) {
         if (member.at("vehicle_id") == id && member.contains("grid_ref") && member.at("grid_ref").is_object()) {
           active = fleet_grid(member.at("grid_ref"));
           break;
         }
       }
     }
-    if (active == &frames.front()) {
-      frames.pop_back();
-    } else {
-      frames.pop_front();
-    }
+    const auto oldest = std::ranges::find_if(frames, [&](const Json & frame) {
+      return &frame != active && &frame != reference;
+    });
+    frames.erase(oldest);
   }
   frames.push_back(grid);
   return reference;
 }
 
-Reply Api::fleet_grid_read(const std::string & path, std::string_view etag)
+Reply Api::fleet_grid_read(const std::string & path, std::string_view etag, bool reference_only)
 {
   const auto query = path.find("?revision=");
-  if (query == std::string::npos || !identifier(path.substr(0,query))) {
+  if (query == std::string::npos || (reference_only ? query != 0 : !identifier(path.substr(0,query)))) {
     return error("INVALID_ARGUMENT");
   }
   const auto id = path.substr(0,query);
   const auto rev = path.substr(query+10);
   decimal(rev);
   if (!fleet_view_.is_null()) {
-    for (const auto & member : fleet_view_.at("view").at("members")) {
+    const auto & view = fleet_view_.at("view");
+    if (reference_only) {
+      const auto ref = view.value("reference_grid_ref", Json(nullptr));
+      if (ref.is_object() && ref.at("grid_revision") == rev) {
+        if (const auto * grid = fleet_grid(ref)) {
+          const auto tag = "\"" + sha256("reference:" + ref.dump()) + "\"";
+          return tag == etag ? Reply{304,nullptr,tag} : Reply{200,*grid,tag};
+        }
+      }
+      return error("NOT_FOUND");
+    }
+    for (const auto & member : view.at("members")) {
       if (member.at("vehicle_id") == id && member.contains("grid_ref") && member["grid_ref"].is_object() &&
         member["grid_ref"].at("grid_revision") == rev) {
         if (const auto * grid = fleet_grid(member["grid_ref"])) {
@@ -1510,6 +1529,30 @@ Reply Api::fleet_publish(std::string_view authorization, Json snapshot, const st
       if (!fleet_grid(ref)) {
         return error("FLEET_GRID_REQUIRED");
       }
+    }
+  }
+  if (view.contains("reference_grid") && view.at("reference_grid").is_object()) {
+    const auto anchor = string(view,"anchor_vehicle_id");
+    if (!identifier(anchor)) {
+      return error("INVALID_ARGUMENT");
+    }
+    const auto ref = fleet_store_grid(anchor, view.at("reference_grid"));
+    if (view.contains("reference_grid_ref") && view.at("reference_grid_ref") != ref) {
+      return error("INVALID_ARGUMENT");
+    }
+    view["reference_grid_ref"] = ref;
+    view["reference_grid"] = nullptr;
+  }
+  if (view.contains("reference_grid_ref") && !view.at("reference_grid_ref").is_null()) {
+    const auto & ref = view.at("reference_grid_ref");
+    if (string(ref,"vehicle_id") != string(view,"anchor_vehicle_id") ||
+      !identifier(string(ref,"vehicle_id")) || !number(ref,"grid_revision") ||
+      !parse_binding(ref.at("binding")).coordinate_epoch)
+    {
+      return error("INVALID_ARGUMENT");
+    }
+    if (!fleet_grid(ref)) {
+      return error("FLEET_GRID_REQUIRED");
     }
   }
   const auto digest = sha256(snapshot.dump());
@@ -1619,7 +1662,14 @@ Reply Api::fleet_read(std::string_view etag, bool refs)
   auto reply = fleet_view_;
   std::string layer_tag;
   if (!refs) {
-    for (auto & member : reply.at("view").at("members")) {
+    auto & view = reply.at("view");
+    if (view.contains("reference_grid_ref") && view.at("reference_grid_ref").is_object()) {
+      if (const auto * grid = fleet_grid(view.at("reference_grid_ref"))) {
+        view["reference_grid"] = *grid;
+        layer_tag += "reference/";
+      }
+    }
+    for (auto & member : view.at("members")) {
       if (member.contains("grid_ref") && member["grid_ref"].is_object()) {
         if (const auto * grid = fleet_grid(member["grid_ref"])) {
           member["grid"] = *grid;

@@ -135,7 +135,20 @@ def mirror(args, client, vehicle_a, vehicle_b, reader, directory):
     client.request('PUT', '/fleet/view', 200, snapshot, writer['access_token'])
     visible = client.request('GET', '/fleet/view', 200, token=reader['access_token'])
     assert [member['grid']['vehicle_id'] for member in visible['view']['members']] == [vehicle_a, vehicle_b]
+    anchor_grid = members[0]['grid']
+    anchor_ref = {key: anchor_grid[key] for key in ('vehicle_id', 'binding', 'grid_revision')}
+    snapshot['revision'] = '2'
+    snapshot['view'].update(members=members[1:], reference_grid_ref=anchor_ref)
+    client.request('PUT', '/fleet/view', 200, snapshot, writer['access_token'])
+    visible = client.request('GET', '/fleet/view?layers=refs', 200, token=reader['access_token'])
+    assert visible['view']['reference_grid_ref'] == anchor_ref
+    assert [member['vehicle_id'] for member in visible['view']['members']] == [vehicle_b]
+    client.request('GET', f'/fleet/grids/{vehicle_a}?revision=1', 404, token=reader['access_token'])
+    assert client.request('GET', '/fleet/reference/grid?revision=1', 200,
+                          token=reader['access_token']) == anchor_grid
+    client.request('GET', '/fleet/reference/grid?revision=2', 404, token=reader['access_token'])
     print('PASS a B-only observer reads both relayed grid layers without A credentials', flush=True)
+    print('PASS removed anchor hidden as member, preserved as a distinct authorized reference layer', flush=True)
 
 
 def main(args):

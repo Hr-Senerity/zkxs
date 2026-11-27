@@ -119,7 +119,7 @@ private:
   bool fleet_writer(const Actor & actor) const;
   Reply fleet_publish(std::string_view authorization, Json snapshot, const std::string & grid_vehicle);
   Reply fleet_read(std::string_view etag, bool refs);
-  Reply fleet_grid_read(const std::string & path, std::string_view etag);
+  Reply fleet_grid_read(const std::string & path, std::string_view etag, bool reference_only = false);
   Json fleet_store_grid(const std::string & id, const Json & grid);
   const Json * fleet_grid(const Json & reference) const;
   bool fleet_context_matches(const Json & context, const Json & binding) const;
