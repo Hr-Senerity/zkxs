@@ -7,13 +7,15 @@ env_file=/etc/zkxs/robot-core.env
 connect_env=/etc/zkxs/connect-runtime.env
 mode=prepare
 build_images=none
+check_only=false
 
 case "$#" in
     0) ;;
     1)
         case "$1" in
             --update) mode=update ;;
-            -h|--help) echo 'Usage: sudo bash scripts/deploy.sh [--update | --build-images robot_core|vision|all]'; exit ;;
+            --check) check_only=true ;;
+            -h|--help) echo 'Usage: sudo bash scripts/deploy.sh [--check | --update | --build-images robot_core|vision|all]'; exit ;;
             *) exit 2 ;;
         esac
         ;;
@@ -23,13 +25,31 @@ case "$#" in
         ;;
     *) exit 2 ;;
 esac
-if (( EUID != 0 )) || [[ $(uname -m) != aarch64 || ! -r /etc/nv_tegra_release ]]; then
-    echo "Run on the ARM64 Jetson as root." >&2
+block() {
+    printf '[BLOCK] %s\n' "$*" >&2
     exit 2
+}
+for tool in uname python3 docker systemctl ip ss flock git runuser; do
+    command -v "$tool" >/dev/null || block "Required dependency missing: $tool"
+done
+if (( EUID != 0 )) || [[ $(uname -m) != aarch64 || ! -r /etc/nv_tegra_release ]]; then
+    block 'Run on the ARM64 Jetson as root.'
 fi
-test -r "$env_file" || { echo "Configure $env_file before deployment." >&2; exit 2; }
-exec 9>/run/lock/zkxs-deploy.lock
-flock 9
+read -r tegra < /etc/nv_tegra_release
+if [[ "$tegra" =~ ^#[[:space:]]R36[[:space:]] ]] && grep -qx 'VERSION_ID="22.04"' /etc/os-release; then
+    printf '[PASS] ARM64 Jetson Linux R36, Ubuntu 22.04\n'
+else
+    printf '[WARN] ARM64 Jetson differs from the validated Jetson Linux R36 / Ubuntu 22.04 baseline.\n'
+fi
+test -r "$env_file" || block "Configure $env_file before deployment."
+systemctl is-active --quiet docker.service || block 'Docker service is not active.'
+compose_version=$(docker compose version --short 2>/dev/null) || block 'Docker Compose plugin is unavailable.'
+printf '[PASS] Docker service active and Compose %s available\n' "$compose_version"
+
+if [[ "$check_only" == false ]]; then
+    exec 9>/run/lock/zkxs-deploy.lock
+    flock 9
+fi
 
 compose() {
     local files=(--env-file "$env_file")
@@ -41,7 +61,11 @@ compose() {
 
 config=$(mktemp)
 trap 'rm -f -- "$config"' EXIT
-compose config --format json >"$config"
+compose config --format json >"$config" || block 'Compose configuration could not be resolved.'
+running=$(compose ps --status running -q robot_core) || block 'Could not identify the running Core for this deployment.'
+running_core=()
+if [[ -n "$running" ]]; then mapfile -t running_core <<< "$running"; fi
+python3 "$root/scripts/preflight_deploy.py" "$config" "$build_images" "${running_core[@]}"
 service_value() {
     python3 -c '
 import json, sys
@@ -71,16 +95,42 @@ legacy_services=(
 if [[ "$mode" == prepare ]]; then
     for legacy in "${legacy_services[@]}"; do
         if systemctl is-active --quiet "$legacy" || systemctl is-enabled --quiet "$legacy" 2>/dev/null; then
-            echo "Stop and disable the old $legacy before joint deployment." >&2
-            exit 1
+            block "Stop and disable the old $legacy before joint deployment."
         fi
     done
     if [[ -n "$(docker ps -q --filter label=com.docker.compose.project=zkxs-dev-robot-core)" ||
           -n "$(docker ps -q --filter label=com.docker.compose.project=zkxs-dev-vision)" ]]; then
-        echo "Stop the old standalone development Compose projects before joint deployment." >&2
-        exit 1
+        block 'Stop the old standalone development Compose projects before joint deployment.'
     fi
 fi
+for role in robot_core vision; do
+    image=$(service_value "$role" image)
+    desired=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)
+    if [[ "$build_images" == "$role" || "$build_images" == all ||
+          ( "$mode" == prepare && -z "$desired" ) ]]; then
+        printf '[PASS] %s image is scheduled to build\n' "$role"
+        continue
+    fi
+    [[ -n "$desired" ]] || block "$role image is unavailable. Run a full deploy."
+    stamp="$runtime/.image-inputs-$role"
+    if [[ -r "$stamp" ]] && [[ "$(<"$stamp")" != "$(image_inputs "$role")" ]]; then
+        block "Image inputs changed for $role. Run scripts/deploy.sh --build-images $role."
+    fi
+    if [[ "$role" == robot_core ]] && [[ "$(docker image inspect -f \
+        '{{index .Config.Labels "org.zkxs.nav2.source"}}' "$image")" != true ]]; then
+        block 'Build the source-Nav2 core image with scripts/deploy.sh --build-images robot_core.'
+    fi
+    if [[ "$mode" == update ]]; then
+        container=$(compose ps --status running -q "$role")
+        [[ -n "$container" ]] || block "$role is not running. Run a full deploy."
+        actual_image=$(docker inspect -f '{{.Image}}' "$container")
+        actual_workspace=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace/zkxs"}}{{.Source}}{{end}}{{end}}' "$container")
+        [[ "$actual_image" == "$desired" && "$actual_workspace" == "$(service_value "$role" workspace)" ]] ||
+            block "$role is not running on the configured image and checkout. Run a full deploy."
+    fi
+done
+echo '[PASS] Deployment preflight complete.'
+if [[ "$check_only" == true ]]; then exit 0; fi
 
 runtime_assets=(
     config/fastdds/profiles.xml docker/deploy.sh docker/compose.deploy.yaml
@@ -88,9 +138,14 @@ runtime_assets=(
     docker/robot_core/deploy/project-usb-devices.sh
     scripts/connect.sh scripts/connect_identity.py
     model/Connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh
+    model/Connect/zkxs_vehicle_gateway/scripts/publish_bound_addresses.py
 )
 units=(zkxs.service zkxs-discovery.service zkxs-nx-resources.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer)
+discovery_changed=false
 if [[ "$mode" == prepare ]]; then
+    if ! cmp -s "$root/docker/zkxs-discovery.service" /etc/systemd/system/zkxs-discovery.service; then
+        discovery_changed=true
+    fi
     install -d -m 0700 /var/backups/zkxs
     backup=$(mktemp -d /var/backups/zkxs/deploy.XXXXXX)
     paths=(etc/zkxs/robot-core.env)
@@ -127,8 +182,6 @@ for role in robot_core vision; do
     image=$(service_value "$role" image)
     workspace=$(service_value "$role" workspace)
     test -r "$workspace/scripts/build-workspace.sh"
-    stamp="$runtime/.image-inputs-$role"
-    fingerprint="$(image_inputs "$role")"
     if [[ "$build_images" == "$role" || "$build_images" == all ]] ||
         { [[ "$mode" == prepare ]] && ! docker image inspect "$image" >/dev/null 2>&1; }; then
         build_args=()
@@ -136,9 +189,6 @@ for role in robot_core vision; do
             build_args+=(--no-cache)
         fi
         compose build "${build_args[@]}" "$role"
-    elif [[ -r "$stamp" ]] && [[ "$(<"$stamp")" != "$fingerprint" ]]; then
-        echo "Image inputs changed for $role. Run scripts/deploy.sh --build-images $role." >&2
-        exit 1
     fi
     docker image inspect "$image" >/dev/null
 done
@@ -226,5 +276,8 @@ fi
 if [[ "$mode" == prepare ]]; then
     for role in robot_core vision; do image_inputs "$role" >"$runtime/.image-inputs-$role"; done
     systemctl enable zkxs.service
+    if [[ "$discovery_changed" == true ]] && systemctl is-active --quiet zkxs.service; then
+        systemctl restart zkxs-discovery.service
+    fi
 fi
 echo 'Builds ready. Start business services with sudo bash scripts/start.sh.'

@@ -3,11 +3,13 @@ Description=Publish the vehicle gateway on the Jetson host
 PartOf=zkxs.service
 After=zkxs.service avahi-daemon.service
 Wants=avahi-daemon.service
-ConditionPathIsExecutable=/usr/bin/avahi-publish-service
+ConditionPathIsExecutable=/usr/sbin/avahi-daemon
 
 [Service]
 Environment=ZKXS_VEHICLE_ID=zkxs-001 ZKXS_GATEWAY_NAME=ZKXS ZKXS_GATEWAY_PORT=8443
 EnvironmentFile=/etc/zkxs/robot-core.env
-ExecStart=/bin/bash /opt/zkxs/model/Connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh ${ZKXS_VEHICLE_ID} ${ZKXS_GATEWAY_PORT} ${ZKXS_GATEWAY_NAME}
+EnvironmentFile=/etc/zkxs/connect-runtime.env
+ExecCondition=/usr/bin/python3 -c "import dbus"
+ExecStart=/usr/bin/python3 /opt/zkxs/model/Connect/zkxs_vehicle_gateway/scripts/publish_bound_addresses.py ${ZKXS_CONNECT_HOST_DIR} ${ZKXS_GATEWAY_PORT} ${ZKXS_VEHICLE_ID} ${ZKXS_GATEWAY_NAME}
 Restart=on-failure
 RestartSec=5

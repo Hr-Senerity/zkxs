@@ -3,6 +3,9 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <iostream>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -15,9 +18,11 @@
 #include <boost/beast/websocket.hpp>
 #include <boost/beast/websocket/ssl.hpp>
 #include <openssl/ssl.h>
+#include <sys/socket.h>
 #include <zkxs_mola_grid/map_bundle.hpp>
 
 #include "zkxs_vehicle_gateway/api.hpp"
+#include "zkxs_vehicle_gateway/network_addresses.hpp"
 
 namespace zkxs_vehicle_gateway
 {
@@ -30,6 +35,7 @@ namespace http = beast::http;
 namespace ws = beast::websocket;
 namespace ssl = net::ssl;
 using tcp = net::ip::tcp;
+using Local = net::local::stream_protocol;
 using Tls = beast::ssl_stream<beast::tcp_stream>;
 using Timer = net::steady_timer;
 using Error = boost::system::error_code;
@@ -387,10 +393,12 @@ struct Https : std::enable_shared_from_this<Https>
 struct Server::Impl
 {
   Impl(Api & api, const std::vector<std::string> & addresses, std::uint16_t port,
-    const std::filesystem::path & directory)
-  : api(api), timer(io), workers(4)
+    const std::filesystem::path & directory, const std::vector<std::string> & interfaces,
+    bool automatic, bool publish_discovery)
+  : api(api), port(port), interfaces(interfaces), automatic(automatic), timer(io),
+    rescan(io), monitor(io), discovery(io), workers(4)
   {
-    if (addresses.empty() || addresses.size() > 8) {
+    if (!automatic && (addresses.empty() || addresses.size() > 8)) {
       throw std::invalid_argument("Configure one to eight gateway bind addresses");
     }
     const auto key = directory / "private-key.pem";
@@ -402,21 +410,25 @@ struct Server::Impl
     {
       throw std::runtime_error("Invalid gateway TLS configuration");
     }
-    for (const auto & address_string : addresses) {
-      const auto address = net::ip::make_address(address_string);
+    for (const auto & value : automatic ? std::vector<std::string>{"127.0.0.1"} : addresses) {
+      const auto address = net::ip::make_address(value);
       if (address.is_unspecified() || address.is_multicast()) {
         throw std::invalid_argument("Configure a specific unicast bind address");
       }
-      const tcp::endpoint endpoint(address, port);
-      auto listener = std::make_unique<tcp::acceptor>(io);
-      listener->open(endpoint.protocol());
-      listener->set_option(tcp::acceptor::reuse_address(true));
-      listener->bind(endpoint);
-      listener->listen(32);
-      listeners.push_back(std::move(listener));
+      listen(address);
     }
-    for (const auto & listener : listeners) {
-      accept(*listener);
+    if (publish_discovery) {
+      start_discovery(directory / "discovery.sock");
+    }
+    if (automatic || publish_discovery) {
+      refresh_addresses();
+      if (const int descriptor = open_address_monitor(); descriptor >= 0) {
+        monitor.assign(descriptor);
+        watch_addresses();
+      } else {
+        std::cerr << "Gateway netlink unavailable; checking addresses periodically\n";
+      }
+      retry_addresses();
     }
     tick();
     thread = std::thread([this] {io.run();});
@@ -427,17 +439,144 @@ struct Server::Impl
     io.stop();
     thread.join();
     workers.join();
+    if (!discovery_path.empty()) {
+      std::error_code ignored;
+      std::filesystem::remove(discovery_path, ignored);
+    }
   }
 
-  void accept(tcp::acceptor & listener)
+  void listen(const net::ip::address & address)
   {
-    listener.async_accept([this, &listener](Error error, tcp::socket socket) {
+    if (listeners.contains(address)) {
+      return;
+    }
+    const tcp::endpoint endpoint(address, port);
+    auto listener = std::make_shared<tcp::acceptor>(io);
+    listener->open(endpoint.protocol());
+    listener->set_option(tcp::acceptor::reuse_address(true));
+    listener->bind(endpoint);
+    listener->listen(32);
+    listeners.emplace(address, listener);
+    accept(listener);
+  }
+
+  void accept(const std::shared_ptr<tcp::acceptor> & listener)
+  {
+    listener->async_accept([this, listener](Error error, tcp::socket socket) {
         if (!error && connections.load() < 24) {
           std::make_shared<Https>(std::move(socket), tls, workers,
             std::make_unique<Admission>(connections), transfers, api)->start();
         }
-        if (listener.is_open()) {
+        if (listener->is_open()) {
           accept(listener);
+        }
+      });
+  }
+
+  void refresh_addresses()
+  {
+    try {
+      const auto local = ready_ipv4(automatic ? interfaces : std::vector<std::string>{}, automatic);
+      if (automatic) {
+        std::set<net::ip::address> wanted{net::ip::address_v4::loopback()};
+        for (const auto & entry : local) {
+          wanted.insert(net::ip::make_address(entry.address));
+        }
+        for (auto it = listeners.begin(); it != listeners.end();) {
+          if (wanted.contains(it->first)) {
+            ++it;
+          } else {
+            Error ignored;
+            it->second->close(ignored);
+            it = listeners.erase(it);
+          }
+        }
+        for (const auto & address : wanted) {
+          try {
+            listen(address);
+            blocked.erase(address);
+          } catch (const boost::system::system_error & error) {
+            if (blocked.insert(address).second) {
+              std::cerr << "Gateway address " << address << " unavailable: " << error.what() << '\n';
+            }
+          }
+        }
+        std::erase_if(blocked, [&](const auto & address) {return !wanted.contains(address);});
+      }
+      discovery_addresses = nlohmann::json::array();
+      for (const auto & entry : local) {
+        if (listeners.contains(net::ip::make_address(entry.address))) {
+          discovery_addresses.push_back({{"interface", entry.index}, {"address", entry.address}});
+        }
+      }
+    } catch (const std::exception & error) {
+      discovery_addresses = nlohmann::json::array();
+      std::cerr << "Gateway address enumeration failed: " << error.what() << '\n';
+    }
+  }
+
+  void watch_addresses()
+  {
+    monitor.async_wait(net::posix::stream_descriptor::wait_read, [this](Error error) {
+        if (error) {
+          return;
+        }
+        // Treat notifications as invalidation; a fresh dump also handles dropped messages.
+        char packet[8192];
+        for (unsigned n = 0; n < 64; ++n) {
+          if (recv(monitor.native_handle(), packet, sizeof(packet), MSG_DONTWAIT) <= 0) {
+            break;
+          }
+        }
+        refresh_addresses();
+        watch_addresses();
+      });
+  }
+
+  void retry_addresses()
+  {
+    // Repair missed notifications and retry an address that was busy at the last event.
+    rescan.expires_after(2s);
+    rescan.async_wait([this](Error error) {
+        if (!error) {
+          refresh_addresses();
+          retry_addresses();
+        }
+      });
+  }
+
+  void start_discovery(const std::filesystem::path & path)
+  {
+    try {
+      const Local::endpoint endpoint(path.string());
+      if (std::filesystem::is_socket(std::filesystem::symlink_status(path))) {
+        Local::socket probe(io);
+        Error error;
+        probe.connect(endpoint, error);
+        if (error == net::error::connection_refused) {
+          std::filesystem::remove(path);
+        }
+      }
+      discovery.open();
+      discovery.bind(endpoint);
+      discovery_path = path;
+      discovery.listen(4);
+      serve_discovery();
+    } catch (const std::exception & error) {
+      std::cerr << "Gateway discovery status unavailable: " << error.what() << '\n';
+    }
+  }
+
+  void serve_discovery()
+  {
+    discovery.async_accept([this](Error error, Local::socket socket) {
+        if (!error) {
+          auto connection = std::make_shared<Local::socket>(std::move(socket));
+          auto reply = std::make_shared<std::string>(
+            nlohmann::json{{"port", port}, {"addresses", discovery_addresses}}.dump() + "\n");
+          net::async_write(*connection, net::buffer(*reply),
+            [connection, reply](Error, std::size_t) {});
+          serve_discovery();
         }
       });
   }
@@ -454,19 +593,30 @@ struct Server::Impl
   }
 
   Api & api;
+  std::uint16_t port;
+  std::vector<std::string> interfaces;
+  bool automatic;
   std::atomic_uint connections{};
   std::atomic_uint transfers{};
   ssl::context tls{ssl::context::tls_server};
   net::io_context io{1};
   Timer timer;
+  Timer rescan;
+  net::posix::stream_descriptor monitor;
+  Local::acceptor discovery;
+  std::filesystem::path discovery_path;
+  nlohmann::json discovery_addresses = nlohmann::json::array();
   net::thread_pool workers;
-  std::vector<std::unique_ptr<tcp::acceptor>> listeners;
+  std::map<net::ip::address, std::shared_ptr<tcp::acceptor>> listeners;
+  std::set<net::ip::address> blocked;
   std::thread thread;
 };
 
 Server::Server(Api & api, const std::vector<std::string> & addresses, std::uint16_t port,
-  const std::filesystem::path & directory)
-: impl_(std::make_unique<Impl>(api, addresses, port, directory)) {}
+  const std::filesystem::path & directory, const std::vector<std::string> & interfaces,
+  bool automatic, bool publish_discovery)
+: impl_(std::make_unique<Impl>(api, addresses, port, directory, interfaces, automatic,
+    publish_discovery)) {}
 
 Server::~Server() = default;
 }

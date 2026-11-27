@@ -14,7 +14,8 @@ class Server
 {
 public:
   Server(Api & api, const std::vector<std::string> & addresses, std::uint16_t port,
-    const std::filesystem::path & directory);
+    const std::filesystem::path & directory, const std::vector<std::string> & interfaces,
+    bool automatic, bool publish_discovery);
   ~Server();
 
 private:

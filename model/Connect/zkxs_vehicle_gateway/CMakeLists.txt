@@ -30,7 +30,8 @@ add_custom_command(OUTPUT "${pairing_archive}"
 add_custom_target(zkxs_pairing_build DEPENDS "${pairing_archive}")
 
 add_executable(vehicle_gateway_node
-  src/main.cpp src/server.cpp src/api.cpp src/store.cpp src/ros_adapter.cpp src/maps.cpp src/media.cpp src/pairing.cpp)
+  src/main.cpp src/server.cpp src/network_addresses.cpp src/api.cpp src/store.cpp
+  src/ros_adapter.cpp src/maps.cpp src/media.cpp src/pairing.cpp)
 add_dependencies(vehicle_gateway_node zkxs_pairing_build)
 target_compile_features(vehicle_gateway_node PRIVATE cxx_std_20)
 target_compile_options(vehicle_gateway_node PRIVATE -Wall -Wextra -Wpedantic)

@@ -33,6 +33,10 @@ def generate_launch_description():
                       get_package_share_path('zkxs_vehicle_gateway') / 'config/gateway.yaml')
     executor_config = (os.environ.get('ZKXS_TASK_EXECUTOR_CONFIG') or
                        get_package_share_path('zkxs_task_executor') / 'config/task_executor.yaml')
+    gateway_addresses = os.environ.get('ZKXS_GATEWAY_ADDRESSES', 'auto').strip()
+    auto_bind = gateway_addresses == 'auto'
+    interface_setting = os.environ.get('ZKXS_GATEWAY_INTERFACES', '')
+    interfaces = [item.strip() for item in interface_setting.split(',') if item.strip()]
     gateway = Node(
         package='zkxs_vehicle_gateway', executable='vehicle_gateway_node',
         name='zkxs_vehicle_gateway', output='screen',
@@ -41,7 +45,11 @@ def generate_launch_description():
             'vehicle_id': os.environ['ZKXS_VEHICLE_ID'],
             'vehicle_name': os.environ['ZKXS_GATEWAY_NAME'],
             'port': int(os.environ['ZKXS_GATEWAY_PORT']),
-            'bind_addresses': os.environ['ZKXS_GATEWAY_ADDRESSES'].split(','),
+            'bind_addresses': ['127.0.0.1'] if auto_bind else [
+                item.strip() for item in gateway_addresses.split(',')],
+            'auto_bind_ipv4': auto_bind,
+            'discovery_status': True,
+            **({'bind_interfaces': interfaces} if interfaces else {}),
             'nx_snapshot_path': os.environ.get('ZKXS_NX_SNAPSHOT_PATH', ''),
             'enable_map_management': True,
         }],
