@@ -1,6 +1,6 @@
 use crate::{
     geometry::Pose,
-    grid::{align, Grid},
+    grid::{align, DiagnosticCandidate, Grid},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -100,6 +100,41 @@ impl Registration {
         }
     }
 }
+
+#[derive(Clone, Serialize, Deserialize)]
+struct DiagnosticMap {
+    vehicle_id: String,
+    binding: Value,
+    grid_revision: Value,
+}
+
+impl DiagnosticMap {
+    fn capture(member: &Member) -> Self {
+        Self {
+            vehicle_id: member.vehicle_id.clone(),
+            binding: member.binding.clone(),
+            grid_revision: member.grid["grid_revision"].clone(),
+        }
+    }
+
+    fn matches(&self, member: &Member) -> bool {
+        self.vehicle_id == member.vehicle_id
+            && self.binding == member.binding
+            && self.grid_revision == member.grid["grid_revision"]
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct MatchDiagnostics {
+    registration_revision: String,
+    reference_version: String,
+    source: DiagnosticMap,
+    via: DiagnosticMap,
+    via_revision: String,
+    reference_snapshot: bool,
+    candidates: Vec<DiagnosticCandidate>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Member {
     vehicle_id: String,
@@ -122,6 +157,8 @@ pub struct Member {
     retired_bindings: std::collections::BTreeSet<String>,
     #[serde(default)]
     match_attempt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostics: Option<MatchDiagnostics>,
     #[serde(default)]
     require_geometry: bool,
 }
@@ -163,6 +200,7 @@ impl Member {
             binding_unavailable: false,
             retired_bindings: Default::default(),
             match_attempt: None,
+            diagnostics: None,
             require_geometry: false,
         }
     }
@@ -227,7 +265,7 @@ impl State {
             .members
             .values()
             .filter(|member| self.in_roster(&member.vehicle_id))
-            .map(|member| member.view(include_grids))
+            .map(|member| self.member_view(member, include_grids))
             .collect::<Vec<_>>();
         let reference = self.anchor.as_ref().filter(|anchor| !anchor.grid.is_null());
         let reference_grid_ref = reference.map(|anchor| {
@@ -259,6 +297,41 @@ impl State {
                 "members": members,
             }
         })
+    }
+    fn member_view(&self, member: &Member, include_grid: bool) -> Value {
+        let mut row = member.view(include_grid);
+        if let Some(diagnostic) = &member.diagnostics {
+            let via = if diagnostic.reference_snapshot {
+                self.anchor.as_ref()
+            } else {
+                self.members.get(&diagnostic.via.vehicle_id).filter(|via| {
+                    self.in_roster(&via.vehicle_id) && via.online && !via.binding_unavailable
+                })
+            };
+            if member.online
+                && !member.binding_unavailable
+                && diagnostic.registration_revision == member.registration_revision()
+                && diagnostic.reference_version == self.reference_version.to_string()
+                && diagnostic.source.matches(member)
+                && via.is_some_and(|via| {
+                    via.registration.transform.is_some()
+                        && diagnostic.via_revision == via.registration_revision()
+                        && diagnostic.via.matches(via)
+                })
+            {
+                row["registration"]["diagnostics"] = json!({
+                    "registration_revision": diagnostic.registration_revision,
+                    "reference_version": diagnostic.reference_version,
+                    "source": diagnostic.source,
+                    "via": diagnostic.via,
+                    "candidates": diagnostic.candidates,
+                });
+                if diagnostic.reference_snapshot {
+                    row["registration"]["diagnostics"]["via"]["reference_snapshot"] = json!(true);
+                }
+            }
+        }
+        row
     }
     fn in_roster(&self, id: &str) -> bool {
         self.roster
@@ -481,6 +554,7 @@ impl State {
             }
             m.registration = Registration::pending();
             m.match_attempt = None;
+            m.diagnostics = None;
             m.require_geometry = false;
             m.registration.registration_revision = (self.revision + 1).to_string();
             m.grid = Value::Null;
@@ -602,7 +676,7 @@ impl State {
         if auto_register {
             self.auto_register_pending()?;
         }
-        Ok(self.members[&name].view(false))
+        Ok(self.member_view(&self.members[&name], false))
     }
     fn auto_register_pending(&mut self) -> Result<()> {
         let Some(anchor) = self.anchor.as_ref().filter(|anchor| !anchor.grid.is_null()) else {
@@ -685,7 +759,7 @@ impl State {
             return Err(err("STALE_CONTEXT", "source binding or availability"));
         }
         if m.registration.status == "VALID" {
-            return Ok(m.view(false));
+            return Ok(self.member_view(&m, false));
         }
         let via = self
             .members
@@ -707,7 +781,7 @@ impl State {
             .ok_or_else(|| err("NOT_READY", "via transform unavailable"))?;
         let attempt = hash(
             &json!([
-                "bidirectional-v1",
+                "bidirectional-v1-diagnostics",
                 self.reference_version,
                 m.binding,
                 m.grid["grid_revision"],
@@ -722,7 +796,7 @@ impl State {
             .to_string(),
         );
         if m.match_attempt.as_ref() == Some(&attempt) {
-            return Ok(m.view(false));
+            return Ok(self.member_view(&m, false));
         }
         let same_archive = !m.require_geometry
             && m.binding["kind"] == "saved_map"
@@ -730,6 +804,7 @@ impl State {
             && m.map_digest == via.map_digest
             && m.binding["map_id"] == via.binding["map_id"]
             && m.binding["version"] == via.binding["version"];
+        let mut diagnostics = None;
         let result = if same_archive {
             Ok((Pose::default(), json!({"method":"archive_identity"})))
         } else {
@@ -741,7 +816,20 @@ impl State {
                 .filter(|v| !v.is_null())
                 .map(pose)
                 .transpose()?;
-            align(&src, &target, initial)
+            let report = align(&src, &target, initial);
+            diagnostics = Some(MatchDiagnostics {
+                registration_revision: (self.revision + 1).to_string(),
+                reference_version: self.reference_version.to_string(),
+                source: DiagnosticMap::capture(&m),
+                via: DiagnosticMap::capture(via),
+                via_revision: via.registration_revision().to_owned(),
+                reference_snapshot: self
+                    .anchor
+                    .as_ref()
+                    .is_some_and(|anchor| std::ptr::eq(anchor, via)),
+                candidates: report.candidates,
+            });
+            report.result
         };
         match result {
             Ok((t, q)) => {
@@ -763,9 +851,9 @@ impl State {
             }
         }
         m.match_attempt = Some(attempt);
-        let row = m.view(false);
+        m.diagnostics = diagnostics;
         self.members.insert(name.into(), m);
-        Ok(row)
+        Ok(self.member_view(&self.members[name], false))
     }
     pub fn prepare(&mut self, b: &Value) -> Result<Value> {
         self.check_epoch(b)?;

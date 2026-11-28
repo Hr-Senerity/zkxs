@@ -1,5 +1,6 @@
 use crate::geometry::{angle, Pose};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashMap, io::Cursor};
 
@@ -203,41 +204,142 @@ impl Quality {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DiagnosticCandidate {
+    scored_direction: String,
+    score: f64,
+    known_overlap: f64,
+    angle_delta_deg: f64,
+}
+
+pub struct MatchReport {
+    pub result: DirectionalResult,
+    pub candidates: Vec<DiagnosticCandidate>,
+}
+type DirectionalResult = Result<(Pose, Value), &'static str>;
+
+impl MatchReport {
+    fn failed(reason: &'static str) -> Self {
+        Self {
+            result: Err(reason),
+            candidates: Vec::new(),
+        }
+    }
+}
+
 // Transform the incoming vehicle's map into the registered via member's map.
-pub fn align(
-    source: &Grid,
-    target: &Grid,
-    initial: Option<Pose>,
-) -> Result<(Pose, Value), &'static str> {
+pub fn align(source: &Grid, target: &Grid, initial: Option<Pose>) -> MatchReport {
     if !informative(&source.walls, source.res) || !informative(&target.walls, target.res) {
-        return Err("INSUFFICIENT_GEOMETRY");
+        return MatchReport::failed("INSUFFICIENT_GEOMETRY");
     }
     if initial.is_some_and(|pose| !pose.valid()) {
-        return Err("INVALID_INITIAL");
+        return MatchReport::failed("INVALID_INITIAL");
     }
     let forward = align_one_way(source, target, initial);
-    if matches!(forward, Err("AMBIGUOUS_MATCH")) {
-        return Err("AMBIGUOUS_MATCH");
-    }
     let reverse = align_one_way(target, source, initial.map(Pose::inverse));
     let center = centroid(&source.walls);
-    let (pose, quality, direction) =
-        select_direction(forward, reverse, center, source.res.max(target.res))?;
-    let mut result = quality.json();
-    result["scored_direction"] = json!(direction);
-    result["source_to_via"] = assess(target, &source.walls, &source.free, pose).json();
-    result["via_to_source"] = assess(source, &target.walls, &target.free, pose.inverse()).json();
-    Ok((pose, result))
+    let resolution = source.res.max(target.res);
+    let selected = select_direction(forward.decision(), reverse.decision(), center, resolution);
+    let candidates = describe_candidates(&forward, &reverse, selected, resolution);
+    let result = selected.map(|(pose, quality, direction)| {
+        let mut result = quality.json();
+        result["scored_direction"] = json!(direction);
+        result["source_to_via"] = assess(target, &source.walls, &source.free, pose).json();
+        result["via_to_source"] =
+            assess(source, &target.walls, &target.free, pose.inverse()).json();
+        (pose, result)
+    });
+    MatchReport { result, candidates }
 }
 
 type DirectionalMatch = Result<(Pose, Quality), &'static str>;
+type Selection = Result<(Pose, Quality, &'static str), &'static str>;
+
+struct Search {
+    best: (Pose, Quality),
+    competitors: Vec<(Pose, Quality)>,
+}
+
+impl Search {
+    fn decision(&self) -> DirectionalMatch {
+        let (_, q) = self.best;
+        if !meets_gate(q) {
+            Err("LOW_OVERLAP_OR_SCORE")
+        } else if self.competitors.is_empty() {
+            Ok(self.best)
+        } else {
+            Err("AMBIGUOUS_MATCH")
+        }
+    }
+}
+
+fn meets_gate(q: Quality) -> bool {
+    !(q.score < 0.72 || q.overlap < 0.55 || q.matched < 12)
+}
+
+fn separate(a: Pose, b: Pose, distance: f64) -> bool {
+    (a.x_m - b.x_m).hypot(a.y_m - b.y_m) > distance
+        || angle(a.yaw_rad - b.yaw_rad).abs() > 15f64.to_radians()
+}
+
+fn describe_candidates(
+    forward: &Search,
+    reverse: &Search,
+    selected: Selection,
+    resolution: f64,
+) -> Vec<DiagnosticCandidate> {
+    let mut rows = Vec::new();
+    if let Ok(best) = selected {
+        rows.push(best);
+    } else {
+        for (search, backwards, direction) in [
+            (forward, false, "source_to_via"),
+            (reverse, true, "via_to_source"),
+        ] {
+            // Only directions which contributed to the ambiguity supply competitors.
+            if matches!(selected, Err("AMBIGUOUS_MATCH")) && search.competitors.is_empty() {
+                continue;
+            }
+            let express =
+                |(p, q): (Pose, Quality)| (if backwards { p.inverse() } else { p }, q, direction);
+            rows.push(express(search.best));
+            rows.extend(search.competitors.iter().copied().map(express));
+        }
+        rows.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+        if matches!(selected, Err("LOW_OVERLAP_OR_SCORE")) {
+            rows.truncate(1);
+        } else if matches!(selected, Err("AMBIGUOUS_MATCH")) {
+            let mut kept = Vec::new();
+            for row in rows {
+                if kept
+                    .iter()
+                    .all(|&(p, _, _)| separate(p, row.0, 12. * resolution))
+                {
+                    kept.push(row);
+                }
+            }
+            rows = kept;
+        }
+    }
+    let Some(&(best, _, _)) = rows.first() else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .map(|(p, q, direction)| DiagnosticCandidate {
+            scored_direction: direction.into(),
+            score: q.score,
+            known_overlap: q.overlap,
+            angle_delta_deg: angle(p.yaw_rad - best.yaw_rad).abs().to_degrees(),
+        })
+        .collect()
+}
 
 fn select_direction(
     forward: DirectionalMatch,
     reverse: DirectionalMatch,
     center: Point,
     resolution: f64,
-) -> Result<(Pose, Quality, &'static str), &'static str> {
+) -> Selection {
     match (forward, reverse) {
         (Err("AMBIGUOUS_MATCH"), _) | (_, Err("AMBIGUOUS_MATCH")) => Err("AMBIGUOUS_MATCH"),
         (Ok((direct, quality)), Ok((inverse, _))) => {
@@ -268,7 +370,7 @@ fn centroid(walls: &[Point]) -> Point {
         .fold((0., 0.), |(x, y), p| (x + p.0 / count, y + p.1 / count))
 }
 
-fn align_one_way(source: &Grid, target: &Grid, initial: Option<Pose>) -> DirectionalMatch {
+fn align_one_way(source: &Grid, target: &Grid, initial: Option<Pose>) -> Search {
     let walls = sample(&source.walls, 96);
     let free = sample(&source.free, 64);
     let source_seed = sample(&source.walls, 36);
@@ -351,18 +453,20 @@ fn align_one_way(source: &Grid, target: &Grid, initial: Option<Pose>) -> Directi
     }
     refined.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
     let (best, q) = refined[0];
-    if q.score < 0.72 || q.overlap < 0.55 || q.matched < 12 {
-        return Err("LOW_OVERLAP_OR_SCORE");
-    }
     // A supplied prior bounds the search, but still has to pass the same overlap test.
-    if refined.iter().skip(1).any(|(t, v)| {
-        v.score >= q.score - 0.035
-            && ((best.x_m - t.x_m).hypot(best.y_m - t.y_m) > 4. * bin
-                || angle(best.yaw_rad - t.yaw_rad).abs() > 15f64.to_radians())
-    }) {
-        return Err("AMBIGUOUS_MATCH");
+    let competitors = if meets_gate(q) {
+        refined
+            .into_iter()
+            .skip(1)
+            .filter(|(t, v)| v.score >= q.score - 0.035 && separate(best, *t, 4. * bin))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Search {
+        best: (best, q),
+        competitors,
     }
-    Ok((best, q))
 }
 
 #[cfg(test)]
