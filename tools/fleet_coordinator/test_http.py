@@ -95,9 +95,9 @@ class Harness:
         return self.post("/members",{"vehicle_id":v,"online":True,"binding":binding(v),"pose":pose(),
                          "pose_age_ms":2,"pose_seq":"1",**({"grid":grid} if grid else {}),**kw})
 
-    def register(self,v,via="A",**kw):
+    def register(self,v,via="A",*,token=None,expect=200,**kw):
         return self.post("/registrations",{"vehicle_id":v,"via_vehicle_id":via,"binding":binding(v),
-                         "reference_version":"1",**kw})
+                         "reference_version":"1",**kw},token=token or self.writer,expect=expect)
 
 
 def automatic_admission(h):
@@ -124,13 +124,15 @@ def automatic_admission(h):
     empty = preview("D",binding("D"),pose(),"empty")
     rejected = h.member("D",empty)["registration"]
     assert rejected["transform"] is None and rejected["reason"]=="INSUFFICIENT_GEOMETRY",rejected
+    assert rejected["diagnostics"]["candidates"] == []
     assert h.member("D",empty,pose_seq="2")["registration"]==rejected
     h.member("A",online=False)
-    assert h.member("B",online=False)["registration"]==reg
+    without_diagnostics={key: value for key, value in reg.items() if key != "diagnostics"}
+    assert h.member("B",online=False)["registration"]==without_diagnostics
     h.stop()
     h.start()
     assert h.call("/roster")[0]["vehicle_ids"]==["A","B","C","D"]
-    assert h.member("B",b)["registration"]==reg
+    assert h.member("B",b)["registration"]==without_diagnostics
     new = binding("B","2")
     rebound = h.member("B",preview("B",new,pose(1,2,.2)),binding=new)["registration"]
     assert rebound["status"]=="VALID" and rebound != reg
@@ -239,6 +241,11 @@ def run(h):
     nonoverlap=h.register("E",via="B",initial=pose(500,500))["registration"]
     assert nonoverlap["status"]=="PENDING" and nonoverlap["reason"]=="LOW_OVERLAP_OR_SCORE"
     assert nonoverlap["transform"] is None
+    denied=nonoverlap["diagnostics"]["candidates"][0]
+    assert denied["confirmable"] is False
+    request=candidate_request(nonoverlap,denied)
+    assert h.post("/registrations/confirm",request,expect=409)["error"]["code"]=="CANDIDATE_RECHECK_FAILED"
+    assert registration_from_refs(h,"E")==nonoverlap
     print("PASS A offline, C via B; no usable geometry and nonoverlapping prior stay pending")
     replacement=secrets.token_hex(32)
     h.post("/handover",{"new_writer_token":replacement})
@@ -328,14 +335,36 @@ def ambiguity_and_digest(h):
     reg=h.register("B")["registration"]
     assert reg["status"]=="PENDING" and reg["reason"]=="AMBIGUOUS_MATCH",reg
     assert h.register("B")["registration"]==reg
+    h.register("B",token=h.reader,expect=403)
+    assert registration_from_refs(h,"B")==reg
+    diagnostic=reg["diagnostics"]
+    view=h.call("/snapshot?layers=refs")[0]["view"]
+    assert diagnostic["registration_revision"]==reg["registration_revision"]
+    assert diagnostic["reference_version"]==view["reference_version"]
+    assert diagnostic["source"]==dict(vehicle_id="B",binding=binding("B"),grid_revision="1")
+    assert diagnostic["via"]==dict(vehicle_id="A",binding=binding("A"),grid_revision="1")
+    candidates=diagnostic["candidates"]
+    assert len(candidates)>=2 and candidates[0]["angle_delta_deg"]==0
+    assert any(candidate["angle_delta_deg"]>15 for candidate in candidates[1:])
+    assert all(set(candidate)=={"scored_direction","score","known_overlap","angle_delta_deg",
+                                "candidate_id","preview_transform","confirmable"}
+               for candidate in candidates)
+    assert len({candidate["candidate_id"] for candidate in candidates})==len(candidates)
+    newer=dict(preview("A",binding("A"),pose(),"symmetric"),grid_revision="2")
+    h.member("A",newer)
+    assert "diagnostics" not in registration_from_refs(h,"B")
     sb={"kind":"saved_map","frame_id":"map","map_id":"hall","version":"v1","coordinate_epoch":"9"}
     # A prior on the same symmetric map selects one bounded, overlapping local basin.
-    assert h.register("B",initial=pose())["registration"]["status"]=="VALID"
+    unique=h.register("B",initial=pose())["registration"]
+    assert unique["status"]=="VALID"
+    assert unique["diagnostics"]["via"]["grid_revision"]=="2"
+    assert [row["angle_delta_deg"] for row in unique["diagnostics"]["candidates"]]==[0]
     h.member("C",preview("C",sb,pose(),"symmetric"),binding=sb,map_digest="a"*64)
     assert h.register("C",binding=sb,initial=pose())["registration"]["status"]=="VALID"
     h.member("D",binding=sb,map_digest="a"*64)
     reg=h.register("D",via="C",binding=sb)["registration"]
     assert reg["status"]=="VALID" and reg["quality"]["method"]=="archive_identity",reg
+    assert "diagnostics" not in reg
     src=next(m for m in h.call("/snapshot?layers=refs")[0]["view"]["members"] if m["vehicle_id"]=="C")
     cmd={"vehicle_id":"C","binding":sb,"reference_version":"1","registration_revision":src["registration"]["registration_revision"],"reason":"DRIFT_CONFIRMED"}
     assert h.post("/registrations/invalidate",cmd)["registration"]["status"]=="STALE"
@@ -343,7 +372,41 @@ def ambiguity_and_digest(h):
     assert next(m for m in h.call("/snapshot?layers=refs")[0]["view"]["members"] if m["vehicle_id"]=="D")["registration"]["status"]=="STALE"
     rec=h.register("C",via="B",binding=sb,initial=pose())["registration"]
     assert rec["status"]=="VALID" and "score" in rec["quality"]
-    print("PASS symmetry ambiguity, bounded manual prior, shared verified archive identity")
+    next_binding=binding("B","2")
+    h.member("B",preview("B",next_binding,pose(),"symmetric"),binding=next_binding)
+    assert "diagnostics" not in registration_from_refs(h,"B")
+    h.register("B",expect=409)
+    print("PASS ambiguity diagnostics, reader access, stale grids/bindings, unique manual match and archive identity")
+
+
+def registration_from_refs(h, vehicle):
+    view=h.call("/snapshot?layers=refs")[0]["view"]
+    return next(member["registration"] for member in view["members"] if member["vehicle_id"]==vehicle)
+
+
+def candidate_request(registration, candidate):
+    diagnostics=registration["diagnostics"]
+    return dict(fleet_session_id="review",vehicle_id=diagnostics["source"]["vehicle_id"],
+                candidate_id=candidate["candidate_id"],registration_revision=diagnostics["registration_revision"],
+                reference_version=diagnostics["reference_version"],source=diagnostics["source"],via=diagnostics["via"])
+
+
+def frozen_anchor_diagnostics(h):
+    h.member("A",preview("A",binding("A"),pose(),"symmetric"))
+    h.member("A",online=False,binding=None,pose=None)
+    registration=h.member("B",preview("B",binding("B"),pose(),"symmetric"))["registration"]
+    assert registration["reason"]=="AMBIGUOUS_MATCH" and registration["transform"] is None
+    assert registration_from_refs(h,"B")==registration
+    view=h.call("/snapshot?layers=refs")[0]["view"]
+    assert registration["diagnostics"]["via"]==dict(view["reference_grid_ref"],reference_snapshot=True)
+    candidate=registration["diagnostics"]["candidates"][0]
+    assert candidate["confirmable"]
+    request=candidate_request(registration,candidate)
+    wrong_via=dict(view["reference_grid_ref"])
+    assert h.post("/registrations/confirm",dict(request,via=wrong_via),expect=409)["error"]["code"]=="STALE_CONTEXT"
+    assert registration_from_refs(h,"B")==registration
+    assert h.post("/registrations/confirm",request)["registration"]["status"]=="VALID"
+    print("PASS diagnostic and confirmation use the frozen anchor grid while the anchor is offline")
 
 
 def archive_revocation(h):
@@ -369,6 +432,7 @@ def archive_revocation(h):
     h.member("C", preview("C", binding("C"), pose()))
     c = h.register("C", initial=pose())["registration"]
     assert c["status"] == "VALID" and "score" in c["quality"], c
+    c_offline = {key: value for key, value in c.items() if key != "diagnostics"}
     h.member("D", preview("D", binding("D"), pose()))
     assert h.register("D", via="B", initial=pose())["registration"]["status"] == "VALID"
 
@@ -382,7 +446,7 @@ def archive_revocation(h):
     rejected("B", archived, map_digest=digest)
     h.stop()
     h.start()
-    assert states()["B"] == stale and states()["C"] == c
+    assert states()["B"] == stale and states()["C"] == c_offline
     rejected("B", archived, map_digest=digest)
 
     next_binding = {**archived, "coordinate_epoch": "10"}
@@ -394,7 +458,7 @@ def archive_revocation(h):
     assert new_b["quality"]["method"] == "archive_identity"
     anchor = update("A", map_digest_revoked=True)
     assert anchor["status"] == "VALID" and anchor["quality"]["method"] == "first_map"
-    assert states()["B"]["reason"] == "ARCHIVE_EVIDENCE_REVOKED" and states()["C"] == c
+    assert states()["B"]["reason"] == "ARCHIVE_EVIDENCE_REVOKED" and states()["C"] == c_offline
     h.post("/registrations/invalidate", {"vehicle_id": "A", "binding": archived,
           "reference_version": "1", "registration_revision": anchor["registration_revision"],
           "reason": "DRIFT_CONFIRMED"})
@@ -508,3 +572,9 @@ if __name__=="__main__":
             h.stop()
     with tempfile.TemporaryDirectory() as tmp:
         managed_stdio(args.exe.resolve(),tmp)
+    with tempfile.TemporaryDirectory() as tmp:
+        h=Harness(args.exe.resolve(),tmp,auto_register=True)
+        try:
+            frozen_anchor_diagnostics(h)
+        finally:
+            h.stop()

@@ -1,6 +1,6 @@
 use crate::{
     geometry::Pose,
-    grid::{align, Grid},
+    grid::{align, recheck_candidate, DiagnosticCandidate, Grid},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -100,6 +100,51 @@ impl Registration {
         }
     }
 }
+
+#[derive(Clone, Serialize, Deserialize)]
+struct DiagnosticMap {
+    vehicle_id: String,
+    binding: Value,
+    grid_revision: Value,
+}
+
+impl DiagnosticMap {
+    fn capture(member: &Member) -> Self {
+        Self {
+            vehicle_id: member.vehicle_id.clone(),
+            binding: member.binding.clone(),
+            grid_revision: member.grid["grid_revision"].clone(),
+        }
+    }
+
+    fn matches(&self, member: &Member) -> bool {
+        self.vehicle_id == member.vehicle_id
+            && self.binding == member.binding
+            && self.grid_revision == member.grid["grid_revision"]
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct MatchDiagnostics {
+    registration_revision: String,
+    reference_version: String,
+    source: DiagnosticMap,
+    via: DiagnosticMap,
+    via_revision: String,
+    reference_snapshot: bool,
+    candidates: Vec<DiagnosticCandidate>,
+}
+
+impl MatchDiagnostics {
+    fn via_ref(&self) -> Value {
+        let mut via = json!(self.via);
+        if self.reference_snapshot {
+            via["reference_snapshot"] = json!(true);
+        }
+        via
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Member {
     vehicle_id: String,
@@ -122,12 +167,21 @@ pub struct Member {
     retired_bindings: std::collections::BTreeSet<String>,
     #[serde(default)]
     match_attempt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostics: Option<MatchDiagnostics>,
     #[serde(default)]
     require_geometry: bool,
 }
 impl Member {
     pub fn registration_revision(&self) -> &str {
         &self.registration.registration_revision
+    }
+    fn can_confirm_candidate(&self, candidate: &DiagnosticCandidate) -> bool {
+        self.registration.status == "PENDING"
+            && self.registration.reason.as_deref() == Some("AMBIGUOUS_MATCH")
+            && candidate.passes_quality
+            && candidate.candidate_id.is_some()
+            && candidate.source_to_via.is_some()
     }
     fn view(&self, include_grid: bool) -> Value {
         let mut v = json!({"vehicle_id":self.vehicle_id,"online":self.online,"binding":self.binding,"pose":self.pose,
@@ -163,6 +217,7 @@ impl Member {
             binding_unavailable: false,
             retired_bindings: Default::default(),
             match_attempt: None,
+            diagnostics: None,
             require_geometry: false,
         }
     }
@@ -227,7 +282,7 @@ impl State {
             .members
             .values()
             .filter(|member| self.in_roster(&member.vehicle_id))
-            .map(|member| member.view(include_grids))
+            .map(|member| self.member_view(member, include_grids))
             .collect::<Vec<_>>();
         let reference = self.anchor.as_ref().filter(|anchor| !anchor.grid.is_null());
         let reference_grid_ref = reference.map(|anchor| {
@@ -259,6 +314,67 @@ impl State {
                 "members": members,
             }
         })
+    }
+    fn member_view(&self, member: &Member, include_grid: bool) -> Value {
+        let mut row = member.view(include_grid);
+        if let Some((diagnostic, _, via_to_fleet)) = self.current_diagnostics(member) {
+            let candidates: Vec<_> = diagnostic
+                .candidates
+                .iter()
+                .map(|candidate| {
+                    let mut row = json!({
+                        "scored_direction": candidate.scored_direction,
+                        "score": candidate.score,
+                        "known_overlap": candidate.known_overlap,
+                        "angle_delta_deg": candidate.angle_delta_deg,
+                    });
+                    if let Some((id, transform)) = candidate
+                        .candidate_id
+                        .as_deref()
+                        .zip(candidate.source_to_via)
+                    {
+                        row["candidate_id"] = json!(id);
+                        row["preview_transform"] = json!(via_to_fleet.compose(transform));
+                        row["confirmable"] = json!(member.can_confirm_candidate(candidate));
+                    }
+                    row
+                })
+                .collect();
+            row["registration"]["diagnostics"] = json!({
+                "registration_revision": diagnostic.registration_revision,
+                "reference_version": diagnostic.reference_version,
+                "source": diagnostic.source,
+                "via": diagnostic.via_ref(),
+                "candidates": candidates,
+            });
+        }
+        row
+    }
+    fn current_diagnostics<'a>(
+        &'a self,
+        member: &'a Member,
+    ) -> Option<(&'a MatchDiagnostics, &'a Member, Pose)> {
+        let diagnostic = member.diagnostics.as_ref()?;
+        if !member.online
+            || member.binding_unavailable
+            || !self.in_roster(&member.vehicle_id)
+            || diagnostic.registration_revision != member.registration_revision()
+            || diagnostic.reference_version != self.reference_version.to_string()
+            || !diagnostic.source.matches(member)
+        {
+            return None;
+        }
+        let via = if diagnostic.reference_snapshot {
+            self.anchor.as_ref()
+        } else {
+            self.members.get(&diagnostic.via.vehicle_id).filter(|via| {
+                self.in_roster(&via.vehicle_id) && via.online && !via.binding_unavailable
+            })
+        }?;
+        if diagnostic.via_revision != via.registration_revision() || !diagnostic.via.matches(via) {
+            return None;
+        }
+        Some((diagnostic, via, via.registration.transform?))
     }
     fn in_roster(&self, id: &str) -> bool {
         self.roster
@@ -481,6 +597,7 @@ impl State {
             }
             m.registration = Registration::pending();
             m.match_attempt = None;
+            m.diagnostics = None;
             m.require_geometry = false;
             m.registration.registration_revision = (self.revision + 1).to_string();
             m.grid = Value::Null;
@@ -602,7 +719,7 @@ impl State {
         if auto_register {
             self.auto_register_pending()?;
         }
-        Ok(self.members[&name].view(false))
+        Ok(self.member_view(&self.members[&name], false))
     }
     fn auto_register_pending(&mut self) -> Result<()> {
         let Some(anchor) = self.anchor.as_ref().filter(|anchor| !anchor.grid.is_null()) else {
@@ -665,6 +782,63 @@ impl State {
     pub fn register(&mut self, b: &Value) -> Result<Value> {
         self.register_against(b, false)
     }
+    pub fn confirm_candidate(&mut self, b: &Value) -> Result<Value> {
+        self.check_epoch(b)?;
+        if b["fleet_session_id"] != self.fleet_session_id
+            || dec(&b["reference_version"]) != Some(self.reference_version)
+        {
+            return Err(err("STALE_CONTEXT", "fleet session or reference changed"));
+        }
+        let name = id(&b["vehicle_id"])?;
+        let candidate_id = id(&b["candidate_id"])?;
+        let member = self
+            .members
+            .get(name)
+            .ok_or_else(|| err("NOT_FOUND", "source member"))?;
+        let (diagnostic, via, via_to_fleet) = self
+            .current_diagnostics(member)
+            .ok_or_else(|| err("STALE_CONTEXT", "no current candidate context"))?;
+        if b["registration_revision"] != diagnostic.registration_revision
+            || b["source"] != json!(diagnostic.source)
+            || b["via"] != diagnostic.via_ref()
+        {
+            return Err(err(
+                "STALE_CONTEXT",
+                "candidate maps or registration changed",
+            ));
+        }
+        let candidate = diagnostic
+            .candidates
+            .iter()
+            .find(|candidate| candidate.candidate_id.as_deref() == Some(candidate_id))
+            .ok_or_else(|| err("NOT_FOUND", "unknown registration candidate"))?;
+        let seed = candidate
+            .source_to_via
+            .filter(|_| member.can_confirm_candidate(candidate))
+            .ok_or_else(|| {
+                err(
+                    "CANDIDATE_RECHECK_FAILED",
+                    "candidate is not eligible for confirmation",
+                )
+            })?;
+        let source =
+            Grid::read(&member.grid).map_err(|_| err("STALE_CONTEXT", "missing source grid"))?;
+        let target =
+            Grid::read(&via.grid).map_err(|_| err("STALE_CONTEXT", "missing reference grid"))?;
+        let (transform, quality) = recheck_candidate(&source, &target, seed)
+            .map_err(|reason| err("CANDIDATE_RECHECK_FAILED", reason))?;
+        let via_id = (name != via.vehicle_id).then(|| via.vehicle_id.clone());
+        let member = self.members.get_mut(name).expect("validated source member");
+        member.registration = Registration::accepted(
+            self.revision + 1,
+            via_to_fleet.compose(transform),
+            via_id,
+            quality,
+        );
+        member.diagnostics = None;
+        member.match_attempt = None;
+        Ok(member.view(false))
+    }
     fn register_against(&mut self, b: &Value, use_anchor: bool) -> Result<Value> {
         self.check_epoch(b)?;
         let name = id(&b["vehicle_id"])?;
@@ -685,7 +859,7 @@ impl State {
             return Err(err("STALE_CONTEXT", "source binding or availability"));
         }
         if m.registration.status == "VALID" {
-            return Ok(m.view(false));
+            return Ok(self.member_view(&m, false));
         }
         let via = self
             .members
@@ -707,7 +881,7 @@ impl State {
             .ok_or_else(|| err("NOT_READY", "via transform unavailable"))?;
         let attempt = hash(
             &json!([
-                "bidirectional-v1",
+                "bidirectional-v2-candidates",
                 self.reference_version,
                 m.binding,
                 m.grid["grid_revision"],
@@ -722,7 +896,7 @@ impl State {
             .to_string(),
         );
         if m.match_attempt.as_ref() == Some(&attempt) {
-            return Ok(m.view(false));
+            return Ok(self.member_view(&m, false));
         }
         let same_archive = !m.require_geometry
             && m.binding["kind"] == "saved_map"
@@ -730,6 +904,7 @@ impl State {
             && m.map_digest == via.map_digest
             && m.binding["map_id"] == via.binding["map_id"]
             && m.binding["version"] == via.binding["version"];
+        let mut diagnostics = None;
         let result = if same_archive {
             Ok((Pose::default(), json!({"method":"archive_identity"})))
         } else {
@@ -741,7 +916,20 @@ impl State {
                 .filter(|v| !v.is_null())
                 .map(pose)
                 .transpose()?;
-            align(&src, &target, initial)
+            let report = align(&src, &target, initial);
+            diagnostics = Some(MatchDiagnostics {
+                registration_revision: (self.revision + 1).to_string(),
+                reference_version: self.reference_version.to_string(),
+                source: DiagnosticMap::capture(&m),
+                via: DiagnosticMap::capture(via),
+                via_revision: via.registration_revision().to_owned(),
+                reference_snapshot: self
+                    .anchor
+                    .as_ref()
+                    .is_some_and(|anchor| std::ptr::eq(anchor, via)),
+                candidates: report.candidates,
+            });
+            report.result
         };
         match result {
             Ok((t, q)) => {
@@ -763,9 +951,9 @@ impl State {
             }
         }
         m.match_attempt = Some(attempt);
-        let row = m.view(false);
+        m.diagnostics = diagnostics;
         self.members.insert(name.into(), m);
-        Ok(row)
+        Ok(self.member_view(&self.members[name], false))
     }
     pub fn prepare(&mut self, b: &Value) -> Result<Value> {
         self.check_epoch(b)?;
