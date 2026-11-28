@@ -269,6 +269,7 @@ impl Authority {
                 result
             }
             "/registrations/invalidate" => next.invalidate_registration(b)?,
+            "/registrations/confirm" => next.confirm_candidate(b)?,
             "/dispatch/prepare" => next.prepare(b)?,
             "/dispatch/feedback" => next.feedback(b)?,
             "/references/prepare" => next.reference(b)?,
@@ -349,7 +350,11 @@ fn response(result: state::Result<(Value, Option<String>)>) -> Response<Full<Byt
                 "UNAUTHORIZED" => 401,
                 "FORBIDDEN" => 403,
                 "NOT_FOUND" => 404,
-                "STALE_CONTEXT" | "FENCED" | "ID_CONFLICT" | "NOT_READY" => 409,
+                "STALE_CONTEXT"
+                | "FENCED"
+                | "ID_CONFLICT"
+                | "NOT_READY"
+                | "CANDIDATE_RECHECK_FAILED" => 409,
                 "LIMIT" => 422,
                 "STORAGE_UNAVAILABLE" | "BUSY" => 503,
                 "TOO_LARGE" => 413,

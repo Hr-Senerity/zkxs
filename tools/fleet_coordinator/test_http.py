@@ -241,6 +241,11 @@ def run(h):
     nonoverlap=h.register("E",via="B",initial=pose(500,500))["registration"]
     assert nonoverlap["status"]=="PENDING" and nonoverlap["reason"]=="LOW_OVERLAP_OR_SCORE"
     assert nonoverlap["transform"] is None
+    denied=nonoverlap["diagnostics"]["candidates"][0]
+    assert denied["confirmable"] is False
+    request=candidate_request(nonoverlap,denied)
+    assert h.post("/registrations/confirm",request,expect=409)["error"]["code"]=="CANDIDATE_RECHECK_FAILED"
+    assert registration_from_refs(h,"E")==nonoverlap
     print("PASS A offline, C via B; no usable geometry and nonoverlapping prior stay pending")
     replacement=secrets.token_hex(32)
     h.post("/handover",{"new_writer_token":replacement})
@@ -341,8 +346,10 @@ def ambiguity_and_digest(h):
     candidates=diagnostic["candidates"]
     assert len(candidates)>=2 and candidates[0]["angle_delta_deg"]==0
     assert any(candidate["angle_delta_deg"]>15 for candidate in candidates[1:])
-    assert all(set(candidate)=={"scored_direction","score","known_overlap","angle_delta_deg"}
+    assert all(set(candidate)=={"scored_direction","score","known_overlap","angle_delta_deg",
+                                "candidate_id","preview_transform","confirmable"}
                for candidate in candidates)
+    assert len({candidate["candidate_id"] for candidate in candidates})==len(candidates)
     newer=dict(preview("A",binding("A"),pose(),"symmetric"),grid_revision="2")
     h.member("A",newer)
     assert "diagnostics" not in registration_from_refs(h,"B")
@@ -377,6 +384,13 @@ def registration_from_refs(h, vehicle):
     return next(member["registration"] for member in view["members"] if member["vehicle_id"]==vehicle)
 
 
+def candidate_request(registration, candidate):
+    diagnostics=registration["diagnostics"]
+    return dict(fleet_session_id="review",vehicle_id=diagnostics["source"]["vehicle_id"],
+                candidate_id=candidate["candidate_id"],registration_revision=diagnostics["registration_revision"],
+                reference_version=diagnostics["reference_version"],source=diagnostics["source"],via=diagnostics["via"])
+
+
 def frozen_anchor_diagnostics(h):
     h.member("A",preview("A",binding("A"),pose(),"symmetric"))
     h.member("A",online=False,binding=None,pose=None)
@@ -385,7 +399,14 @@ def frozen_anchor_diagnostics(h):
     assert registration_from_refs(h,"B")==registration
     view=h.call("/snapshot?layers=refs")[0]["view"]
     assert registration["diagnostics"]["via"]==dict(view["reference_grid_ref"],reference_snapshot=True)
-    print("PASS diagnostic explicitly references the frozen anchor grid while the anchor is offline")
+    candidate=registration["diagnostics"]["candidates"][0]
+    assert candidate["confirmable"]
+    request=candidate_request(registration,candidate)
+    wrong_via=dict(view["reference_grid_ref"])
+    assert h.post("/registrations/confirm",dict(request,via=wrong_via),expect=409)["error"]["code"]=="STALE_CONTEXT"
+    assert registration_from_refs(h,"B")==registration
+    assert h.post("/registrations/confirm",request)["registration"]["status"]=="VALID"
+    print("PASS diagnostic and confirmation use the frozen anchor grid while the anchor is offline")
 
 
 def archive_revocation(h):

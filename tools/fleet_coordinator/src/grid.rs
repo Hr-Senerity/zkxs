@@ -206,10 +206,16 @@ impl Quality {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DiagnosticCandidate {
-    scored_direction: String,
-    score: f64,
-    known_overlap: f64,
-    angle_delta_deg: f64,
+    pub scored_direction: String,
+    pub score: f64,
+    pub known_overlap: f64,
+    pub angle_delta_deg: f64,
+    #[serde(default)]
+    pub candidate_id: Option<String>,
+    #[serde(default)]
+    pub source_to_via: Option<Pose>,
+    #[serde(default)]
+    pub passes_quality: bool,
 }
 
 pub struct MatchReport {
@@ -250,6 +256,26 @@ pub fn align(source: &Grid, target: &Grid, initial: Option<Pose>) -> MatchReport
         (pose, result)
     });
     MatchReport { result, candidates }
+}
+
+pub fn recheck_candidate(source: &Grid, target: &Grid, selected: Pose) -> DirectionalResult {
+    let (pose, quality) = align(source, target, Some(selected)).result?;
+    if !same_local_fit(
+        pose,
+        selected,
+        centroid(&source.walls),
+        source.res.max(target.res),
+    ) {
+        return Err("CANDIDATE_CHANGED");
+    }
+    Ok((pose, quality))
+}
+
+fn same_local_fit(a: Pose, b: Pose, center: Point, resolution: f64) -> bool {
+    let (x, y) = a.apply(center.0, center.1);
+    let (other_x, other_y) = b.apply(center.0, center.1);
+    (x - other_x).hypot(y - other_y) <= 2.0 * resolution
+        && angle(a.yaw_rad - b.yaw_rad).abs() <= 4.0_f64.to_radians()
 }
 
 type DirectionalMatch = Result<(Pose, Quality), &'static str>;
@@ -330,6 +356,9 @@ fn describe_candidates(
             score: q.score,
             known_overlap: q.overlap,
             angle_delta_deg: angle(p.yaw_rad - best.yaw_rad).abs().to_degrees(),
+            candidate_id: Some(uuid::Uuid::new_v4().to_string()),
+            source_to_via: Some(p),
+            passes_quality: meets_gate(q),
         })
         .collect()
 }
@@ -343,12 +372,7 @@ fn select_direction(
     match (forward, reverse) {
         (Err("AMBIGUOUS_MATCH"), _) | (_, Err("AMBIGUOUS_MATCH")) => Err("AMBIGUOUS_MATCH"),
         (Ok((direct, quality)), Ok((inverse, _))) => {
-            let other = inverse.inverse();
-            let (x, y) = direct.apply(center.0, center.1);
-            let (other_x, other_y) = other.apply(center.0, center.1);
-            if (x - other_x).hypot(y - other_y) > 2.0 * resolution
-                || angle(direct.yaw_rad - other.yaw_rad).abs() > 4.0_f64.to_radians()
-            {
+            if !same_local_fit(direct, inverse.inverse(), center, resolution) {
                 return Err("DIRECTION_CONFLICT");
             }
             Ok((direct, quality, "source_to_via"))
@@ -472,6 +496,29 @@ fn align_one_way(source: &Grid, target: &Grid, initial: Option<Pose>) -> Search 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recheck_stays_near_the_selected_centroid_and_direction() {
+        let selected = Pose {
+            yaw_rad: 179.0_f64.to_radians(),
+            ..Pose::default()
+        };
+        let nearby = Pose {
+            yaw_rad: (-179.0_f64).to_radians(),
+            ..selected
+        };
+        let translated = Pose {
+            x_m: 0.21,
+            ..selected
+        };
+        let other_basin = Pose {
+            yaw_rad: 89.0_f64.to_radians(),
+            ..selected
+        };
+        assert!(same_local_fit(selected, nearby, (1.0, 0.0), 0.1));
+        assert!(!same_local_fit(selected, translated, (1.0, 0.0), 0.1));
+        assert!(!same_local_fit(selected, other_basin, (1.0, 0.0), 0.1));
+    }
 
     #[test]
     fn reject_directional_ambiguity_and_conflicts() {
