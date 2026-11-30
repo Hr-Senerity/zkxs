@@ -6,6 +6,7 @@ services:
       context: ./docker/robot_core
       args:
         ROS_BASE_IMAGE: "${ROS_BASE_IMAGE:-ros:jazzy-ros-base-noble}"
+        RUST_BASE_IMAGE: "${RUST_BASE_IMAGE:-rust:1.94.0-bookworm}"
     runtime: runc
     init: true
     command: [sleep, infinity]

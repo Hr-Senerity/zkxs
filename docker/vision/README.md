@@ -20,6 +20,8 @@ Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加�
 
 ## 目标机源检查
 
+联合部署时，`sudo bash scripts/deploy.sh --check` 检查本地基础镜像或远端 ARM64 清单。Docker Hub 不可达时，正式构建会按预检结果使用能访问的 DaoCloud 固定摘要。也可在 `docker/zkxs.env` 指定基础镜像。下列 `export` 用于独立 Compose 构建。
+
 NX 的 Docker Hub 直连失败时，已从 DaoCloud 核对以下两个索引摘要并完整拉取对应的 ARM64 基础镜像。Ubuntu Noble ARM64、ROS Noble 和 Jetson r36.4 软件源可访问。cuBLAS 大包通过 1 MiB HTTP Range 探测。锁定包的版本和 SHA-256 在目标机与 NVIDIA 索引核对，实际构建按清单执行完整下载和校验。
 
 ```bash

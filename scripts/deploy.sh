@@ -26,6 +26,26 @@ case "$#" in
         ;;
     *) exit 2 ;;
 esac
+check_colors=false
+if [[ "$check_only" == true && -t 1 && "${TERM:-}" != dumb && -z "${NO_COLOR:-}" ]]; then
+    check_colors=true
+fi
+report() {
+    local level=$1 color=
+    shift
+    if [[ "$check_colors" == true ]]; then
+        case "$level" in
+            PASS) color=32 ;;
+            INFO) color=97 ;;
+            WARN) color=33 ;;
+        esac
+    fi
+    if [[ -n "$color" ]]; then
+        printf '\033[%sm[%s] %s\033[0m\n' "$color" "$level" "$*"
+    else
+        printf '[%s] %s\n' "$level" "$*"
+    fi
+}
 block() {
     printf '[BLOCK] %s\n' "$*" >&2
     exit 2
@@ -38,17 +58,17 @@ if (( EUID != 0 )) || [[ $(uname -m) != aarch64 || ! -r /etc/nv_tegra_release ]]
 fi
 read -r tegra < /etc/nv_tegra_release
 if [[ "$tegra" =~ ^#[[:space:]]R36[[:space:]] ]] && grep -qx 'VERSION_ID="22.04"' /etc/os-release; then
-    printf '[PASS] ARM64 Jetson Linux R36, Ubuntu 22.04\n'
+    report PASS 'ARM64 Jetson Linux R36, Ubuntu 22.04'
 else
-    printf '[WARN] ARM64 Jetson differs from the validated Jetson Linux R36 / Ubuntu 22.04 baseline.\n'
+    report WARN 'ARM64 Jetson differs from the validated Jetson Linux R36 / Ubuntu 22.04 baseline.'
 fi
 test -r "$settings" || block "Cannot read $settings. Restore it from the checkout."
 if [[ "$mode" == prepare ]]; then
-    printf '[INFO] Edit %s to change the deployment settings. Otherwise use the supplied defaults.\n' "$settings"
+    report INFO "Configuration file: $settings"
 fi
 systemctl is-active --quiet docker.service || block 'Docker service is not active.'
 compose_version=$(docker compose version --short 2>/dev/null) || block 'Docker Compose plugin is unavailable.'
-printf '[PASS] Docker service active and Compose %s available\n' "$compose_version"
+report PASS "Docker service active and Compose $compose_version available"
 
 if [[ "$check_only" == false ]]; then
     exec 9>/run/lock/zkxs-deploy.lock
@@ -65,7 +85,8 @@ compose() {
 
 config=$(mktemp)
 generated_env=$(mktemp)
-trap 'rm -f -- "$config" "$generated_env"' EXIT
+resolved_sources=$(mktemp)
+trap 'rm -f -- "$config" "$generated_env" "$resolved_sources"' EXIT
 if [[ "$mode" == update ]]; then
     test -r "$runtime_env" || block 'Run a full deploy before using --update.'
     env_file=$runtime_env
@@ -79,7 +100,8 @@ compose config --format json >"$config" || block 'Compose configuration could no
 running=$(compose ps --status running -q robot_core) || block 'Could not identify the running Core for this deployment.'
 running_core=()
 if [[ -n "$running" ]]; then mapfile -t running_core <<< "$running"; fi
-python3 "$root/scripts/preflight_deploy.py" "$config" "$build_images" "${running_core[@]}"
+ZKXS_PREFLIGHT_COLOR="$check_colors" \
+    python3 "$root/scripts/preflight_deploy.py" "$config" "$build_images" "${running_core[@]}"
 service_value() {
     python3 -c '
 import json, sys
@@ -99,12 +121,14 @@ deploy_user=$(service_value robot_core ZKXS_DEPLOY_USER)
 vehicle=$(service_value robot_core ZKXS_VEHICLE_ID)
 workspace_git=(runuser -u "$deploy_user" -- git -C "$root")
 if [[ "$check_only" == true ]]; then
-    printf '[INFO] Checkout: %s\n[INFO] User: %s | Vehicle: %s | Gateway: %s | Port: %s\n' \
-        "$root" "$deploy_user" "$vehicle" \
-        "$(service_value robot_core ZKXS_GATEWAY_ADDRESSES)" "$(service_value robot_core ZKXS_GATEWAY_PORT)"
+    report INFO "Checkout: $root"
+    report INFO "User: $deploy_user | Vehicle: $vehicle | Gateway: $(service_value robot_core ZKXS_GATEWAY_ADDRESSES) | Port: $(service_value robot_core ZKXS_GATEWAY_PORT)"
+    if GIT_OPTIONAL_LOCKS=0 "${workspace_git[@]}" diff --quiet HEAD -- docker/zkxs.env; then
+        report WARN 'Using the default configuration file. Edit docker/zkxs.env if these values need changing.'
+    fi
     submodules=$("${workspace_git[@]}" submodule status --recursive) || block 'Could not inspect the Git submodules.'
     if grep -qE '^[-+U]' <<< "$submodules"; then
-        echo '[INFO] Deployment will initialize or update submodules to the commits pinned by this checkout.'
+        report INFO 'Deployment will initialize or update submodules to the commits pinned by this checkout.'
     fi
 fi
 
@@ -130,12 +154,14 @@ if [[ "$mode" == prepare ]]; then
         block 'Stop the old standalone development Compose projects before joint deployment.'
     fi
 fi
+build_roles=()
 for role in robot_core vision; do
     image=$(service_value "$role" image)
     desired=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)
     if [[ "$build_images" == "$role" || "$build_images" == all ||
           ( "$mode" == prepare && -z "$desired" ) ]]; then
-        printf '[PASS] %s image is scheduled to build\n' "$role"
+        build_roles+=("$role")
+        report PASS "$role image is scheduled to build"
         continue
     fi
     [[ -n "$desired" ]] || block "$role image is unavailable. Run a full deploy."
@@ -156,7 +182,13 @@ for role in robot_core vision; do
             block "$role is not running on the configured image and checkout. Run a full deploy."
     fi
 done
-echo '[PASS] Deployment preflight complete.'
+if ((${#build_roles[@]})) || [[ "$check_only" == true ]]; then
+    ZKXS_PREFLIGHT_COLOR="$check_colors" python3 -B "$root/scripts/resolve_docker_sources.py" \
+        "$config" "$resolved_sources" "$check_only" "${build_roles[@]}"
+else
+    report INFO 'Deployment images are present; no base registry access is needed.'
+fi
+report PASS 'Deployment preflight complete.'
 if [[ "$check_only" == true ]]; then exit 0; fi
 "${workspace_git[@]}" submodule update --init --recursive || block 'Could not prepare the pinned Git submodules.'
 
@@ -212,19 +244,20 @@ if [[ "$mode" == prepare ]]; then
     fi
 fi
 
-for role in robot_core vision; do
-    image=$(service_value "$role" image)
+for role in "${build_roles[@]}"; do
     workspace=$(service_value "$role" workspace)
     test -r "$workspace/scripts/build-workspace.sh"
-    if [[ "$build_images" == "$role" || "$build_images" == all ]] ||
-        { [[ "$mode" == prepare ]] && ! docker image inspect "$image" >/dev/null 2>&1; }; then
-        build_args=()
-        if [[ "${ZKXS_COLD_BUILD:-false}" == true ]]; then
-            build_args+=(--no-cache)
-        fi
-        compose build "${build_args[@]}" "$role"
+    build_args=()
+    if [[ "${ZKXS_COLD_BUILD:-false}" == true ]]; then
+        build_args+=(--no-cache)
     fi
-    docker image inspect "$image" >/dev/null
+    while IFS=$'\t' read -r source_role key reference; do
+        if [[ "$source_role" == "$role" ]]; then build_args+=(--build-arg "$key=$reference"); fi
+    done < "$resolved_sources"
+    compose build "${build_args[@]}" "$role"
+done
+for role in robot_core vision; do
+    docker image inspect "$(service_value "$role" image)" >/dev/null
 done
 
 if [[ "$(docker image inspect -f '{{index .Config.Labels "org.zkxs.nav2.source"}}' "$(service_value robot_core image)")" != true ]]; then

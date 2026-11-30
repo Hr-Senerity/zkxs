@@ -11,12 +11,18 @@ import sys
 
 
 GIB = 1024 ** 3
+REPORT_COLORS = {'PASS': 32, 'INFO': 97, 'WARN': 33}
 errors = 0
 
 
 def report(level, message):
     global errors
-    print(f'[{level}] {message}', file=sys.stderr if level == 'BLOCK' else sys.stdout)
+    stream = sys.stderr if level == 'BLOCK' else sys.stdout
+    line = f'[{level}] {message}'
+    color = REPORT_COLORS.get(level)
+    if color and os.environ.get('ZKXS_PREFLIGHT_COLOR') == 'true' and stream.isatty():
+        line = f'\033[{color}m{line}\033[0m'
+    print(line, file=stream)
     errors += level == 'BLOCK'
 
 
