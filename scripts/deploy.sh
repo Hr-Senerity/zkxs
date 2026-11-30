@@ -26,14 +26,14 @@ case "$#" in
         ;;
     *) exit 2 ;;
 esac
-check_colors=false
-if [[ "$check_only" == true && -t 1 && "${TERM:-}" != dumb && -z "${NO_COLOR:-}" ]]; then
-    check_colors=true
+report_colors=false
+if [[ -t 1 && "${TERM:-}" != dumb && -z "${NO_COLOR:-}" ]]; then
+    report_colors=true
 fi
 report() {
     local level=$1 color=
     shift
-    if [[ "$check_colors" == true ]]; then
+    if [[ "$report_colors" == true ]]; then
         case "$level" in
             PASS) color=32 ;;
             INFO) color=97 ;;
@@ -100,7 +100,7 @@ compose config --format json >"$config" || block 'Compose configuration could no
 running=$(compose ps --status running -q robot_core) || block 'Could not identify the running Core for this deployment.'
 running_core=()
 if [[ -n "$running" ]]; then mapfile -t running_core <<< "$running"; fi
-ZKXS_PREFLIGHT_COLOR="$check_colors" \
+ZKXS_PREFLIGHT_COLOR="$report_colors" \
     python3 "$root/scripts/preflight_deploy.py" "$config" "$build_images" "${running_core[@]}"
 service_value() {
     python3 -c '
@@ -120,12 +120,16 @@ print(value)
 deploy_user=$(service_value robot_core ZKXS_DEPLOY_USER)
 vehicle=$(service_value robot_core ZKXS_VEHICLE_ID)
 workspace_git=(runuser -u "$deploy_user" -- git -C "$root")
-if [[ "$check_only" == true ]]; then
+using_defaults=false
+if [[ "$mode" == prepare ]]; then
     report INFO "Checkout: $root"
     report INFO "User: $deploy_user | Vehicle: $vehicle | Gateway: $(service_value robot_core ZKXS_GATEWAY_ADDRESSES) | Port: $(service_value robot_core ZKXS_GATEWAY_PORT)"
     if GIT_OPTIONAL_LOCKS=0 "${workspace_git[@]}" diff --quiet HEAD -- docker/zkxs.env; then
+        using_defaults=true
         report WARN 'Using the default configuration file. Edit docker/zkxs.env if these values need changing.'
     fi
+fi
+if [[ "$check_only" == true ]]; then
     submodules=$("${workspace_git[@]}" submodule status --recursive) || block 'Could not inspect the Git submodules.'
     if grep -qE '^[-+U]' <<< "$submodules"; then
         report INFO 'Deployment will initialize or update submodules to the commits pinned by this checkout.'
@@ -183,13 +187,19 @@ for role in robot_core vision; do
     fi
 done
 if ((${#build_roles[@]})) || [[ "$check_only" == true ]]; then
-    ZKXS_PREFLIGHT_COLOR="$check_colors" python3 -B "$root/scripts/resolve_docker_sources.py" \
+    ZKXS_PREFLIGHT_COLOR="$report_colors" python3 -B "$root/scripts/resolve_docker_sources.py" \
         "$config" "$resolved_sources" "$check_only" "${build_roles[@]}"
 else
     report INFO 'Deployment images are present; no base registry access is needed.'
 fi
 report PASS 'Deployment preflight complete.'
 if [[ "$check_only" == true ]]; then exit 0; fi
+if [[ "$using_defaults" == true ]]; then
+    printf '%s\n' 'Press Enter to deploy with the default configuration (Ctrl+C to cancel).' >&2
+    if ! IFS= read -r confirmation || [[ -n "$confirmation" ]]; then
+        block 'Deployment canceled. The default configuration was not confirmed.'
+    fi
+fi
 "${workspace_git[@]}" submodule update --init --recursive || block 'Could not prepare the pinned Git submodules.'
 
 runtime_assets=(
