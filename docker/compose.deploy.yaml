@@ -42,7 +42,7 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: "${ZKXS_CORE_WORKTREE:?Set ZKXS_CORE_WORKTREE to the robot_core checkout}"
+        source: "${ZKXS_WORKTREE:?Set ZKXS_WORKTREE to the source checkout}"
         target: /workspace/zkxs
         bind:
           create_host_path: false
@@ -60,7 +60,7 @@ services:
       COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/vision/colcon-defaults.yaml
     volumes:
       - type: bind
-        source: "${ZKXS_VISION_WORKTREE:?Set ZKXS_VISION_WORKTREE to the vision checkout}"
+        source: "${ZKXS_WORKTREE:?Set ZKXS_WORKTREE to the source checkout}"
         target: /workspace/zkxs
         bind:
           create_host_path: false

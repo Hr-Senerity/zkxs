@@ -6,7 +6,7 @@
 
 以下独立等待容器供首次构建使用。各自主 launch 安装后，日常常驻由 [双容器 systemd 单元](../../README.md#jetson-双容器部署)统一管理。这两种启动入口使用同一工作树和构建产物，切换时先停止独立实例。
 
-在 NX 以开发用户分别检出 `dev/robot_core` 和 `dev/vision`。本分支使用 `/home/nvidia/zkxs-dev/robot_core`，要求工作树可由容器的 UID/GID `1000:1000` 写入。开发覆盖将整个检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 colcon 模板。DDS 和设备映射沿用基础配置。
+单独调试 Core 时，在 NX 以开发用户检出 `dev/robot_core`，例如 `/home/nvidia/zkxs-dev/robot_core`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖将当前检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 Core 的 colcon 模板。DDS 和设备映射沿用基础配置。双容器联合部署共用主 README 中的 `ZKXS_WORKTREE`。
 
 使用独立的 USB 投影目录和 Compose 项目，便于同时保留其他实例。以下命令假定已有 Jetson 本地镜像，并使用独立的 USB 投影定时器。
 
@@ -72,7 +72,9 @@ Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加�
 
 容器维持非特权、无附加 capabilities 和 `no-new-privileges`。专用目录只包含上述 USB 类设备和基础字符设备，宿主磁盘、板载串口和 CSI 节点不在其中。每个独立部署使用自己的目录及 PTY 实例，`/dev/shm` 由容器使用专用 tmpfs。交互终端使用 `docker compose exec`，启动一次性任务时用 `run -T`。
 
-## NX 部署
+## 旧单容器部署参考
+
+常用 Orin NX 双容器安装、更新和启停从 [仓库部署入口](../../README.md#jetson-双容器部署)开始。以下命令用于旧版独立 core 或隔离设备验证。`zkxs-robot-core.service` 与联合 `zkxs.service` 互斥。联合部署仍使用本目录的 USB 投影服务与定时器。
 
 需要 rootful Docker、Compose v2 和 devtmpfs。将部署仓库放到 root 管理的 `/opt/zkxs`。从该目录运行。已有旧版实例时，在约定的切换窗口停用旧 `zkxs-robot-core-serial.timer` 和 `zkxs-robot-core-usb-camera.timer`，再沿用原 Compose 项目名切换。首次加载 host 网络及设备目录会重建 `robot_core` 一次，之后 USB 插拔仅更新设备目录。
 

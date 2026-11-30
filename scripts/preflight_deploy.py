@@ -125,8 +125,6 @@ def check_configuration(services, running, build_images):
 
     roles = ('robot_core', 'vision')
     worktrees = {role: check_worktree(role, services[role], user) for role in roles}
-    if len(set(worktrees.values())) != len(roles):
-        raise ValueError('Core and Vision require separate checkouts.')
     info = json.loads(command('docker', 'info', '--format', '{{json .}}'))
     if not info.get('Runtimes', {}).get('nvidia'):
         report('BLOCK', 'Docker has no NVIDIA runtime. Install/configure NVIDIA Container Toolkit.')
