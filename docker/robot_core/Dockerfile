@@ -1,5 +1,6 @@
 ARG ROS_BASE_IMAGE=ros:jazzy-ros-base-noble
-FROM rust:1.94.0-bookworm AS rust_toolchain
+ARG RUST_BASE_IMAGE=rust:1.94.0-bookworm
+FROM ${RUST_BASE_IMAGE} AS rust_toolchain
 FROM ${ROS_BASE_IMAGE}
 LABEL org.zkxs.nav2.source="true"
 
