@@ -330,7 +330,8 @@ for role in robot_core vision; do
         echo "$role is not running on the configured image. Run a full deploy." >&2
         exit 1
     else
-        compose run --rm --no-deps --pull never --entrypoint /bin/bash "$role" \
+        # The Core projects /dev read-only, so runc cannot mount a TTY console there.
+        compose run -T --rm --no-deps --pull never --entrypoint /bin/bash "$role" \
             /workspace/zkxs/scripts/build-workspace.sh "$role"
     fi
 done
