@@ -22,6 +22,8 @@ zkxs/
 
 `main` 为集成主分支。`dev/robot_core` 用于车载运行栈开发，`dev/vision` 用于视觉开发。两个开发分支从同一 `main` 基线开始。
 
+车端网关提供本车地图、位姿、状态和任务接口，各车独立执行导航和底盘控制。车队协调器的源码、测试和协议由 [zkxs-app](https://github.com/Hr-Senerity/zkxs-app/tree/dev/computer/tools/fleet_coordinator) 维护，随 Windows App 构建。
+
 ## ROS 2 开发构建
 
 每个容器的开发构建模板放在自己的 Docker 配置目录。构建 `robot_core` 前先初始化 [Orbbec 源码子模块](docker/robot_core/README.md)。在各自的开发容器中，从仓库根目录运行相应命令：
