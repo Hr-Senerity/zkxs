@@ -21,7 +21,7 @@ zkxs/
    └─ ai-model/      AI 模型及其说明
 ```
 
-`main` 为集成主分支。`dev/robot_core` 用于车载运行栈开发，`dev/vision` 用于视觉开发。两个开发分支从同一 `main` 基线开始。
+`main` 为集成和双容器部署分支。单独开发或部署某个角色时，按 [dev/robot_core 的说明](https://github.com/Hr-Senerity/zkxs/blob/dev/robot_core/README.md) 或 [dev/vision 的说明](https://github.com/Hr-Senerity/zkxs/blob/dev/vision/README.md) 操作。
 
 车端网关提供本车配对、地图、位姿、状态、媒体和任务接口，各车独立执行导航和底盘控制。车队任务到达网关时，仍由网关核对车队上下文、本车地图绑定、控制租约及安全门控。网关接收有权限的写端发布的会话镜像，并向获授权终端提供只读视图。车队协调器的源码、协议、回归及构建入口已迁至 `zkxs-app/tools/fleet_coordinator/`。Windows App 构建时打包本机协调器，跨终端共享车队时也从 App 仓构建独立 HTTPS 协调服务。 [协调器源码与部署](https://github.com/Hr-Senerity/zkxs-app/tree/dev/computer/tools/fleet_coordinator)
 
@@ -40,7 +40,7 @@ COLCON_DEFAULTS_FILE="$PWD/docker/vision/colcon-defaults.yaml" colcon build
 
 ### 部署前检查
 
-在 Jetson Orin NX 上安装 Docker Engine、Docker Compose 插件和 NVIDIA Container Toolkit。配好下一节的 `/etc/zkxs/robot-core.env` 后，在部署用的检出目录从宿主执行共用只读预检。
+在 Jetson Orin NX 上安装 Docker Engine、Docker Compose 插件和 NVIDIA Container Toolkit。以普通部署用户检出仓库，在检出目录运行只读预检。
 
 ```bash
 sudo bash scripts/deploy.sh --check
@@ -57,41 +57,37 @@ ip -br -4 addr show up
 sudo ss -ltn
 ```
 
-预检解析两角色 Compose，核对 Jetson 平台、Docker、镜像与挂载工作树所需条件，以及网关地址和端口。R36／Ubuntu 22.04 是已验证的宿主基线。使用自动发现时，宿主需要 Avahi 和 Python D-Bus 模块。
+预检显示配置文件和将采用的用户、车号、网关地址与端口，并检查 Jetson 平台、容器运行时、磁盘、端口和子模块状态。缺失或未对齐的子模块由正式部署准备。R36／Ubuntu 22.04 是已验证的宿主基线。使用自动发现时，宿主需要 Avahi 和 Python D-Bus 模块。
 
 ### 配置单局域网
 
-Windows App 和 Jetson 接入同一局域网即可。同一个车端 HTTPS 网关提供状态、地图、媒体和控制接口。联合部署只检出一份源码，在 root 管理的 `/etc/zkxs/robot-core.env` 中用 `ZKXS_WORKTREE` 指向 Git 检出根目录。Compose 把这份源码挂进两个容器，Core 和 Vision 各自使用本角色的 `colcon-defaults.yaml`、`build`、`install` 和 `log` 子目录。发布版从 `main` 的集成版本标签检出。
+Windows App 和 Jetson 接入同一局域网即可。部署脚本将自身所在的 Git 检出根目录设为 `ZKXS_WORKTREE`，Core 和 Vision 共用这份源码，各自使用本角色的 `colcon-defaults.yaml`、`build`、`install` 和 `log` 子目录。
 
-```ini
-ROBOT_COMPOSE_PROJECT=zkxs
-ZKXS_WORKTREE=/home/nvidia/zkxs
-ROBOT_USB_DEV_DIR=/dev/zkxs-robot-core-dev
-ZKXS_DEPLOY_USER=nvidia
-ZKXS_VEHICLE_ID=zkxs-001
-ZKXS_GATEWAY_ADDRESSES=auto
-ZKXS_GATEWAY_PORT=8443
-```
+用户可编辑的配置在 [docker/zkxs.env](docker/zkxs.env)。默认用户为 `nvidia`，车号为 `zkxs-001`，网关自动选址，HTTPS 端口为 `8443`。部署用户不同或部署多辆车时，分别填写实际用户和唯一车号。正式部署会生成 `/etc/zkxs/robot-core.env` 供宿主服务读取。
 
-默认 `auto` 同时监听本机回环和符合条件的物理有线／无线接口 IPv4。可用 `ZKXS_GATEWAY_INTERFACES` 限定接口。运行中网关随接口地址变化更新监听，发现服务按实际可用地址公告或撤回。需要固定监听时，可把 `ZKXS_GATEWAY_ADDRESSES` 改成逗号分隔的实际宿主 IPv4。`127.0.0.1` 只用于 Jetson 本机验证。更改显式环境配置时，先让车辆停稳并释放租约，再运行 `sudo bash scripts/start.sh` 让 Compose 应用配置。更改网关端口后同时更新发现服务，运行 `sudo systemctl restart zkxs-discovery.service`。保留原车号和身份目录可沿用原配对。
+默认 `auto` 同时监听本机回环和符合条件的物理有线／无线接口 IPv4。可用 `ZKXS_GATEWAY_INTERFACES` 限定接口。运行中网关随接口地址变化更新监听，发现服务按实际可用地址公告或撤回。需要固定监听时，可把 `ZKXS_GATEWAY_ADDRESSES` 改成逗号分隔的实际宿主 IPv4。`127.0.0.1` 只用于 Jetson 本机验证。修改配置后，停稳并释放租约，再运行 `deploy.sh` 和 `start.sh` 应用配置。保留原车号和身份目录可沿用原配对。
 
 部署用户的 `~/connect/<vehicle_id>/` 保留该车证书、私钥、授权库与 `配对码.txt`。首次可提前放入同目录下仅本人可读的 `预设配对码.txt`。重复部署沿用已有值，构建输出不会显示配对码。手动配置过旧身份目录时设置 `ZKXS_GATEWAY_LEGACY_DIR`。迁移前停止旧网关写入，部署会拒绝复制仍在使用的旧库。
 
 ### 安装与更新
 
-首次部署在 Jetson 的检出目录执行。配置好环境文件后初始化子模块，运行预检和部署。默认安装会构建缺失镜像。
+首次在 Jetson 上检出所需分支或发布标签。进入检出目录运行预检，按提示修改配置，或者直接使用默认值。正式部署会以配置的部署用户初始化子模块及其嵌套依赖，并构建缺失的镜像。
 
 ```bash
-git submodule update --init --recursive -- model/drivers/OrbbecSDK_ROS2 model/planning/navigation2
-git submodule update --init -- model/localization/mola
+git clone --branch main --single-branch https://github.com/Hr-Senerity/zkxs.git ~/zkxs
+cd ~/zkxs
 sudo bash scripts/deploy.sh --check
-sudo bash scripts/deploy.sh
-sudo bash scripts/start.sh
+```
+
+预检通过后安装并启动。
+
+```bash
+sudo bash scripts/deploy.sh && sudo bash scripts/start.sh
 ```
 
 已有旧 core 镜像需要迁移，或 core 镜像定义有改动时，用 `sudo bash scripts/deploy.sh --build-images robot_core` 替代默认安装命令。只构建 vision 用 `--build-images vision`，两者都构建用 `--build-images all`。
 
-仅更新业务源码时，先更新当前检出及该版本固定的子模块，再运行以下命令。
+仅更新业务源码时，先更新当前检出，再运行以下命令。`--update` 同步该版本固定的子模块并沿用已安装的配置。
 
 ```bash
 sudo bash scripts/deploy.sh --update
@@ -120,3 +116,7 @@ sudo bash scripts/start.sh --reload all
 | 平时开发与原生依赖 | 各角色目录的 `Dockerfile`、`compose.dev.yaml` 和 `colcon-defaults.yaml` 用于构建、开发容器和分角色 colcon。core 部署构建还调用 [build-mola.sh](docker/robot_core/build-mola.sh)，读取同目录的锁文件和补丁。vision Dockerfile 读取 `jetson-runtime.sha256` 校验 NVIDIA 运行库。 [Core 开发](docker/robot_core/README.md#jetson-开发容器) · [Vision 开发](docker/vision/README.md) |
 | 可选宿主设备设置 | 联合部署默认使用 [USB 投影服务和定时器](docker/robot_core/deploy/)。只有需要固定底盘节点或给指定相机开 USB 总线权限时才填 `ROBOT_STM32_BY_ID` 或 `ROBOT_ORBBEC_SERIAL`／`ROBOT_USB_USER_GID`。 [设备范围与权限](docker/robot_core/README.md#usb-设备) |
 | 兼容与历史入口 | `docker/deploy.sh install` 和 `--build` 是旧命令转发。两个 `compose.host.yaml` 保留给旧命令，默认 Compose 已使用 host 网络。旧单容器 `zkxs-robot-core.service` 与联合 `zkxs.service` 互斥。 [旧单容器路径](docker/robot_core/README.md#旧单容器部署参考) |
+
+## 分支合并
+
+根 `README.md` 随分支独立维护。合入开发代码时，在接收分支运行 `bash scripts/merge-code.sh dev/robot_core` 或 `bash scripts/merge-code.sh dev/vision`。脚本保留接收分支的根 README，其他冲突处理后再执行 `git commit`。
