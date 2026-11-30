@@ -32,7 +32,7 @@
 
 ## 独立启用
 
-这里的 YAML 地址和手工发现命令供网关独立调试。Orin NX 联合部署从 [仓库部署入口](../../../README.md#jetson-双容器部署)开始，默认使用 `auto` 和 `zkxs-discovery.service`，由实际监听地址驱动发现。
+这里的 YAML 地址和手工发现命令供网关独立调试。Orin NX 联合部署从 [main 部署入口](https://github.com/Hr-Senerity/zkxs/blob/main/README.md#jetson-双容器部署)开始，默认使用 `auto` 和 `zkxs-discovery.service`，由实际监听地址驱动发现。
 
 1. 为容器用户准备 owner-only 身份目录，放置车辆 `certificate.pem` 和 `private-key.pem`，私钥权限 `0600`。正式证书、私钥、配对凭据和 SQLite 状态留在车端。默认 `/workspace/zkxs/maps/vehicle_gateway` 已被 Git 忽略。证书或车号变化会拒绝复用原数据库，需要现场重新建立信任。
 2. 在已有 core 环境加载 `install/robot_core/local_setup.bash`。启动 `ros2 launch zkxs_vehicle_gateway gateway.launch.py params_file:=/path/to/gateway.yaml`。默认只监听回环。部署 LAN 时在 `bind_addresses` 明确填写同一台 NX 的各个入口，保证 Avahi 广播接口与 HTTPS 可达入口一致。

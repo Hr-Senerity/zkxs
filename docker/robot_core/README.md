@@ -4,9 +4,9 @@
 
 ## Jetson 开发容器
 
-以下独立等待容器供首次构建使用。各自主 launch 安装后，日常常驻由 [双容器 systemd 单元](../../README.md#jetson-双容器部署)统一管理。这两种启动入口使用同一工作树和构建产物，切换时先停止独立实例。
+以下独立等待容器供首次构建使用。联合部署的日常常驻由 [main 的双容器 systemd 单元](https://github.com/Hr-Senerity/zkxs/blob/main/README.md#jetson-双容器部署)统一管理。使用同一工作树切换启动方式时，先停止独立实例。
 
-单独调试 Core 时，在 NX 以开发用户检出 `dev/robot_core`，例如 `/home/nvidia/zkxs-dev/robot_core`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖将当前检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 Core 的 colcon 模板。DDS 和设备映射沿用基础配置。双容器联合部署共用主 README 中的 `ZKXS_WORKTREE`。
+单独调试 Core 时，在 NX 以开发用户检出 `dev/robot_core`，例如 `/home/nvidia/zkxs-dev/robot_core`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖将当前检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 Core 的 colcon 模板。DDS 和设备映射沿用基础配置。
 
 使用独立的 USB 投影目录和 Compose 项目，便于同时保留其他实例。以下命令假定已有 Jetson 本地镜像，并使用独立的 USB 投影定时器。
 
@@ -49,7 +49,7 @@ COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
 
 ## Orbbec 设备权限与恢复
 
-在 `/etc/zkxs/robot-core.env` 设置 `ROBOT_ORBBEC_SERIAL` 为实际 Gemini 345Lg 的 USB 序列号，`ROBOT_USB_USER_GID` 为宿主设备组的数字 GID（NX 上核对 `getent group plugdev`，默认 46）。既有 USB 投影服务仅对 `2bc5:0813` 且序列匹配的 USB 总线字符设备更新设备组和 `0660` 权限，重新枚举后亦如此。V4L2 节点和其他 USB 设备沿用原权限。
+联合部署时，在 [docker/zkxs.env](../zkxs.env) 设置 `ROBOT_ORBBEC_SERIAL` 为实际 Gemini 345Lg 的 USB 序列号，`ROBOT_USB_USER_GID` 为宿主设备组的数字 GID（NX 上核对 `getent group plugdev`，默认 46）。重新部署后，USB 投影服务仅对 `2bc5:0813` 且序列匹配的 USB 总线字符设备更新设备组和 `0660` 权限，重新枚举后亦如此。V4L2 节点和其他 USB 设备沿用原权限。
 
 core 主 launch 只待命。调试相机时，在 core 容器内加载 `/workspace/zkxs/install/robot_core/setup.bash` 后，运行 `ros2 launch track_launch orbbec.launch.py`。独立入口使用 V4L2，保留 `/camera` 命名空间。子进程退出时独立入口最多重试两次，每次间隔两秒。用 Ctrl+C 停止独立入口。验证恢复时，订阅彩色和深度话题确认收到新帧。 [相机启动参数](../../model/launch/track_launch/README.md)
 
@@ -74,7 +74,7 @@ Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加�
 
 ## 旧单容器部署参考
 
-常用 Orin NX 双容器安装、更新和启停从 [仓库部署入口](../../README.md#jetson-双容器部署)开始。以下命令用于旧版独立 core 或隔离设备验证。`zkxs-robot-core.service` 与联合 `zkxs.service` 互斥。联合部署仍使用本目录的 USB 投影服务与定时器。
+常用 Orin NX 双容器安装、更新和启停从 [main 部署入口](https://github.com/Hr-Senerity/zkxs/blob/main/README.md#jetson-双容器部署)开始。以下命令用于旧版独立 core 或隔离设备验证。`zkxs-robot-core.service` 与联合 `zkxs.service` 互斥。联合部署仍使用本目录的 USB 投影服务与定时器。
 
 需要 rootful Docker、Compose v2 和 devtmpfs。将部署仓库放到 root 管理的 `/opt/zkxs`。从该目录运行。已有旧版实例时，在约定的切换窗口停用旧 `zkxs-robot-core-serial.timer` 和 `zkxs-robot-core-usb-camera.timer`，再沿用原 Compose 项目名切换。首次加载 host 网络及设备目录会重建 `robot_core` 一次，之后 USB 插拔仅更新设备目录。
 

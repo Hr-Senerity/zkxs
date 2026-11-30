@@ -3,7 +3,8 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 runtime=/opt/zkxs
-env_file=/etc/zkxs/robot-core.env
+settings="$root/docker/zkxs.env"
+runtime_env=/etc/zkxs/robot-core.env
 connect_env=/etc/zkxs/connect-runtime.env
 mode=prepare
 build_images=none
@@ -41,7 +42,10 @@ if [[ "$tegra" =~ ^#[[:space:]]R36[[:space:]] ]] && grep -qx 'VERSION_ID="22.04"
 else
     printf '[WARN] ARM64 Jetson differs from the validated Jetson Linux R36 / Ubuntu 22.04 baseline.\n'
 fi
-test -r "$env_file" || block "Configure $env_file before deployment."
+test -r "$settings" || block "Cannot read $settings. Restore it from the checkout."
+if [[ "$mode" == prepare ]]; then
+    printf '[INFO] Edit %s to change the deployment settings. Otherwise use the supplied defaults.\n' "$settings"
+fi
 systemctl is-active --quiet docker.service || block 'Docker service is not active.'
 compose_version=$(docker compose version --short 2>/dev/null) || block 'Docker Compose plugin is unavailable.'
 printf '[PASS] Docker service active and Compose %s available\n' "$compose_version"
@@ -54,13 +58,23 @@ fi
 compose() {
     local files=(--env-file "$env_file")
     [[ ! -r "$connect_env" ]] || files+=(--env-file "$connect_env")
-    docker compose --project-directory "$root" "${files[@]}" \
+    ZKXS_WORKTREE="$root" docker compose --project-directory "$root" "${files[@]}" \
         -f "$root/docker/robot_core/compose.yaml" -f "$root/docker/vision/compose.yaml" \
         -f "$root/docker/compose.deploy.yaml" "$@"
 }
 
 config=$(mktemp)
-trap 'rm -f -- "$config"' EXIT
+generated_env=$(mktemp)
+trap 'rm -f -- "$config" "$generated_env"' EXIT
+if [[ "$mode" == update ]]; then
+    test -r "$runtime_env" || block 'Run a full deploy before using --update.'
+    env_file=$runtime_env
+else
+    env_file=$generated_env
+    [[ "$root" != *$'\n'* && "$root" != *$'\r'* ]] || block 'The checkout path must fit on one line.'
+    cat -- "$settings" >"$env_file"
+    printf "\nZKXS_WORKTREE='%s'\n" "${root//\'/\\\'}" >>"$env_file"
+fi
 compose config --format json >"$config" || block 'Compose configuration could not be resolved.'
 running=$(compose ps --status running -q robot_core) || block 'Could not identify the running Core for this deployment.'
 running_core=()
@@ -80,6 +94,19 @@ else:
 print(value)
 ' "$config" "$1" "$2"
 }
+
+deploy_user=$(service_value robot_core ZKXS_DEPLOY_USER)
+vehicle=$(service_value robot_core ZKXS_VEHICLE_ID)
+workspace_git=(runuser -u "$deploy_user" -- git -C "$root")
+if [[ "$check_only" == true ]]; then
+    printf '[INFO] Checkout: %s\n[INFO] User: %s | Vehicle: %s | Gateway: %s | Port: %s\n' \
+        "$root" "$deploy_user" "$vehicle" \
+        "$(service_value robot_core ZKXS_GATEWAY_ADDRESSES)" "$(service_value robot_core ZKXS_GATEWAY_PORT)"
+    submodules=$("${workspace_git[@]}" submodule status --recursive) || block 'Could not inspect the Git submodules.'
+    if grep -qE '^[-+U]' <<< "$submodules"; then
+        echo '[INFO] Deployment will initialize or update submodules to the commits pinned by this checkout.'
+    fi
+fi
 
 image_inputs() {
     local role=$1
@@ -131,6 +158,7 @@ for role in robot_core vision; do
 done
 echo '[PASS] Deployment preflight complete.'
 if [[ "$check_only" == true ]]; then exit 0; fi
+"${workspace_git[@]}" submodule update --init --recursive || block 'Could not prepare the pinned Git submodules.'
 
 runtime_assets=(
     config/fastdds/profiles.xml docker/deploy.sh docker/compose.deploy.yaml
@@ -143,12 +171,14 @@ runtime_assets=(
 units=(zkxs.service zkxs-discovery.service zkxs-nx-resources.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer)
 discovery_changed=false
 if [[ "$mode" == prepare ]]; then
-    if ! cmp -s "$root/docker/zkxs-discovery.service" /etc/systemd/system/zkxs-discovery.service; then
+    if ! cmp -s "$root/docker/zkxs-discovery.service" /etc/systemd/system/zkxs-discovery.service ||
+       ! cmp -s "$env_file" "$runtime_env"; then
         discovery_changed=true
     fi
     install -d -m 0700 /var/backups/zkxs
     backup=$(mktemp -d /var/backups/zkxs/deploy.XXXXXX)
-    paths=(etc/zkxs/robot-core.env)
+    paths=()
+    [[ ! -r "$runtime_env" ]] || paths+=("${runtime_env#/}")
     [[ ! -r "$connect_env" ]] || paths+=(etc/zkxs/connect-runtime.env)
     [[ ! -x "$runtime/bin/nx_resource_sampler" ]] || paths+=(opt/zkxs/bin/nx_resource_sampler)
     for asset in "${runtime_assets[@]}"; do
@@ -160,7 +190,7 @@ if [[ "$mode" == prepare ]]; then
     for role in robot_core vision; do
         [[ ! -e "$runtime/.image-inputs-$role" ]] || paths+=("opt/zkxs/.image-inputs-$role")
     done
-    tar -C / -cf "$backup/runtime.tar" "${paths[@]}"
+    if ((${#paths[@]})); then tar -C / -cf "$backup/runtime.tar" "${paths[@]}"; fi
     for role in robot_core vision; do
         image=$(service_value "$role" image)
         running=$(compose ps --status running -q "$role")
@@ -175,7 +205,11 @@ if [[ "$mode" == prepare ]]; then
             printf '%s %s %s\n' "$role" "$image" "$rollback" >> "$backup/images.txt"
         fi
     done
-    echo "Previous settings and image tags saved in $backup"
+    if [[ -f "$backup/runtime.tar" || -f "$backup/images.txt" ]]; then
+        echo "Previous settings and image tags saved in $backup"
+    else
+        rmdir -- "$backup"
+    fi
 fi
 
 for role in robot_core vision; do
@@ -198,8 +232,6 @@ if [[ "$(docker image inspect -f '{{index .Config.Labels "org.zkxs.nav2.source"}
     exit 1
 fi
 
-deploy_user=$(service_value robot_core ZKXS_DEPLOY_USER)
-vehicle=$(service_value robot_core ZKXS_VEHICLE_ID)
 if [[ ! "$deploy_user" =~ ^[a-z_][a-z0-9_-]*$ || ! "$vehicle" =~ ^[A-Za-z0-9_.-]{1,64}$ ||
       "$vehicle" == . || "$vehicle" == .. ]]; then
     echo 'Invalid deployment user or vehicle ID.' >&2
@@ -220,6 +252,12 @@ else
     connect+=(--legacy-dir "$legacy")
 fi
 "${connect[@]}" init
+if [[ "$mode" == prepare ]]; then
+    install -d -m 0755 /etc/zkxs
+    runtime_tmp=$(mktemp /etc/zkxs/robot-core.XXXXXX)
+    install -m 0644 "$env_file" "$runtime_tmp"
+    mv -f -- "$runtime_tmp" "$runtime_env"
+fi
 connect_tmp=$(mktemp /etc/zkxs/connect-runtime.XXXXXX)
 printf 'ZKXS_CONNECT_HOST_DIR=%s/connect/%s\nZKXS_CONNECT_UID=%s\nZKXS_CONNECT_GID=%s\n' \
     "$deploy_home" "$vehicle" "$deploy_uid" "$deploy_gid" >"$connect_tmp"
