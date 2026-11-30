@@ -59,6 +59,8 @@ sudo ss -ltn
 
 预检显示配置文件和将采用的用户、车号、网关地址与端口，并检查 Jetson 平台、容器运行时、磁盘、端口和子模块状态。缺失或未对齐的子模块由正式部署准备。R36／Ubuntu 22.04 是已验证的宿主基线。使用自动发现时，宿主需要 Avahi 和 Python D-Bus 模块。
 
+预检还检查 ROS、Ubuntu 和 Rust 基础镜像的 ARM64 版本。配置的源不可达时，脚本会探测两个 DaoCloud 备用地址，并以黄色 `WARN` 显示可用结果。正式构建使用选中的固定镜像摘要。可在 `docker/zkxs.env` 手动设置 `ROS_BASE_IMAGE`、`UBUNTU_BASE_IMAGE` 或 `RUST_BASE_IMAGE`。
+
 ### 配置单局域网
 
 Windows App 和 Jetson 接入同一局域网即可。部署脚本将自身所在的 Git 检出根目录设为 `ZKXS_WORKTREE`，Core 和 Vision 共用这份源码，各自使用本角色的 `colcon-defaults.yaml`、`build`、`install` 和 `log` 子目录。
@@ -79,13 +81,20 @@ cd ~/zkxs
 sudo bash scripts/deploy.sh --check
 ```
 
+已有 `~/zkxs` 检出时，更新原目录后重新预检。
+
+```bash
+cd ~/zkxs
+git switch main && git pull --ff-only origin main && sudo bash scripts/deploy.sh --check
+```
+
 预检通过后安装并启动。
 
 ```bash
 sudo bash scripts/deploy.sh && sudo bash scripts/start.sh
 ```
 
-已有旧 core 镜像需要迁移，或 core 镜像定义有改动时，用 `sudo bash scripts/deploy.sh --build-images robot_core` 替代默认安装命令。只构建 vision 用 `--build-images vision`，两者都构建用 `--build-images all`。
+已有旧 core 镜像需要迁移，或预检提示 core 镜像定义有改动时，用 `sudo bash scripts/deploy.sh --build-images robot_core` 替代默认安装命令。需要重建 vision 时用 `--build-images vision`，两者都重建用 `--build-images all`。等待部署成功后再运行 `sudo bash scripts/start.sh`。
 
 仅更新业务源码时，先更新当前检出，再运行以下命令。`--update` 同步该版本固定的子模块并沿用已安装的配置。
 
@@ -110,7 +119,7 @@ sudo bash scripts/start.sh --reload all
 
 | 用途 | 从哪里进入 |
 | --- | --- |
-| Orin NX 安装、更新和构建镜像 | 宿主从 core 检出运行 [scripts/deploy.sh](scripts/deploy.sh)。`--check` 调用 [preflight_deploy.py](scripts/preflight_deploy.py) 做共用预检。安装准备运行文件及 systemd 单元，并在对应容器中调用 [build-workspace.sh](scripts/build-workspace.sh) 构建各自安装目录。 |
+| Orin NX 安装、更新和构建镜像 | 宿主从 main 检出运行 [scripts/deploy.sh](scripts/deploy.sh)。`--check` 调用 [preflight_deploy.py](scripts/preflight_deploy.py) 检查宿主，调用 [resolve_docker_sources.py](scripts/resolve_docker_sources.py) 检查基础镜像。安装准备运行文件及 systemd 单元，并在对应容器中调用 [build-workspace.sh](scripts/build-workspace.sh) 构建各自安装目录。 |
 | 日常启停与配对 | [scripts/start.sh](scripts/start.sh) 启动 [zkxs.service](docker/zkxs.service) 并对齐 Compose，`--reload` 显式重启选定角色。停机用 `systemctl stop zkxs.service`。桌面「车辆连接管理」或已安装的 [connect.sh](scripts/connect.sh) 访问 [connect_identity.py](scripts/connect_identity.py)，使用部署用户的本车身份与授权库。 |
 | 内部运行链 | `zkxs.service` 调用已安装的 [docker/deploy.sh](docker/deploy.sh)，合并两个角色的 `compose.yaml` 和 [compose.deploy.yaml](docker/compose.deploy.yaml)。容器内 [run-launch.sh](docker/run-launch.sh) 加载 Jazzy 和本角色安装目录，再启动 `track_launch`。发现及 NX 指标分别由 [zkxs-discovery.service](docker/zkxs-discovery.service) 和 [zkxs-nx-resources.service](docker/zkxs-nx-resources.service) 管理。 |
 | 平时开发与原生依赖 | 各角色目录的 `Dockerfile`、`compose.dev.yaml` 和 `colcon-defaults.yaml` 用于构建、开发容器和分角色 colcon。core 部署构建还调用 [build-mola.sh](docker/robot_core/build-mola.sh)，读取同目录的锁文件和补丁。vision Dockerfile 读取 `jetson-runtime.sha256` 校验 NVIDIA 运行库。 [Core 开发](docker/robot_core/README.md#jetson-开发容器) · [Vision 开发](docker/vision/README.md) |
