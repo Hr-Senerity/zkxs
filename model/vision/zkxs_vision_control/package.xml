@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>zkxs_vision_control</name>
+  <version>0.1.0</version>
+  <description>Exclusive marker docking and QR following for the Vision role.</description>
+  <maintainer email="dev@zkxs.local">zkxs developers</maintainer>
+  <license>LicenseRef-zkxs</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>cv_bridge</depend>
+  <depend>geometry_msgs</depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>tf2_ros</depend>
+  <depend>zkxs_task_executor</depend>
+  <depend>zkxs_velocity_arbiter</depend>
+  <depend>libopencv-dev</depend>
+  <depend>libapriltag-dev</depend>
+  <depend>libzxing-dev</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

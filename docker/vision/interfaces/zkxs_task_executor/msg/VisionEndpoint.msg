@@ -1,0 +1,11 @@
+uint8 STOPPED=0
+uint8 READY=1
+uint8 FAILED=2
+builtin_interfaces/Time stamp
+string vehicle_id
+string endpoint_id
+string controller_id
+uint64 generation
+uint32 vision_id
+uint8 status
+uint32[] available_vision_ids

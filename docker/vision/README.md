@@ -18,6 +18,32 @@ docker compose --project-directory . -f docker/vision/compose.yaml run --rm visi
 
 Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加载配置。两个容器从同一工作树启动时共用这份文件。若从不同检出目录启动，用同一个绝对目录设置 `ZKXS_FASTDDS_CONFIG_DIR`，该目录须包含 `profiles.xml`。已有容器首次接入挂载需重建一次。之后在宿主编辑 XML，重启相关 ROS 2 进程即可，无需重建容器或镜像。
 
+## P2 标记控制
+
+- 正式 Vision launch 启动 `zkxs_vision_control`，初始待命。只有选定功能后订阅彩色、对齐深度和同戳彩色内参，停止后释放订阅。Core 的 Task 负责既有启停和速度源授权，Vision 只发布既有端点状态和 `/vision/cmd_vel`。Vision 角色单独生成 `2c44995` 的 `VisionCommand` 与 `VisionEndpoint`，构建范围不包含 Nav2 或 MOLA。
+- `ZKXS_VEHICLE_ID` 与 Core 使用同一值。功能 1 是 AprilTag 36h11 一次对正，给 `ZKXS_APRILTAG_SIDE_M` 填实测黑边外缘的边长（米）后才声明可用。功能 2 是 QR 定距跟随，`ZKXS_QR_SIDE_M` 可选，按码区边长填写，零表示只用对齐深度。停车／跟随距离默认 0.60 m。配置可在联合部署的 `docker/zkxs.env` 或独立 Compose 环境中传入。
+- AprilTag 到位且确认停稳后锁存零速，既有端点仍报告 `READY`。QR 到距零速并持续观察同一内容。两项均在 Vision 内完成锁定、丢标停车和原目标重锁。跟踪细分状态与识别内容留在 Vision 内。
+
+本机隔离验证用 `ros:jazzy-ros-base-noble`。安装 `libopencv-dev libapriltag-dev libzxing-dev ros-jazzy-cv-bridge ros-jazzy-tf2-ros ros-jazzy-ament-cmake-gtest`。源码从同一工作树只读挂载到 `/src`，在空的可写目录执行以下命令。
+
+```bash
+source /opt/ros/jazzy/setup.bash
+export COLCON_DEFAULTS_FILE=/src/docker/vision/colcon-defaults.yaml
+colcon build --base-paths /src/model/vision /src/model/launch/track_launch \
+  /src/model/control/zkxs_velocity_arbiter /src/docker/vision/interfaces \
+  --cmake-args -DBUILD_TESTING=ON
+ctest --test-dir build/vision/zkxs_vision_control --output-on-failure
+```
+
+ROS 隔离脚本接受两个安装环境。Core 对照组在单独前缀编译原 `2c44995` 的 `zkxs_task_executor`、`zkxs_velocity_arbiter` 和构建依赖 `mola_msgs`、`zkxs_mola_grid`。从 Jazzy 软件源安装 `ros-jazzy-nav2-msgs ros-jazzy-map-msgs ros-jazzy-mrpt-msgs ros-jazzy-yaml-cpp-vendor`，另安装 `nlohmann-json3-dev libyaml-cpp-dev libssl-dev`。以这四个源码包为唯一扫描范围，执行 `colcon build --packages-up-to zkxs_task_executor --cmake-args -DBUILD_TESTING=OFF`。
+
+脚本用模拟租约、底盘反馈和合成 RGB-D 驱动实际 Task、仲裁器和正式 Vision 入口。只在专用容器或隔离 ROS 域中运行。两个角色在各自的进程中加载安装环境。
+
+```bash
+bash /src/model/vision/zkxs_vision_control/test/run_ros_isolation.sh \
+  "$PWD/install/vision/setup.bash" /path/to/core/install/setup.bash
+```
+
 ## 目标机源检查
 
 联合部署时，`sudo bash scripts/deploy.sh --check` 检查本地基础镜像或远端 ARM64 清单。Docker Hub 不可达时，正式构建会按预检结果使用能访问的 DaoCloud 固定摘要。也可在 `docker/zkxs.env` 指定基础镜像。下列 `export` 用于独立 Compose 构建。

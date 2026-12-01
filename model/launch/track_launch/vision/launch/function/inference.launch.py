@@ -1,25 +1,27 @@
-import asyncio
-
 from launch import LaunchDescription
-from launch.actions import LogInfo, OpaqueFunction, RegisterEventHandler
-from launch.event_handlers import OnShutdown
-
-
-def start_vision(context):
-    # Future inference actions belong here, gated by fresh RGB and depth.
-    # With no inference node installed, the launch service itself stays in standby.
-    pending = asyncio.get_running_loop().create_future()
-    context.add_completion_future(pending)
-
-    def stop(_context):
-        if not pending.done():
-            pending.set_result(None)
-
-    return [
-        RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=stop)])),
-        LogInfo(msg="vision standby: no AI node configured; waiting for shutdown"),
-    ]
+from launch.actions import DeclareLaunchArgument
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
-    return LaunchDescription([OpaqueFunction(function=start_vision)])
+    values = [
+        ('vehicle_id', 'ZKXS_VEHICLE_ID', 'zkxs-001', str),
+        ('apriltag_side_m', 'ZKXS_APRILTAG_SIDE_M', '0.0', float),
+        ('qr_side_m', 'ZKXS_QR_SIDE_M', '0.0', float),
+    ]
+    return LaunchDescription([
+        *(DeclareLaunchArgument(name, default_value=EnvironmentVariable(env, default_value=default))
+          for name, env, default, _ in values),
+        Node(
+            package='zkxs_vision_control',
+            executable='vision_control_node',
+            name='zkxs_vision_control',
+            parameters=[{
+                name: ParameterValue(LaunchConfiguration(name), value_type=kind)
+                for name, _, _, kind in values
+            }],
+            output='screen',
+        ),
+    ])

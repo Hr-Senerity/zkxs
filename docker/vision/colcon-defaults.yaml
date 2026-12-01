@@ -2,11 +2,12 @@
   log-base: log/vision
 
 build:
-  base-paths: [model]
-  packages-up-to: [track_launch]
+  base-paths: [model/vision, model/launch/track_launch, model/control/zkxs_velocity_arbiter, docker/vision/interfaces]
+  packages-up-to: [track_launch, zkxs_vision_control]
   packages-skip: []
   symlink-install: true
   build-base: build/vision
   install-base: install/vision
   cmake-args:
     - -DCMAKE_BUILD_TYPE=RelWithDebInfo
+    - -DBUILD_TESTING=OFF

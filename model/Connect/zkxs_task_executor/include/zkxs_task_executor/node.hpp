@@ -17,11 +17,15 @@
 #include "zkxs_task_executor/msg/readiness.hpp"
 #include "zkxs_task_executor/msg/task_view.hpp"
 #include "zkxs_task_executor/msg/navigation_activity.hpp"
+#include "zkxs_task_executor/msg/vision_command.hpp"
+#include "zkxs_task_executor/msg/vision_endpoint.hpp"
+#include "zkxs_task_executor/msg/vision_view.hpp"
 #include "zkxs_task_executor/srv/get_task.hpp"
 #include "zkxs_task_executor/srv/begin_map_job.hpp"
 #include "zkxs_task_executor/srv/teleop.hpp"
 #include "zkxs_task_executor/srv/fleet_follow.hpp"
 #include "zkxs_task_executor/srv/program_action.hpp"
+#include "zkxs_task_executor/srv/set_vision.hpp"
 #include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
 #include "zkxs_velocity_arbiter/msg/authorized_twist.hpp"
 #include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
@@ -39,6 +43,7 @@ public:
   ~TaskExecutor() override;
   void configure_maps();
   void configure_teleop();
+  void configure_vision();
   void configure_follow_path();
   void configure_fleet_follow();
   void configure_program();
@@ -90,6 +95,13 @@ private:
   void confirm_path_progress();
   void tick_teleop();
   void stop_teleop();
+  void tick_vision();
+  void stop_vision(const char * reason);
+  void vision_request(const srv::SetVision::Request & request, srv::SetVision::Response & response);
+  const char * vision_safety_error() const;
+  bool vision_matches_lease(const srv::SetVision::Request & request) const;
+  void command_vision(uint32_t id);
+  void publish_vision();
   const char * teleop_request(const srv::Teleop::Request & request);
   void mutate(const Mutate::Request & req, Mutate::Response & out,
     const Fleet::Request * fleet = nullptr);
@@ -201,6 +213,27 @@ private:
     Clock::time_point deadline;
   };
   std::optional<TeleopSession> teleop_;
+  enum class VisionPhase {STOPPING, WAITING_STANDSTILL, STARTING, RUNNING};
+  struct VisionSession
+  {
+    srv::SetVision::Request owner;
+    uint32_t current{}, target{};
+    uint64_t grant{}, revoke{};
+    int64_t zero_stamp{};
+    VisionPhase phase{VisionPhase::STOPPING};
+    std::string endpoint_id;
+    Clock::time_point deadline;
+  };
+  std::optional<VisionSession> vision_;
+  std::optional<Input<msg::VisionEndpoint>> vision_endpoint_;
+  msg::VisionCommand vision_command_;
+  msg::VisionView vision_view_;
+  std::optional<srv::SetVision::Request> last_vision_request_;
+  srv::SetVision::Response last_vision_response_;
+  rclcpp::Publisher<msg::VisionCommand>::SharedPtr vision_command_publisher_;
+  rclcpp::Publisher<msg::VisionView>::SharedPtr vision_view_publisher_;
+  rclcpp::Subscription<msg::VisionEndpoint>::SharedPtr vision_endpoint_sub_;
+  rclcpp::Service<srv::SetVision>::SharedPtr vision_server_;
   rclcpp::Publisher<DirectCommand>::SharedPtr teleop_velocity_;
   rclcpp::Service<srv::Teleop>::SharedPtr teleop_server_;
   rclcpp::TimerBase::SharedPtr teleop_timer_;

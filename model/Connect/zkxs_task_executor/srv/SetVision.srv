@@ -1,0 +1,14 @@
+builtin_interfaces/Time stamp
+string vehicle_id
+string principal
+string lease_id
+uint64 lease_epoch
+uint64 expected_revision
+string request_id
+uint32 vision_id
+bool active
+bool lookup_only
+---
+string error_code
+string operation_id
+string result
