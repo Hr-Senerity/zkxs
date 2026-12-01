@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
@@ -11,17 +11,15 @@ import time
 import uuid
 
 import rclpy
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import TransformStamped, TwistStamped
 from nav2_msgs.action import FollowPath, NavigateThroughPoses
-from nav_msgs.msg import OccupancyGrid
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
-from rclpy.qos import QoSProfile, DurabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import PointCloud2
 from tf2_ros import TransformBroadcaster
+from zkxs_velocity_arbiter.msg import ArbiterStatus, AuthorizedTwist, SpeedAuthorization
 
-from client import Client
+from client import Client, Connection
 from live_gateway import Simulation, clean_identity, eventually, fixture_session, setup_identity, stop, wait_https
 
 
@@ -32,8 +30,6 @@ class MotionFixture(Simulation):
         self.path_goals = []
         self.through_goals = []
         self.block = False
-        self.near = False
-        self.scan_live = True
         self.position = 0.
         group = ReentrantCallbackGroup()
         accept = lambda _: CancelResponse.ACCEPT
@@ -42,10 +38,6 @@ class MotionFixture(Simulation):
         self.through = ActionServer(node, NavigateThroughPoses, '/navigate_through_poses',
                                     self.execute_through, cancel_callback=accept, callback_group=group)
         self.tf = TransformBroadcaster(node)
-        self.cost = node.create_publisher(OccupancyGrid, '/local_costmap/costmap',
-                                          QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.scan = node.create_publisher(PointCloud2, '/lidar_odometry/deskewed_scan_points',
-                                          qos_profile_sensor_data)
         self.sensors = node.create_timer(.05, self.sample)
 
     def sample(self):
@@ -56,21 +48,6 @@ class MotionFixture(Simulation):
         transform.transform.rotation.w = 1.
         transform.transform.translation.x = self.position
         self.tf.sendTransform(transform)
-        grid = OccupancyGrid()
-        grid.header.stamp, grid.header.frame_id = stamp, 'map'
-        grid.info.width = grid.info.height = 60
-        grid.info.resolution = .05
-        grid.info.origin.position.x = grid.info.origin.position.y = -1.5
-        grid.info.origin.orientation.w = 1.
-        cells = [0] * 3600
-        if self.near:
-            cells[30 * 60 + 34] = 100
-        grid.data = cells
-        self.cost.publish(grid)
-        if self.scan_live:
-            scan = PointCloud2(width=1, height=1, data=[1])
-            scan.header.stamp, scan.header.frame_id = stamp, 'map'
-            self.scan.publish(scan)
 
     def execute_path(self, goal):
         self.path_goals.append(goal.request)
@@ -106,7 +83,7 @@ class MotionFixture(Simulation):
         return NavigateThroughPoses.Result()
 
 
-def exercise(client, directory, fixture):
+def exercise(client, directory, fixture, motion_connection, case):
     def pair(role, reset=False):
         return fixture_session(directory, client, 'motion-' + role, role, reset)['access_token']
 
@@ -114,6 +91,26 @@ def exercise(client, directory, fixture):
     write = pair('operator', True)
     lease = {}
     motion_revision = None
+    arbiter_status = []
+    velocities = []
+    command_times = []
+    node = fixture.node
+    node.create_subscription(ArbiterStatus, '/control/arbiter_status', arbiter_status.append, 10)
+    node.create_subscription(TwistStamped, '/control/cmd_vel',
+                             lambda msg: velocities.append((msg.twist.linear.x, msg.twist.angular.z)), 10)
+    vision = node.create_publisher(AuthorizedTwist, '/vision/cmd_vel', 10)
+    old_teleop = node.create_publisher(AuthorizedTwist, '/teleop/cmd_vel', 10)
+
+    def competing_commands(epoch, sequence, replay_teleop=False):
+        msg = TwistStamped()
+        msg.header.stamp = node.get_clock().now().to_msg()
+        msg.header.frame_id = 'base_link'
+        msg.twist.linear.x = .08
+        fixture.pubs['nav'].publish(msg)
+        wire = AuthorizedTwist(lease_epoch=epoch, seq=sequence, deadman=True, command=msg)
+        vision.publish(wire)
+        if replay_teleop:
+            old_teleop.publish(wire)
 
     def state():
         return client.request('GET', '/state', 200, token=read)
@@ -121,6 +118,15 @@ def exercise(client, directory, fixture):
     def post(uri, status, revision=None, token=write, **fields):
         body = dict(vehicle_id='zkxs-motion-test', request_id=str(uuid.uuid4()),
                     expected_revision=revision or state()['control']['revision'], **lease, **fields)
+        if uri.startswith('/teleop/'):
+            # Reuse pinned TLS as the App does. Fresh handshakes can consume the command TTL.
+            motion_connection.request('POST', '/api/v1' + uri, json.dumps(body), {
+                'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
+            reply = motion_connection.getresponse()
+            data = json.load(reply)
+            assert reply.status in (status if isinstance(status, tuple) else (status,)), (
+                uri, status, reply.status, data.get('error', {}).get('code'))
+            return data
         return client.request('POST', uri, status, body, token)
 
     def lease_fields(reply):
@@ -137,92 +143,120 @@ def exercise(client, directory, fixture):
         return post('/teleop/start', 201)['teleop_id']
 
     def command(session, sequence, status=200):
-        return post('/teleop/command', status, motion_revision, teleop_id=session, sequence=str(sequence),
-                    linear_x_mps=.12, angular_z_radps=.10)
+        sent = time.monotonic()
+        try:
+            return post('/teleop/command', status, motion_revision, teleop_id=session, sequence=str(sequence),
+                        linear_x_mps=.12, angular_z_radps=.10)
+        except AssertionError as error:
+            samples = [(sample.lease_epoch, sample.source, sample.state, sample.reason)
+                       for sample in arbiter_status[-20:]]
+            raise AssertionError((sequence, command_times[-8:], samples)) from error
+        finally:
+            command_times.append((sequence, round(sent, 3), round(time.monotonic() - sent, 3)))
 
     def usable_motion():
         session = start()
-        for sequence in range(1, 11):
+        for sequence in range(1, 80):
             command(session, sequence)
-            time.sleep(.03)
-        assert abs(fixture.speeds[-1] - .12) < 1e-7
-        return session
+            if velocities and velocities[-1] == (.12, .10):
+                return session, sequence
+            time.sleep(.008)
+        raise AssertionError('The authorized joystick never reached the arbiter output')
 
     def assert_zero():
-        eventually(fixture.locked, 2)
-        assert fixture.speeds[-1] == 0.
+        eventually(lambda: velocities and velocities[-1] == (0., 0.), 2)
 
-    eventually(lambda: state()['capabilities']['teleop'])
-    assert post('/teleop/start', 403, token=read)['error']['code'] == 'FORBIDDEN'
-    assert post('/teleop/start', 409)['error']['code'] == 'LEASE_EXPIRED'
-    lease.update(lease_fields(post('/control/leases', 201)))
-    time.sleep(.16)
-    session = usable_motion()
-    command(session, 10)
-    assert command(session, 8, 409)['error']['code'] == 'TELEOP_STALE_COMMAND'
-    post('/teleop/stop', 200, teleop_id=session)
-    assert_zero()
-    assert command(session, 11, 409)['error']['code'] == 'TELEOP_INACTIVE'
+    def verify_arbitration():
+        eventually(lambda: state()['capabilities']['teleop'])
+        eventually(lambda: vision.get_subscription_count() and old_teleop.get_subscription_count()
+                   and fixture.pubs['nav'].get_subscription_count())
+        assert not node.get_publishers_info_by_topic('/local_costmap/costmap')
+        assert not node.get_publishers_info_by_topic('/lidar_odometry/deskewed_scan_points')
+        assert post('/teleop/start', 403, token=read)['error']['code'] == 'FORBIDDEN'
+        assert post('/teleop/start', 409)['error']['code'] == 'LEASE_EXPIRED'
+        lease.update(lease_fields(post('/control/leases', 201)))
+        time.sleep(.16)
+        session, sequence = usable_motion()
+        granted = eventually(lambda: arbiter_status[-1] if arbiter_status and
+                             arbiter_status[-1].source == SpeedAuthorization.TELEOP and
+                             arbiter_status[-1].state == ArbiterStatus.DRIVING else None)
+        mark = len(velocities)
+        for sequence in range(sequence + 1, sequence + 4):
+            competing_commands(granted.lease_epoch, sequence)
+            command(session, sequence)
+            time.sleep(.008)
+        command(session, sequence)
+        assert command(session, sequence - 1, 409)['error']['code'] == 'TELEOP_STALE_COMMAND'
+        assert velocities[mark:] and all(twist == (.12, .10) for twist in velocities[mark:])
+        post('/teleop/stop', 200, motion_revision, teleop_id=session)
+        assert_zero()
+        locked = eventually(lambda: arbiter_status[-1] if arbiter_status and
+                             arbiter_status[-1].source == SpeedAuthorization.NONE and
+                             arbiter_status[-1].lease_epoch > granted.lease_epoch else None)
+        assert locked.state == ArbiterStatus.LOCKED
+        mark = len(velocities)
+        for replay in range(sequence + 1, sequence + 6):
+            competing_commands(granted.lease_epoch, replay, replay_teleop=True)
+            time.sleep(.03)
+        replay_samples = velocities[mark:]
+        assert replay_samples and all(twist == (0., 0.) for twist in replay_samples)
+        print(f'PASS three-source contention: TELEOP epoch {granted.lease_epoch}; NONE epoch {locked.lease_epoch}; '
+              f'all {len(replay_samples)} replay-window outputs were linear/angular zero', flush=True)
+        assert command(session, sequence + 6, 409)['error']['code'] == 'TELEOP_INACTIVE'
 
-    renew()
-    session = usable_motion()
-    for _ in range(5):
-        command(session, 10, (200, 409))
-        time.sleep(.05)
-    assert_zero()
-    assert command(session, 11, 409)['error']['code'] == 'TELEOP_INACTIVE'
-    session = usable_motion()
-    fixture.near = True
-    assert_zero()
-    eventually(lambda: post('/teleop/start', (409, 503))['error']['code'] == 'TELEOP_BLOCKED')
-    fixture.near = False
-    time.sleep(.1)
+    def verify_teleop_watchdogs():
+        renew()
+        session, sequence = usable_motion()
+        for _ in range(5):
+            command(session, sequence, (200, 409))
+            time.sleep(.05)
+        assert_zero()
+        assert command(session, sequence + 1, 409)['error']['code'] == 'TELEOP_INACTIVE'
 
-    renew()
-    session = usable_motion()
-    fixture.scan_live = False
-    for sequence in range(11, 30):
-        outcome = command(session, sequence, (200, 409))
-        if 'error' in outcome:
-            assert outcome['error']['code'] in {'TELEOP_BLOCKED', 'TELEOP_INACTIVE'}
-            break
-        time.sleep(.04)
-    assert_zero()
-    assert post('/teleop/start', 409)['error']['code'] == 'TELEOP_BLOCKED'
-    fixture.scan_live = True
-    time.sleep(.1)
-
-    renew()
-    session = usable_motion()
-    fixture.estop = True
-    assert_zero()
-    eventually(lambda: state()['safety']['estop_latched'])
-    fixture.estop = False
-    eventually(lambda: state()['safety']['estop_active'] is False)
-    post('/safety/estop/reset', 200, state()['safety']['revision'])
-    time.sleep(.2)
-    session = usable_motion()
-    post('/control/leases/' + lease['lease_id'] + '/release', 200)
-    assert_zero()
-    assert command(session, 11, 409)['error']['code'] == 'LEASE_EXPIRED'
-    lease.clear()
-    lease.update(lease_fields(post('/control/leases', 201)))
-    time.sleep(.2)
-    session = usable_motion()
-    expires = time.monotonic() + 3.4
-    for sequence in range(11, 100):
-        if time.monotonic() >= expires:
+        renew()
+        usable_motion()
+        fixture.estop = True
+        assert_zero()
+        eventually(lambda: state()['safety']['estop_latched'])
+        fixture.estop = False
+        eventually(lambda: state()['safety']['estop_active'] is False)
+        post('/safety/estop/reset', 200, state()['safety']['revision'])
+        time.sleep(.2)
+        session, sequence = usable_motion()
+        post('/control/leases/' + lease['lease_id'] + '/release', 200)
+        assert_zero()
+        assert command(session, sequence + 1, 409)['error']['code'] == 'LEASE_EXPIRED'
+        lease.clear()
+        lease.update(lease_fields(post('/control/leases', 201)))
+        time.sleep(.2)
+        session, sequence = usable_motion()
+        expires = time.monotonic() + 3.4
+        while time.monotonic() < expires:
+            sequence += 1
+            outcome = command(session, sequence, (200, 409))
+            if 'error' in outcome:
+                assert outcome['error']['code'] == 'LEASE_EXPIRED'
+                break
+            time.sleep(.015)
+        else:
             raise AssertionError('Active commands failed to expire with the lease')
-        outcome = command(session, sequence, (200, 409))
-        if 'error' in outcome:
-            assert outcome['error']['code'] == 'LEASE_EXPIRED'
-            break
-        time.sleep(.04)
-    assert_zero()
-    lease.clear()
-    lease.update(lease_fields(post('/control/leases', 201)))
-    time.sleep(.2)
-    print('PASS teleop: authentication, motion, release, expired lease, deadman, replay, obstacle, stale scan and estop', flush=True)
+        assert_zero()
+        lease.clear()
+        lease.update(lease_fields(post('/control/leases', 201)))
+        time.sleep(.2)
+        print('PASS teleop watchdogs: command timeout on repeated sequence, estop/reset, '
+              'lease release and lease expiry lock zero', flush=True)
+
+    if case in ('navigation', 'watchdogs'):
+        lease.update(lease_fields(post('/control/leases', 201)))
+        time.sleep(.16)
+    else:
+        verify_arbitration()
+    if case in ('all', 'watchdogs'):
+        verify_teleop_watchdogs()
+    if case in ('arbitration', 'watchdogs'):
+        post('/control/leases/' + lease['lease_id'] + '/release', 200)
+        return
 
     binding = state()['localization']['binding']
     route = [dict(x_m=x, y_m=0., yaw_rad=yaw) for x, yaw in [(0., 0.), (.6, 0.), (1.2, .2)]]
@@ -279,6 +313,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', required=True, type=Path)
     parser.add_argument('--port', default=18464, type=int)
+    parser.add_argument('--case', default='all', choices=('all', 'arbitration', 'watchdogs', 'navigation'))
     args = parser.parse_args()
     assert args.directory.is_absolute()
     assert os.environ.get('ROS_DOMAIN_ID') == '197'
@@ -305,7 +340,7 @@ def main():
         node = rclpy.create_node('motion_extension_fixture')
         cleanup.callback(node.destroy_node)
         fixture = MotionFixture(node)
-        executor = MultiThreadedExecutor(num_threads=6)
+        executor = MultiThreadedExecutor(num_threads=2)
         executor.add_node(node)
         worker = cleanup.enter_context(ThreadPoolExecutor(1))
         cleanup.callback(executor.shutdown, timeout_sec=3)
@@ -319,7 +354,8 @@ def main():
                enable_follow_path=True)
         client = Client(args.port, pin)
         wait_https(client)
-        exercise(client, identity, fixture)
+        motion_connection = cleanup.enter_context(closing(Connection(client.host, client.port, client.fingerprint)))
+        exercise(client, identity, fixture, motion_connection, args.case)
 
 
 if __name__ == '__main__':

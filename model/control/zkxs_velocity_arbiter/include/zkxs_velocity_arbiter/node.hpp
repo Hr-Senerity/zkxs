@@ -8,7 +8,6 @@
 #include "zkxs_velocity_arbiter/arbiter.hpp"
 #include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
 #include "zkxs_velocity_arbiter/msg/authorized_twist.hpp"
-#include "zkxs_velocity_arbiter/msg/direct_motion_guard.hpp"
 #include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
 #include "zkxs_velocity_arbiter/msg/speed_authorization.hpp"
 #include "zkxs_velocity_arbiter/srv/reset_estop.hpp"
@@ -38,7 +37,6 @@ private:
   rclcpp::Subscription<Twist>::SharedPtr nav_;
   rclcpp::Subscription<msg::AuthorizedTwist>::SharedPtr vision_, teleop_;
   rclcpp::Subscription<msg::DriveSafety>::SharedPtr health_;
-  rclcpp::Subscription<msg::DirectMotionGuard>::SharedPtr guard_;
   rclcpp::Subscription<msg::SpeedAuthorization>::SharedPtr auth_;
   rclcpp::Service<Reset>::SharedPtr reset_;
   rclcpp::Service<srv::ResetEstop>::SharedPtr checked_reset_;

@@ -12,7 +12,8 @@ ROS 2 Jazzy C++20 独立节点。负责单点和有序多点导航、查询与�
 | `/task_executor/readiness` | `Readiness`。启用地图编排时由本执行器发布，提供已保存地图版本或无图定位会话，以及定位、TF、代价地图与导航就绪。切图或重置时标为未就绪，分配更大的 `coordinate_epoch`。即使重载同一版本也推进此代次。仅刷新栅格时沿用绑定。关闭地图编排时可接可信的外部就绪发布者。 |
 | `/task_executor/control_lease` | `ControlLease`。由车端网关发布现有授权快照，带车端时间、主体、租约 ID、代次及 revision。执行器验证快照，租约签发、续期和终端鉴权由上游负责。 |
 | `/control/drive_safety`、`/control/arbiter_status` | 使用已有仲裁包消息。实车停稳应来自实际履带轮速，测试由隔离发布者模拟。 |
-| `/control/speed_authorization` | 现有 `SpeedAuthorization`。本执行器是单点及有序多点的导航授权发布者。10 Hz 续期，仅在 Nav2 接受当前 Goal 后授予 `NAVIGATION`。撤销发送更高代次的 `NONE`。 |
+| `/control/speed_authorization` | `SpeedAuthorization`。执行器为当前选源续期，仅在 Nav2 接受当前 Goal 后授予 `NAVIGATION`。撤销发送更高代次的 `NONE`。 |
+| `/zkxs_task_executor/teleop`、`/teleop/cmd_vel` | 启用 `enable_teleop` 后，执行器校验租约、会话、序号、命令时效及幅度，再将 App 摇杆指令以 `AuthorizedTwist` 转发给仲裁器。启动会话需已停稳及当前没有导航交接、地图操作或其他速度授权。释放、失租、超时、急停或底盘不可用会撤销 `TELEOP` 授权。 |
 | `/navigate_to_pose`、`/navigate_through_poses` | 官方 Nav2 Actions。车内 `map`，单位米和弧度，使用各自的默认行为树。多点目标顺序保留。 |
 | `/zkxs_task_executor/begin_map_job` | `BeginMapJob`。校验车号、控制租约、版本以及导航任务占用。协调成套地图保存、加载和 `/initialpose`。 |
 | `/task_executor/map_view` | `MapView`。发布当前地图作业、运行模式、绑定及可供网关编码的栅格时间戳。 |
@@ -21,7 +22,7 @@ ROS 2 Jazzy C++20 独立节点。负责单点和有序多点导航、查询与�
 
 请求 `request_id` 为 UUID。以主体、车辆和请求 ID 持久保存受理结果，同键同负载返回原结果，同键异负载返回 `ID_CONFLICT`。任务 ID 随受理生成，恢复保持原 ID 并增加执行代次。多点从已确认前缀之后的剩余位姿恢复，原始目标序列保留。尝试再次下发旧 Goal 的回调按任务 ID 与执行代次隔离。已受理的任务在终端租约失效后可继续，本车安全与就绪失效立即撤销速度授权。
 
-取消时进入 `CANCELING`，并等待 Nav2 Goal 终态（包括迟到受理后再取消）、仲裁确认更高代次已锁零，以及锁零确认之后的新鲜停稳反馈。超时仍保持锁零并报告 `STOP_UNCONFIRMED`。遥控器急停由仲裁器独立锁零，执行器保留业务任务并进入 `WAIT_ESTOP`。通过受控入口调用已有 `/control/reset_estop_checked`，随后显式恢复任务。恢复会重新校验地图绑定、旧 Goal 结束、新鲜停稳和本地就绪，再提交下一代 Goal。执行器不发布速度消息。
+取消时进入 `CANCELING`，并等待 Nav2 Goal 终态（包括迟到受理后再取消）、仲裁确认更高代次已锁零，以及锁零确认之后的新鲜停稳反馈。超时仍保持锁零并报告 `STOP_UNCONFIRMED`。遥控器急停由仲裁器独立锁零，执行器保留业务任务并进入 `WAIT_ESTOP`。通过受控入口调用已有 `/control/reset_estop_checked`，随后显式恢复任务。恢复会重新校验地图绑定、旧 Goal 结束、新鲜停稳和本地就绪，再提交下一代 Goal。导航的速度和避障由 Nav2 负责，固定路线进度继续读取新鲜车体 TF。
 
 任务及幂等受理记录存于 `state_file`，保留窗口 24 小时，最多 4096 条。未结束的任务在执行器重启后进入 `RECOVERY_REQUIRED`。现有 ROS Action 客户端无法确认上个进程的 Goal 已结束，因此保持无运动授权。工程恢复需要先确认旧导航 Goal 和所有恢复行为结束、仲裁已锁零、车辆实际停稳，然后离线归档该日志并以新日志恢复接入。在途任务的自动接管留待后续实现。
 

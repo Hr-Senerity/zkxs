@@ -52,7 +52,7 @@ function Get-FixtureArguments([hashtable]$Request) {
         'set' {
             $arguments = @('set')
             $fields = @('remote', 'body', 'state')
-            if ($Complete) { $fields += @('near', 'path', 'media', 'mode', 'chassis') }
+            if ($Complete) { $fields += @('path', 'media', 'mode', 'chassis') }
             foreach ($field in $fields) {
                 if ($Request.ContainsKey($field)) {
                     $allowed = switch ($field) {

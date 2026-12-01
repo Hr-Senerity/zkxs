@@ -11,24 +11,12 @@ namespace
 {
 using namespace std::chrono_literals;
 constexpr auto command_timeout = 200ms;
-constexpr auto guard_timeout = 150ms;
 }
 
 void TaskExecutor::configure_teleop()
 {
   if (!declare_parameter("enable_teleop", false)) {
     return;
-  }
-  if (declare_parameter("teleop_guard_from_costmap", true)) {
-    configure_teleop_guard();
-  } else {
-    guard_sub_ = create_subscription<Guard>("/control/direct_motion_guard", rclcpp::QoS(1).reliable(),
-      [this](Guard::ConstSharedPtr data) {
-        update(guard_, *data, guard_timeout);
-        if (!data->teleop_clear) {
-          stop_teleop();
-        }
-      });
   }
   teleop_velocity_ = create_publisher<DirectCommand>("/teleop/cmd_vel", rclcpp::SensorDataQoS().keep_last(1));
   teleop_server_ = create_service<srv::Teleop>("~/teleop",
@@ -37,101 +25,7 @@ void TaskExecutor::configure_teleop()
         response->error_code = error;
       }
     });
-  teleop_timer_ = create_wall_timer(20ms, [this] {
-      if (guard_publisher_) {
-        Guard result;
-        result.stamp = now();
-        result.teleop_clear = costmap_clear();
-        update(guard_, result, guard_timeout);
-        guard_publisher_->publish(result);
-      }
-      tick_teleop();
-    });
-}
-
-void TaskExecutor::configure_motion_tf()
-{
-  if (!guard_tf_) {
-    guard_tf_ = std::make_shared<tf2_ros::Buffer>(get_clock());
-    guard_listener_ = std::make_unique<tf2_ros::TransformListener>(*guard_tf_, shared_from_this(), false);
-  }
-}
-
-void TaskExecutor::configure_teleop_guard()
-{
-  using Grid = nav_msgs::msg::OccupancyGrid;
-  using Scan = sensor_msgs::msg::PointCloud2;
-  configure_motion_tf();
-  guard_publisher_ = create_publisher<Guard>("/control/direct_motion_guard", rclcpp::QoS(1).reliable());
-  guard_costmap_sub_ = create_subscription<Grid>("/local_costmap/costmap",
-    rclcpp::QoS(1).reliable().transient_local(), [this](Grid::ConstSharedPtr msg) {
-      if (!guard_costmap_ || stamp_ns(msg->header.stamp) > stamp_ns(guard_costmap_->header.stamp)) {
-        guard_costmap_ = std::move(msg);
-        guard_costmap_received_ = Clock::now();
-      }
-    });
-  guard_scan_sub_ = create_subscription<Scan>("/lidar_odometry/deskewed_scan_points",
-    rclcpp::SensorDataQoS(), [this](Scan::ConstSharedPtr msg) {
-      const auto time = stamp_ns(msg->header.stamp);
-      if (msg->header.frame_id == "map" && msg->width && msg->height && !msg->data.empty() &&
-        time > guard_scan_stamp_)
-      {
-        guard_scan_stamp_ = time;
-        guard_scan_received_ = Clock::now();
-      }
-    });
-}
-
-bool TaskExecutor::costmap_clear()
-{
-  const auto current = now().nanoseconds();
-  const auto fresh_stamp = [current](int64_t stamp, int64_t limit) {
-      return stamp > 0 && current - stamp >= -25000000 && current - stamp <= limit;
-    };
-  if (!guard_costmap_ || Clock::now() - guard_costmap_received_ > 750ms ||
-    Clock::now() - guard_scan_received_ > 500ms || !fresh_stamp(guard_scan_stamp_, 500000000) ||
-    !fresh_stamp(stamp_ns(guard_costmap_->header.stamp), 750000000))
-  {
-    return false;
-  }
-  const auto & grid = *guard_costmap_;
-  const auto & info = grid.info;
-  const auto & origin = info.origin;
-  if (grid.header.frame_id != "map" || !info.width || info.width > 4096 ||
-    !info.height || info.height > 4096 || grid.data.size() != info.width * info.height ||
-    !std::isfinite(info.resolution) || info.resolution < 0.01 || info.resolution > 0.2 ||
-    origin.orientation.x != 0 || origin.orientation.y != 0 || origin.orientation.z != 0 ||
-    std::abs(origin.orientation.w) != 1)
-  {
-    return false;
-  }
-  geometry_msgs::msg::TransformStamped pose;
-  try {
-    pose = guard_tf_->lookupTransform(grid.header.frame_id, "base_link", tf2::TimePointZero);
-  } catch (const tf2::TransformException &) {
-    return false;
-  }
-  if (!fresh_stamp(stamp_ns(pose.header.stamp), 250000000)) {
-    return false;
-  }
-  const auto x = (pose.transform.translation.x - origin.position.x) / info.resolution;
-  const auto y = (pose.transform.translation.y - origin.position.y) / info.resolution;
-  // Enclose the footprint and a near-obstacle margin for translation or yaw.
-  const auto radius = 0.55 / info.resolution + 0.71;
-  if (!std::isfinite(x) || !std::isfinite(y) || x - radius < 0 || y - radius < 0 ||
-    x + radius >= info.width || y + radius >= info.height)
-  {
-    return false;
-  }
-  for (unsigned row = y - radius; row <= static_cast<unsigned>(y + radius); ++row) {
-    for (unsigned col = x - radius; col <= static_cast<unsigned>(x + radius); ++col) {
-      const auto cell = grid.data[row * info.width + col];
-      if ((cell < 0 || cell >= 99) && std::hypot(col + 0.5 - x, row + 0.5 - y) <= radius) {
-        return false;
-      }
-    }
-  }
-  return true;
+  teleop_timer_ = create_wall_timer(20ms, [this] {tick_teleop();});
 }
 
 void TaskExecutor::stop_teleop()
@@ -157,7 +51,6 @@ void TaskExecutor::tick_teleop()
     !fresh(lease_, lease_timeout_) || !lease_->message.active ||
     lease_->message.lease_id != session.lease_id || lease_->message.lease_epoch != session.lease_epoch ||
     lease_->message.revision != session.control_revision || lease_->message.principal != session.principal ||
-    !fresh(guard_, guard_timeout) || !guard_->message.teleop_clear ||
     !fresh(drive_, drive_timeout_) || !drive_->message.healthy || estop() ||
     !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh || !arbiter_->message.drive_healthy ||
     arbiter_->message.lease_epoch > session.authorization_epoch ||
@@ -179,7 +72,6 @@ const char * TaskExecutor::teleop_request(const srv::Teleop::Request & request)
   {
     return "INVALID_ARGUMENT";
   }
-  const auto guard_clear = fresh(guard_, guard_timeout) && guard_->message.teleop_clear;
   tick_teleop();
   if (!fresh(lease_, lease_timeout_) || !lease_->message.active ||
     lease_->message.principal != request.principal || lease_->message.lease_id != request.lease_id ||
@@ -203,9 +95,6 @@ const char * TaskExecutor::teleop_request(const srv::Teleop::Request & request)
   }
   if (estop()) {
     return "ESTOP_ACTIVE";
-  }
-  if (!guard_clear) {
-    return "TELEOP_BLOCKED";
   }
   if (request.operation == Request::START) {
     if (own) {

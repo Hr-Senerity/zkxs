@@ -14,7 +14,7 @@ constexpr int64_t ms = 1000000;
 class ArbiterTest : public testing::Test
 {
 protected:
-  Arbiter arbiter{{250 * ms, 250 * ms, 200 * ms, 150 * ms, 25 * ms, 150 * ms,
+  Arbiter arbiter{{250 * ms, 250 * ms, 200 * ms, 25 * ms, 150 * ms,
     0.50, 0.25, 1.00, 0.15, 0.0, 0.4, 0.25, 0.15, 0.5}};
   Time time{5000 * ms, 5000 * ms};
 
@@ -30,10 +30,6 @@ protected:
   void auth(uint64_t epoch, Source source, bool handoff = true)
   {
     arbiter.authorize(time, time.ros, epoch, source, handoff);
-  }
-  void guard(bool vision = true, bool teleop = true)
-  {
-    arbiter.guard(time, time.ros, vision, teleop);
   }
   Output out() {return arbiter.tick(time);}
   void zero()
@@ -54,7 +50,6 @@ protected:
     auth(epoch, source);
     advance(50);
     health();
-    guard();
     ASSERT_EQ(out().state, State::waiting_for_command);
   }
   Command cmd(uint64_t epoch = 0, uint64_t seq = 1) const
@@ -66,7 +61,6 @@ protected:
   {
     advance(elapsed_ms);
     health();
-    guard();
     auth(1, source);
   }
 };
@@ -118,7 +112,6 @@ TEST_F(ArbiterTest, SwitchRequiresPostZeroWheelReportsAndOldSourceTermination)
   advance(20);
   health();
   advance(150);
-  guard();
   EXPECT_EQ(out().state, State::waiting_for_stop);
   health();
   EXPECT_EQ(out().state, State::waiting_for_stop);
@@ -153,7 +146,7 @@ TEST_F(ArbiterTest, VisionClampsAndRejectsOldEpochSequenceAndTimestamp)
   EXPECT_DOUBLE_EQ(out().velocity.forward, 0);
 }
 
-TEST_F(ArbiterTest, GuardAndDeadmanRevokeDirectMotion)
+TEST_F(ArbiterTest, DeadmanRevokesTeleopAndSameEpochCannotRearm)
 {
   arm(Source::teleop, 1);
   advance(1);
@@ -164,14 +157,44 @@ TEST_F(ArbiterTest, GuardAndDeadmanRevokeDirectMotion)
   released.deadman = false;
   arbiter.command(time, Source::teleop, released);
   EXPECT_EQ(out().state, State::locked);
-  advance(1);
-  arm(Source::vision, 2);
-  advance(1);
-  arbiter.command(time, Source::vision, cmd(2));
-  EXPECT_EQ(out().state, State::driving);
-  guard(false, true);
+  EXPECT_STREQ(out().reason, "INVALID_COMMAND_OR_DEADMAN_RELEASED");
   zero();
-  EXPECT_EQ(std::string_view(out().reason), "DIRECT_MOTION_BLOCKED");
+  advance(1);
+  auth(1, Source::teleop);
+  arbiter.command(time, Source::teleop, cmd(1, 3));
+  zero();
+  EXPECT_EQ(out().state, State::locked);
+}
+
+TEST_F(ArbiterTest, OnlyAuthorizedSourceCanDriveAndRevocationDiscardsOldCommands)
+{
+  arm(Source::teleop, 1);
+  advance(1);
+  arbiter.command(time, Source::navigation, cmd());
+  arbiter.command(time, Source::vision, cmd(1));
+  zero();
+  arbiter.command(time, Source::teleop, cmd(1));
+  EXPECT_EQ(out().state, State::driving);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.25);
+  advance(1);
+  auth(2, Source::none);
+  zero();
+  EXPECT_EQ(out().epoch, 2u);
+  advance(1);
+  auth(1, Source::teleop);
+  arbiter.command(time, Source::teleop, cmd(1, 2));
+  arbiter.command(time, Source::vision, cmd(2));
+  arbiter.command(time, Source::navigation, cmd());
+  EXPECT_EQ(out().state, State::locked);
+  zero();
+  advance(1);
+  arm(Source::vision, 3);
+  advance(1);
+  arbiter.command(time, Source::teleop, cmd(1, 3));
+  arbiter.command(time, Source::vision, cmd(2));
+  zero();
+  arbiter.command(time, Source::vision, cmd(3));
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.15);
 }
 
 TEST_F(ArbiterTest, InvalidAndExpiredCommandsCannotDrive)
@@ -264,8 +287,8 @@ TEST_F(ArbiterTest, SafetyInterruptsFirstCommandWait)
   refresh(Source::vision, 120);
   refresh(Source::vision, 120);
   advance(1);
-  guard(false, true);
-  EXPECT_STREQ(out().reason, "DIRECT_MOTION_BLOCKED");
+  health(false, false, false);
+  EXPECT_STREQ(out().reason, "DRIVE_FAULT");
   advance(1);
   arm(Source::navigation, 2);
   auth(3, Source::none);
