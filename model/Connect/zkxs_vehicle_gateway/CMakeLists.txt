@@ -8,6 +8,10 @@ find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
 find_package(nlohmann_json REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rcl_interfaces REQUIRED)
+find_package(orbbec_camera_msgs REQUIRED)
+find_package(mola_msgs REQUIRED)
+find_package(yaml-cpp REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
@@ -31,15 +35,15 @@ add_custom_target(zkxs_pairing_build DEPENDS "${pairing_archive}")
 
 add_executable(vehicle_gateway_node
   src/main.cpp src/server.cpp src/network_addresses.cpp src/api.cpp src/store.cpp
-  src/ros_adapter.cpp src/maps.cpp src/media.cpp src/pairing.cpp)
+  src/ros_adapter.cpp src/maps.cpp src/media.cpp src/pairing.cpp src/parameters.cpp)
 add_dependencies(vehicle_gateway_node zkxs_pairing_build)
 target_compile_features(vehicle_gateway_node PRIVATE cxx_std_20)
 target_compile_options(vehicle_gateway_node PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(vehicle_gateway_node PRIVATE include)
-ament_target_dependencies(vehicle_gateway_node rclcpp nav_msgs geometry_msgs sensor_msgs tf2_ros
+ament_target_dependencies(vehicle_gateway_node rclcpp rcl_interfaces orbbec_camera_msgs mola_msgs nav_msgs geometry_msgs sensor_msgs tf2_ros
   zkxs_task_executor zkxs_velocity_arbiter zkxs_mola_grid)
 target_link_libraries(vehicle_gateway_node Boost::boost OpenSSL::SSL OpenSSL::Crypto
-  SQLite::SQLite3 Threads::Threads nlohmann_json::nlohmann_json ${OpenCV_LIBS} ${ZSTD_LIBRARY}
+  SQLite::SQLite3 Threads::Threads nlohmann_json::nlohmann_json yaml-cpp ${OpenCV_LIBS} ${ZSTD_LIBRARY}
   "${pairing_archive}" ${CMAKE_DL_LIBS})
 add_executable(nx_resource_sampler src/nx_resource_sampler.cpp)
 target_compile_features(nx_resource_sampler PRIVATE cxx_std_20)

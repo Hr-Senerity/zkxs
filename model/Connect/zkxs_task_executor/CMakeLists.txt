@@ -14,6 +14,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/OrderedTaskStatus.msg" "msg/OrderedMutateReply.msg"
   "msg/RouteTaskStatus.msg" "msg/RouteMutateReply.msg"
   "msg/MapBinding.msg" "msg/Readiness.msg" "msg/ControlLease.msg" "msg/TaskStatus.msg" "msg/TaskView.msg"
+  "msg/NavigationActivity.msg"
   "msg/MapJob.msg" "msg/MapView.msg" "msg/ProgramState.msg"
   "srv/MutateTask.srv" "srv/GetTask.srv" "srv/BeginMapJob.srv" "srv/Teleop.srv" "srv/FleetFollow.srv"
   "srv/ProgramAction.srv" DEPENDENCIES builtin_interfaces)

@@ -10,6 +10,7 @@
 #include <zkxs_task_executor/msg/control_lease.hpp>
 #include <zkxs_task_executor/msg/readiness.hpp>
 #include <zkxs_task_executor/msg/task_view.hpp>
+#include <zkxs_task_executor/msg/navigation_activity.hpp>
 #include <zkxs_task_executor/srv/get_task.hpp>
 #include <zkxs_task_executor/srv/fleet_follow.hpp>
 #include <zkxs_task_executor/srv/mutate_task.hpp>
@@ -29,6 +30,7 @@ public:
   using Binding = zkxs_task_executor::msg::MapBinding;
   using Task = zkxs_task_executor::msg::TaskStatus;
   using TaskView = zkxs_task_executor::msg::TaskView;
+  using NavigationActivity = zkxs_task_executor::msg::NavigationActivity;
   using Lease = zkxs_task_executor::msg::ControlLease;
   using Mutate = zkxs_task_executor::srv::MutateTask;
   using ProgramAction = zkxs_task_executor::srv::ProgramAction;
@@ -51,6 +53,7 @@ public:
     std::optional<Odom> pose;
     std::optional<TaskView> task;
     std::optional<Program> program;
+    std::optional<NavigationActivity> navigation_activity;
     std::deque<TaskView> updates;
     std::int64_t binding_since_ns{};
     bool events_lost{};
@@ -84,6 +87,7 @@ private:
   rclcpp::Subscription<Odom>::SharedPtr odom_, pose_;
   rclcpp::Subscription<TaskView>::SharedPtr task_;
   rclcpp::Subscription<Program>::SharedPtr program_;
+  rclcpp::Subscription<NavigationActivity>::SharedPtr navigation_activity_;
   rclcpp::Publisher<Lease>::SharedPtr leases_;
   rclcpp::Client<Mutate>::SharedPtr mutate_;
   rclcpp::Client<ProgramAction>::SharedPtr program_action_;

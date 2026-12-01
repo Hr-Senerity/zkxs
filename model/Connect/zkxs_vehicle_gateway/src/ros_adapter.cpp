@@ -95,6 +95,12 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
       state_.updates.push_back(*incoming);
     });
   leases_ = create_publisher<Lease>("/task_executor/control_lease", rclcpp::QoS(1).reliable());
+  navigation_activity_ = create_subscription<NavigationActivity>(
+    "/task_executor/navigation_activity", rclcpp::QoS(1).reliable(),
+    [this](NavigationActivity::ConstSharedPtr incoming) {
+      std::lock_guard lock(mutex_);
+      update(state_.navigation_activity, *incoming);
+    });
   program_ = create_subscription<Program>("/zkxs_task_executor/program_state",
     rclcpp::QoS(1).reliable().transient_local(), [this](Program::ConstSharedPtr incoming) {
       std::lock_guard lock(mutex_);
@@ -133,6 +139,7 @@ RosAdapter::State RosAdapter::sample(bool drain_updates)
   result.pose = state_.pose;
   result.task = state_.task;
   result.program = state_.program;
+  result.navigation_activity = state_.navigation_activity;
   result.binding_since_ns = state_.binding_since_ns;
   if (drain_updates) {
     result.updates.swap(state_.updates);

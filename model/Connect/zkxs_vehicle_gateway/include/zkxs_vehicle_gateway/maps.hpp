@@ -26,6 +26,7 @@ public:
     std::string_view body) const;
   bool busy() const;
   std::string mode() const;
+  std::optional<std::string> fresh_mode() const;
   struct ArchiveEvidence
   {
     std::string digest;

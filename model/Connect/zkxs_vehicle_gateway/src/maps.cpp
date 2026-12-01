@@ -164,8 +164,13 @@ bool VehicleMaps::busy() const
 
 std::string VehicleMaps::mode() const
 {
+  return fresh_mode().value_or("STANDBY");
+}
+
+std::optional<std::string> VehicleMaps::fresh_mode() const
+{
   std::lock_guard lock(impl_->mutex);
-  return impl_->fresh_locked() ? impl_->view->mode : "STANDBY";
+  return impl_->fresh_locked() ? std::optional(impl_->view->mode) : std::nullopt;
 }
 
 VehicleMaps::ArchiveEvidence VehicleMaps::archive_evidence(const Binding & binding) const
