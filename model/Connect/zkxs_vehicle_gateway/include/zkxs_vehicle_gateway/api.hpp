@@ -115,6 +115,9 @@ private:
   Reply teleop_write(std::unique_lock<std::mutex> & lock, const std::string & path,
     const Json & body, const Actor & actor, const std::string & id, std::uint64_t expected,
     const std::string & digest = {}, const std::optional<Store::Row> & prior = {});
+  Reply vision_write(std::unique_lock<std::mutex> & lock, const Json & body,
+    const Actor & actor, const std::string & id, std::uint64_t expected,
+    const std::string & digest, const std::optional<Store::Row> & prior);
   Reply map_write(std::unique_lock<std::mutex> & lock, const std::string & path,
     const Json & body, const Actor & actor, const std::string & id, const std::string & digest,
     std::uint64_t expected, const std::optional<Store::Row> & prior);

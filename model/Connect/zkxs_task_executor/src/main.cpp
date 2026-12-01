@@ -6,6 +6,7 @@ int main(int argc, char ** argv)
   auto executor = std::make_shared<zkxs_task_executor::TaskExecutor>();
   executor->configure_maps();
   executor->configure_teleop();
+  executor->configure_vision();
   executor->configure_follow_path();
   executor->configure_fleet_follow();
   executor->configure_program();

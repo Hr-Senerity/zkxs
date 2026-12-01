@@ -1,0 +1,10 @@
+builtin_interfaces/Time stamp
+string vehicle_id
+bool available
+uint32[] available_vision_ids
+uint32 current_vision_id
+uint32 target_vision_id
+string phase
+string request_id
+string result
+string error_code
