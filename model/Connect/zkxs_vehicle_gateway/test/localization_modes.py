@@ -21,7 +21,6 @@ from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py.point_cloud2 import create_cloud_xyz32
 from std_msgs.msg import Header
 from std_srvs.srv import Trigger
-from zkxs_velocity_arbiter.msg import DirectMotionGuard
 import yaml
 
 from client import Client
@@ -259,7 +258,6 @@ def main():
     parser.add_argument('--vehicle', default='zkxs-modes-test')
     parser.add_argument('--serve-s', type=int, default=0)
     parser.add_argument('--fixture-map', type=Path)
-    parser.add_argument('--fixture-guard', action='store_true')
     parser.add_argument('--archive-only', action='store_true')
     parser.add_argument('--dynamic-grid', action='store_true',
                         help='verify resize and crop with controlled grid input in the static rig')
@@ -273,7 +271,7 @@ def main():
     assert args.directory.is_absolute()
     assert os.environ.get('ROS_DOMAIN_ID') in {'195', '196', '197', '198', '199'}
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
-    if args.p1_11 and (not args.serve_s or args.archive_only or not args.fixture_guard or
+    if args.p1_11 and (not args.serve_s or args.archive_only or
                        not args.vehicle.startswith('zkxs-p1-11-')):
         parser.error('P1-11 serial IO requires the isolated serving options')
     if args.stable_localization and (not args.p1_11 or args.fixture_map):
@@ -397,15 +395,6 @@ def main():
                   '-r', '/odom:=/fixture/serial_odom', '-r', '/tf:=/fixture/serial_tf'], 'serial')
         else:
             base.drive = DriveControls()
-        if args.fixture_guard:
-            guard_pub = node.create_publisher(DirectMotionGuard, '/control/direct_motion_guard', 1)
-
-            def publish_guard():
-                message = DirectMotionGuard(stamp=node.get_clock().now().to_msg(),
-                                            teleop_clear=not (directory / 'fixture-block').exists())
-                guard_pub.publish(message)
-
-            node.create_timer(.04, publish_guard)
         navigation_parameters = ['map_topic:=/map']
         if args.serve_s:
             function = Path('model/launch/track_launch/robot_core/config/function')
@@ -468,8 +457,7 @@ def main():
         launch('zkxs_task_executor', 'task_executor.launch.py', config('zkxs_task_executor',
                vehicle_id=args.vehicle, state_file=str(directory / 'task.cbor'),
                enable_map_management=True, enable_localization_mode_control=not args.stable_localization,
-               enable_follow_path=True, enable_fleet_follow=bool(fleet), enable_teleop=True, map_root=str(map_root),
-               teleop_guard_from_costmap=not args.fixture_guard))
+               enable_follow_path=True, enable_fleet_follow=bool(fleet), enable_teleop=True, map_root=str(map_root)))
         client = gateway(True)
         if stopping:
             return

@@ -51,7 +51,7 @@ def main():
     parser.add_argument('--host', required=True)
     parser.add_argument('--port', required=True, type=int)
     parser.add_argument('--op', required=True, choices=('pair', 'allow', 'estop-on', 'estop-off',
-                        'block-on', 'block-off', 'drive-on', 'drive-off', 'path-on', 'path-off'))
+                        'drive-on', 'drive-off', 'path-on', 'path-off'))
     args = parser.parse_args()
     root = args.root.resolve()
     if not re.fullmatch(r'/tmp/zkxs-p0p1-serve-[a-z0-9-]+/(a|b|c)', str(root)):
@@ -72,7 +72,7 @@ def main():
     else:
         if root.name == 'c':
             parser.error('C provides the archive interface only')
-        files = {'estop': 'fixture-estop', 'block': 'fixture-block', 'drive': 'fixture-drive-off',
+        files = {'estop': 'fixture-estop', 'drive': 'fixture-drive-off',
                  'path': 'fixture-path-block'}
         name, setting = args.op.split('-')
         flag = root / files[name]

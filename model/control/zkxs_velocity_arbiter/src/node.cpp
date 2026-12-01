@@ -60,11 +60,6 @@ ArbiterNode::ArbiterNode()
       arbiter_.health(sample_time(), timestamp(message->stamp), message->healthy && automatic,
         message->emergency_stop, message->standstill, sources);
     });
-  guard_ = create_subscription<msg::DirectMotionGuard>(
-    "/control/direct_motion_guard", latest, [this](msg::DirectMotionGuard::ConstSharedPtr message) {
-      arbiter_.guard(sample_time(), timestamp(message->stamp),
-        message->vision_clear, message->teleop_clear);
-    });
   auth_ = create_subscription<msg::SpeedAuthorization>(
     "/control/speed_authorization", latest, [this](msg::SpeedAuthorization::ConstSharedPtr message) {
       const auto time = sample_time();
@@ -130,7 +125,7 @@ Limits ArbiterNode::parameters()
     };
   return {
     duration("authorization_timeout_ms", 250), duration("health_timeout_ms", 250),
-    duration("command_timeout_ms", 200), duration("guard_timeout_ms", 150),
+    duration("command_timeout_ms", 200),
     duration("max_future_ms", 25), duration("stop_dwell_ms", 150),
     declare_parameter("max_forward_mps", 0.50, read_only()),
     declare_parameter("max_reverse_mps", 0.25, read_only()),

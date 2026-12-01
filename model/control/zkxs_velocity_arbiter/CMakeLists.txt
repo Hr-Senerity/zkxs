@@ -12,7 +12,6 @@ find_package(std_srvs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ArbiterStatus.msg"
   "msg/AuthorizedTwist.msg"
-  "msg/DirectMotionGuard.msg"
   "msg/DriveSafety.msg"
   "msg/SpeedAuthorization.msg"
   "srv/ResetEstop.srv"

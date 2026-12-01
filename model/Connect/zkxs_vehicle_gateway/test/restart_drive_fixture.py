@@ -98,7 +98,7 @@ def main():
 
     fixture = Path(__file__).resolve().with_name('localization_modes.py')
     args_run = [sys.executable, str(fixture), '--resume-fixture', '--directory', str(root),
-                '--rig-path', '/workspace/zkxs/build/robot_core/_connect_phase1', '--fixture-guard',
+                '--rig-path', '/workspace/zkxs/build/robot_core/_connect_phase1',
                 '--bind', args.bind, '--port', str(port), '--vehicle', vehicle,
                 '--serve-s', str(args.serve_s)]
     env = dict(os.environ, ROS_DOMAIN_ID=domain, ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST')
