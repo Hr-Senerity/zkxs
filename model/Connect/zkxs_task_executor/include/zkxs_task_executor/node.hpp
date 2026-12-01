@@ -18,6 +18,7 @@
 #include "zkxs_task_executor/msg/control_lease.hpp"
 #include "zkxs_task_executor/msg/readiness.hpp"
 #include "zkxs_task_executor/msg/task_view.hpp"
+#include "zkxs_task_executor/msg/navigation_activity.hpp"
 #include "zkxs_task_executor/srv/get_task.hpp"
 #include "zkxs_task_executor/srv/begin_map_job.hpp"
 #include "zkxs_task_executor/srv/teleop.hpp"
@@ -188,6 +189,7 @@ private:
   rclcpp::Publisher<Authorization>::SharedPtr authorization_;
   rclcpp::Publisher<Task>::SharedPtr status_;
   rclcpp::Publisher<msg::TaskView>::SharedPtr view_;
+  rclcpp::Publisher<msg::NavigationActivity>::SharedPtr navigation_activity_;
   std::string last_resume_block_;
   rclcpp::Subscription<msg::Readiness>::SharedPtr readiness_sub_;
   rclcpp::Subscription<msg::ControlLease>::SharedPtr lease_sub_;

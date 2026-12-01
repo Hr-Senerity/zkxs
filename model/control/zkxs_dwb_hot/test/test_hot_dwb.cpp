@@ -1,4 +1,5 @@
 #include "zkxs_dwb_hot/hot_dwb.hpp"
+#include "zkxs_dwb_hot/hot_checkers.hpp"
 #include "zkxs_dwb_hot/translation_first.hpp"
 
 #include <limits>
@@ -26,12 +27,13 @@ private:
 class PlannerFixture : public zkxs_dwb_hot::HotDwbLocalPlanner
 {
 public:
-  void start(const nav2_util::LifecycleNode::SharedPtr & node)
+  void start(const nav2_util::LifecycleNode::SharedPtr & node,
+    const std::string & first = "A", const std::string & second = "B")
   {
     auto a = std::make_shared<ConstantCritic>(2.0);
     auto b = std::make_shared<ConstantCritic>(3.0);
-    a->initialize(node, "A", "FollowPath", nullptr);
-    b->initialize(node, "B", "FollowPath", nullptr);
+    a->initialize(node, first, "FollowPath", nullptr);
+    b->initialize(node, second, "FollowPath", nullptr);
     critics_ = {a, b};
     short_circuit_trajectory_evaluation_ = false;
     trackCriticScales(node, "FollowPath");
@@ -105,6 +107,51 @@ TEST(HotDwb, TranslationOrderRetainsEverySampleAndTheOriginalPivotOrder)
         actual.push_back(ordered.nextTwist());
       }
       EXPECT_EQ(actual, translations);
+    }
+  }
+  rclcpp::shutdown();
+}
+
+TEST(HotDwb, GoalCheckerUsesOnlyCommittedTolerance)
+{
+  rclcpp::init(0, nullptr);
+  {
+    auto node = std::make_shared<nav2_util::LifecycleNode>("goal_tolerance_test");
+    zkxs_dwb_hot::HotGoalChecker checker;
+    checker.initialize(node, "goal", nullptr);
+    geometry_msgs::msg::Pose pose, target;
+    pose.orientation.w = target.orientation.w = 1.0;
+    pose.position.x = 0.30;
+    const geometry_msgs::msg::Twist stopped;
+    EXPECT_FALSE(checker.isGoalReached(pose, target, stopped));
+    const auto invalid = node->set_parameters_atomically({
+      rclcpp::Parameter("goal.xy_goal_tolerance", 0.40),
+      rclcpp::Parameter("goal.yaw_goal_tolerance", -1.0)});
+    EXPECT_FALSE(invalid.successful);
+    EXPECT_FALSE(checker.isGoalReached(pose, target, stopped));
+    const auto valid = node->set_parameters_atomically({
+      rclcpp::Parameter("goal.xy_goal_tolerance", 0.40),
+      rclcpp::Parameter("goal.yaw_goal_tolerance", 0.30)});
+    EXPECT_TRUE(valid.successful);
+    EXPECT_TRUE(checker.isGoalReached(pose, target, stopped));
+  }
+  rclcpp::shutdown();
+}
+
+TEST(HotDwb, RejectsDisablingEitherCollisionCritic)
+{
+  rclcpp::init(0, nullptr);
+  {
+    auto node = std::make_shared<nav2_util::LifecycleNode>("collision_scale_test");
+    PlannerFixture planner;
+    planner.start(node, "BaseObstacle", "ObstacleFootprint");
+    for (const auto * critic : {"BaseObstacle", "ObstacleFootprint"}) {
+      const auto key = std::string("FollowPath.") + critic + ".scale";
+      const auto invalid = node->set_parameters_atomically({rclcpp::Parameter(key, 0.0)});
+      EXPECT_FALSE(invalid.successful);
+      EXPECT_DOUBLE_EQ(node->get_parameter(key).as_double(), 1.0);
+      const auto valid = node->set_parameters_atomically({rclcpp::Parameter(key, 0.02)});
+      EXPECT_TRUE(valid.successful);
     }
   }
   rclcpp::shutdown();

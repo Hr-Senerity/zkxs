@@ -1,0 +1,148 @@
+--- a/pipelines/blocks/observations-gicp.yaml
++++ b/pipelines/blocks/observations-gicp.yaml
+@@ -103,7 +103,7 @@
+       voxel_size: "${MOLA_CLOUD_DECIMATION_VOXEL_SIZE_MAP|0.15}" # [m]
+       # A floor, not the target: the point count that matters is relative to
+       # the number of occupied voxels, which maximum_voxel_stride bounds.
+-      desired_output_point_count: "${MOLA_DECIMATED_POINTS_MAP|10000}"
++      desired_output_point_count: "P1_MAP_POINTS"
+       maximum_voxel_stride: "${MOLA_VOXEL_STRIDE_MAP|0}" # 0=off; 1=visit every occupied voxel
+       decimate_method: "${MOLA_DECIMATE_METHOD|DecimateMethod::FirstPoint}"
+       parallelization_grain_size: 8000 # When TBB is enabled, the grainsize for splitting the input clouds into threads
+@@ -114,7 +114,7 @@
+       input_pointcloud_layer: "decimated_for_map"
+       output_pointcloud_layer: "decimated_for_icp"
+       voxel_size: "${MOLA_CLOUD_DECIMATION_VOXEL_SIZE_ICP|0.10}" # [m]
+-      desired_output_point_count: "${MOLA_DECIMATED_POINTS_ICP|3000}"
++      desired_output_point_count: "P1_ICP_POINTS"
+       maximum_voxel_stride: "${MOLA_VOXEL_STRIDE_ICP|0}" # 0=off; 2=visit one occupied voxel in two
+       decimate_method: "${MOLA_DECIMATE_METHOD|DecimateMethod::FirstPoint}"
+       parallelization_grain_size: 8000 # When TBB is enabled, the grainsize for splitting the input clouds into threads
+--- a/module/include/mola_lidar_odometry/LidarOdometry.h
++++ b/module/include/mola_lidar_odometry/LidarOdometry.h
+@@ -1464,6 +1464,17 @@
+ 
+ protected:
+   // See docs in base class.
++  struct P1Budget
++  {
++    int iterations{16};
++    int map_points{10000};
++    int icp_points{3000};
++    std::string token{"startup"};
++  };
++  P1Budget p1_budget_;
++  std::string p1_observed_token_;
++  bool p1_budget_supported_{false};
++  void exposeP1Applied();
+   void onParameterUpdate(const mrpt::containers::yaml & names_values) override;
+   void onExposeParameters();  // called after initialization
+ 
+--- a/module/src/LidarOdometry_Initialize.cpp
++++ b/module/src/LidarOdometry_Initialize.cpp
+@@ -27,6 +27,7 @@
+ // MP2P_ICP:
+ #include <mp2p_icp/IcpPrepareCapable.h>
+ #include <mp2p_icp/icp_pipeline_from_yaml.h>
++#include <mrpt/core/get_env.h>
+ #include <mrpt/system/filesystem.h>
+ 
+ // Std:
+@@ -490,13 +491,28 @@
+           "filter stage will have no effect.");
+       }
+ 
++      p1_budget_supported_ = false;
++      p1_observed_token_.clear();
+       if (c.has("observations_filter_1st_pass")) {
++        std::stringstream filter_config;
++        filter_config << c["observations_filter_1st_pass"];
++        const auto filter_text = filter_config.str();
++        p1_budget_supported_ = filter_text.find("P1_MAP_POINTS") != std::string::npos &&
++                               filter_text.find("P1_ICP_POINTS") != std::string::npos;
++        if (p1_budget_supported_) {
++          p1_budget_ = {
++            mrpt::get_env<int>("MOLA_MAX_ICP_ITERATIONS", 16),
++            mrpt::get_env<int>("MOLA_DECIMATED_POINTS_MAP", 10000),
++            mrpt::get_env<int>("MOLA_DECIMATED_POINTS_ICP", 3000), "startup"};
++          state_.parameter_source.updateVariable("P1_MAP_POINTS", p1_budget_.map_points);
++          state_.parameter_source.updateVariable("P1_ICP_POINTS", p1_budget_.icp_points);
++        }
+         // Create, and copy my own verbosity level:
+         state_.pc_filter1 = mp2p_icp_filters::filter_pipeline_from_yaml(
+           c["observations_filter_1st_pass"], this->getMinLoggingLevel());
+ 
+         // Attach to the parameter source for dynamic parameters:
+         mp2p_icp::AttachToParameterSource(state_.pc_filter1, state_.parameter_source);
+       } else {
+         MRPT_LOG_WARN(
+           "No YAML entry 'observations_filter_1st_pass', this "
+--- a/module/src/LidarOdometry_Parameters.cpp
++++ b/module/src/LidarOdometry_Parameters.cpp
+@@ -575,6 +575,25 @@
+ 
+   ASSERT_(names_values.isMap());
+ 
++  if (names_values.has("p1_token")) {
++    P1Budget next{
++      names_values["p1_iterations"].as<int>(), names_values["p1_map_points"].as<int>(),
++      names_values["p1_icp_points"].as<int>(), names_values["p1_token"].as<std::string>()};
++    if (next.iterations < 1 || next.iterations > 64 || next.map_points < 100 ||
++        next.map_points > 50000 || next.icp_points < 100 || next.icp_points > next.map_points) {
++      throw std::invalid_argument("GICP budget outside P1 limits");
++    }
++    enqueue_locked_request([this, next]() {
++      if (!p1_budget_supported_) {
++        return;
++      }
++      auto imu_guard = mrpt::lockHelper(imu_state_mtx_);
++      state_.parameter_source.updateVariable("P1_MAP_POINTS", next.map_points);
++      state_.parameter_source.updateVariable("P1_ICP_POINTS", next.icp_points);
++      p1_budget_ = next;
++    });
++    return;
++  }
+   // Load parameters:
+   setActive(names_values.getOrDefault("active", isActive()));
+ 
+@@ -596,6 +615,20 @@
+   }
+ }
+ 
++void LidarOdometry::exposeP1Applied()
++{
++  if (!p1_budget_supported_ || p1_observed_token_ == p1_budget_.token) {
++    return;
++  }
++  mrpt::containers::yaml applied = mrpt::containers::yaml::Map();
++  applied["p1_applied_token"] = p1_budget_.token;
++  applied["p1_effective_iterations"] = p1_budget_.iterations;
++  applied["p1_effective_map_points"] = p1_budget_.map_points;
++  applied["p1_effective_icp_points"] = p1_budget_.icp_points;
++  this->exposeParameters(applied);
++  p1_observed_token_ = p1_budget_.token;
++}
++
+ void LidarOdometry::onExposeParameters()
+ {
+   mrpt::containers::yaml nv = mrpt::containers::yaml::Map();
+--- a/module/src/LidarOdometry_ProcessScan.cpp
++++ b/module/src/LidarOdometry_ProcessScan.cpp
+@@ -1241,6 +1241,9 @@
+     }
+ 
+     in.icp_params = params_.icp[in.align_kind].icp_parameters;
++    if (p1_budget_supported_) {
++      in.icp_params.maxIterations = p1_budget_.iterations;
++    }
+     in.last_keyframe_pose = state_.last_lidar_pose.mean;
+ 
+     if (state_.last_icp_timestamp) {
+@@ -1358,6 +1361,7 @@
+       icpCase.icp->align(
+         *observation, *state_.local_map, current_solution, icp_params, icp_result, in.prior);
+ #endif
++      exposeP1Applied();
+ 
+       // A hook stop leaves the loop before its counter increments, so the
+       // stopped iteration is not included in nIterations: count it here, or a

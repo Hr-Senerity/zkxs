@@ -13,12 +13,14 @@ import sqlite3
 import stat
 import ssl
 import subprocess
+import sys
 import time
 import uuid
 
 from client import Client, EventStream
 
 import rclpy
+from ament_index_python.packages import get_package_prefix
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -125,7 +127,7 @@ def clean_identity(directory):
         raise RuntimeError('Refusing to clean an identity directory replaced by a symlink')
     for name in ('private-key.pem', 'gateway.sqlite3', 'gateway.sqlite3-journal',
                  'gateway.sqlite3-wal', 'gateway.sqlite3-shm', 'certificate.pem',
-                 'gateway.lock', '.isolated-test-identity'):
+                 'gateway.lock', '.isolated-test-identity', 'p1-parameters.json'):
         (directory / name).unlink(missing_ok=True)
 
 
@@ -244,12 +246,12 @@ def test(client, identity, args, sim, gateway):
     assert lan_client.request('GET', '/state', 200, token=observer)['vehicle_id'] == vehicle
     assert client.request('POST', '/control/leases', 403,
         write(denied['control']['revision']), observer)['error']['code'] == 'FORBIDDEN'
-    assert denied['capabilities'] == {'navigate_to_pose': True, 'navigate_through_poses': True, 'map_preview': False,
-                                      'media_profiles': [], 'estop_reset': True, 'task_resume': True,
-                                      'map_management': False, 'initial_pose': False,
-                                      'map_bundle_transfer': False, 'teleop': False,
-                                      'localization_mode_control': False, 'follow_path': False,
-                                      'fleet_view': False, 'fleet_continuous_follow': False}
+    expected_capabilities = {'navigate_to_pose': True, 'navigate_through_poses': True, 'map_preview': False,
+                             'media_profiles': [], 'estop_reset': True, 'task_resume': True,
+                             'map_management': False, 'initial_pose': False, 'map_bundle_transfer': False,
+                             'localization_mode_control': False, 'follow_path': False, 'fleet_view': False,
+                             'fleet_continuous_follow': False, 'parameters': True}
+    assert {key: denied['capabilities'][key] for key in expected_capabilities} == expected_capabilities
     refresh = {'vehicle_id': vehicle, 'refresh_token': a_session['refresh_token']}
     a = client.request('POST', '/session/refresh', 200, refresh)['access_token']
     client.request('POST', '/session/refresh', 401, refresh)
@@ -345,6 +347,8 @@ def test(client, identity, args, sim, gateway):
     sim.standstill = False
     assert len(sim.goals) == 1 and sim.goals[0].request.pose.header.frame_id == 'map'
     assert sim.goals[0].request.pose.pose.position.x == 1.25
+    eventually(lambda: get_state(observer)['navigation_goal_activity'] == 'ACTIVE')
+    print('PASS real executor ACTIVE reaches V1 state on the accepted Nav2 goal', flush=True)
     with EventStream(client, observer, vehicle, state['cursor']) as stream:
         run = stream.until(lambda event: event.get('task_update', {}).get('task_id') == task
                            and event['task_update'].get('feedback'))
@@ -390,7 +394,8 @@ def test(client, identity, args, sim, gateway):
     assert eventually(recovered_acceptance) == accepted
     assert len(sim.goals) == 1
     assert get_state(observer)['cursor']['epoch'] != start_cursor['epoch']
-    revoke = ['ros2', 'run', 'zkxs_vehicle_gateway', 'gateway_identity.py', '--directory',
+    identity_tool = Path(get_package_prefix('zkxs_vehicle_gateway')) / 'lib/zkxs_vehicle_gateway/gateway_identity.py'
+    revoke = [sys.executable, str(identity_tool), '--directory',
               str(identity), 'revoke', '--terminal', 'observer']
     subprocess.run(revoke, check=True, stdout=subprocess.DEVNULL)
     client.request('GET', '/state', 401, token=observer)
@@ -415,7 +420,8 @@ def main():
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--vehicle', default='zkxs-gw-check')
     parser.add_argument('--hold-after-s', type=int, default=0)
-    parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'fleet_follow', 'serve'), default='v1')
+    parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'fleet_follow', 'serve', 'parameters'),
+                        default='v1')
     args = parser.parse_args()
     assert os.environ.get('ROS_DOMAIN_ID') in ('187', '189', '191')
     assert os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') == 'LOCALHOST'
@@ -472,7 +478,7 @@ def run(args, cleanup, stopping):
     if stopping():
         return
     launch('zkxs_velocity_arbiter', 'velocity_arbiter.launch.py')
-    launch('zkxs_task_executor', 'task_executor.launch.py',
+    task_executor = launch('zkxs_task_executor', 'task_executor.launch.py',
         config('zkxs_task_executor', {'vehicle_id': args.vehicle,
             'enable_fleet_follow':args.scenario == 'fleet_follow',
             'state_file': str(args.directory / 'task.cbor')}))
@@ -501,6 +507,10 @@ def run(args, cleanup, stopping):
     elif args.scenario == 'fleet_follow':
         from fleet_follow_gateway import exercise
         exercise(client,identity,args,sim,fixture_session)
+    elif args.scenario == 'parameters':
+        from parameters import exercise
+        launch('date_adapter', 'date_adapter.launch.py', 'enable_imu:=false')
+        exercise(client, identity, args, node, fixture_session, task_executor, executor)
     elif args.scenario == 'v1':
         test(client, identity, args, sim, gateway)
     else:

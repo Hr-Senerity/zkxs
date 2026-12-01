@@ -1,3 +1,5 @@
+import json
+import os
 from pathlib import Path
 
 from launch import LaunchDescription
@@ -6,6 +8,32 @@ from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterFile
+
+
+def controller_startup_values():
+    identity = os.environ.get('ZKXS_GATEWAY_IDENTITY')
+    startup = Path(identity) / 'p1-parameters.json' if identity else None
+    if startup is None or not startup.is_file():
+        return {}
+    with startup.open(encoding='utf-8') as stream:
+        groups = json.load(stream)
+    overrides = {}
+    checkers = groups.get('nav2_goal_progress', {}).get('values', {})
+    for key in ('xy_goal_tolerance', 'yaw_goal_tolerance'):
+        if key in checkers:
+            overrides[f'goal_checker.{key}'] = float(checkers[key])
+    for key in ('required_movement_radius', 'required_movement_angle', 'movement_time_allowance'):
+        if key in checkers:
+            overrides[f'progress_checker.{key}'] = float(checkers[key])
+    critics = groups.get('nav2_critics', {}).get('values', {})
+    for key, name in (
+        ('path_align', 'PathAlign'), ('goal_align', 'GoalAlign'),
+        ('path_dist', 'PathDist'), ('goal_dist', 'GoalDist'),
+        ('base_obstacle', 'BaseObstacle'), ('obstacle_footprint', 'ObstacleFootprint'),
+    ):
+        if key in critics:
+            overrides[f'FollowPath.{name}.scale'] = float(critics[key])
+    return overrides
 
 
 def start_navigation(context):
@@ -34,9 +62,11 @@ def start_navigation(context):
         ('nav2_behaviors', 'behavior_server', 'behavior_server'),
         ('nav2_bt_navigator', 'bt_navigator', 'bt_navigator'),
     ]
+    controller_overrides = controller_startup_values()
     actions = [
         Node(package=package, executable=executable, name=name, output='screen',
-             parameters=[params], remappings=[('cmd_vel', '/navigation/cmd_vel')])
+             parameters=[params, controller_overrides] if name == 'controller_server' and
+             controller_overrides else [params], remappings=[('cmd_vel', '/navigation/cmd_vel')])
         for package, executable, name in servers
     ]
     names = [name for _, _, name in servers]

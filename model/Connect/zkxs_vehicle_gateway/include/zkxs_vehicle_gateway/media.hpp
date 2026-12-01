@@ -24,6 +24,7 @@ public:
   void retain(std::size_t stream);
   void release(std::size_t stream);
   std::shared_ptr<const Frame> frame(std::size_t stream) const;
+  std::string active_rgb_preview_topic() const;
 
 private:
   struct Impl;

@@ -14,8 +14,15 @@ namespace
 
 bool valid_scale(const rclcpp::Parameter & parameter)
 {
-  return parameter.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE &&
-         std::isfinite(parameter.as_double()) && parameter.as_double() >= 0.0;
+  if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE ||
+    !std::isfinite(parameter.as_double()))
+  {
+    return false;
+  }
+  const auto & key = parameter.get_name();
+  const bool collision = key.ends_with(".BaseObstacle.scale") ||
+    key.ends_with(".ObstacleFootprint.scale");
+  return collision ? parameter.as_double() >= 0.02 : parameter.as_double() >= 0.0;
 }
 
 }  // namespace
@@ -38,7 +45,7 @@ void HotDwbLocalPlanner::trackCriticScales(
     const auto key = name + "." + critic->getName() + ".scale";
     const auto parameter = node->get_parameter(key);
     if (!valid_scale(parameter)) {
-      throw std::invalid_argument(key + " must be a finite, nonnegative double");
+      throw std::invalid_argument(key + " is invalid; collision scales must be at least 0.02");
     }
     keys_.push_back(key);
     scales_.push_back(parameter.as_double());
@@ -51,7 +58,7 @@ void HotDwbLocalPlanner::trackCriticScales(
         !valid_scale(parameter))
       {
         result.successful = false;
-        result.reason = parameter.get_name() + " must be a finite, nonnegative double";
+        result.reason = parameter.get_name() + " is invalid; collision scales must be at least 0.02";
         break;
       }
     }

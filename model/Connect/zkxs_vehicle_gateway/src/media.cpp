@@ -348,4 +348,11 @@ std::shared_ptr<const VehicleMedia::Frame> VehicleMedia::frame(std::size_t strea
   std::lock_guard lock(impl_->mutex);
   return impl_->frames.at(stream);
 }
+
+std::string VehicleMedia::active_rgb_preview_topic() const
+{
+  const std::lock_guard lock(impl_->mutex);
+  const auto & subscription = impl_->image_subs[0];
+  return subscription ? subscription->get_topic_name() : std::string{};
+}
 }

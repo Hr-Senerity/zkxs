@@ -42,6 +42,9 @@ stage_patched_source() (
     shift 3
     local source_id stage
     source_id="$(git -C "$upstream" rev-parse HEAD):$(sha256sum "$patch" | cut -d' ' -f1)"
+    if [[ "$upstream" == "$odometry_root" ]]; then
+        source_id+=":$(sha256sum "$locks/mola-p1-gicp.patch" | cut -d ' ' -f1)"
+    fi
     if [[ -r "$destination/.zkxs-source-id" &&
           "$(cat "$destination/.zkxs-source-id")" == "$source_id" ]]; then
         return
@@ -50,6 +53,9 @@ stage_patched_source() (
     trap 'rm -rf -- "$stage"' EXIT
     git -C "$upstream" archive HEAD "$@" | tar -xf - -C "$stage"
     (cd "$stage"; GIT_CEILING_DIRECTORIES="$build" git apply --no-index "$patch")
+    if [[ "$upstream" == "$odometry_root" ]]; then
+        (cd "$stage"; GIT_CEILING_DIRECTORIES="$build" git apply --no-index "$locks/mola-p1-gicp.patch")
+    fi
     printf '%s\n' "$source_id" > "$stage/.zkxs-source-id"
     rm -rf -- "$destination"
     mv -- "$stage" "$destination"
