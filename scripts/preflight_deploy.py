@@ -119,7 +119,7 @@ def check_configuration(services, running, build_images):
     if not account.pw_uid or not re.fullmatch(r'/[A-Za-z0-9_./-]+', account.pw_dir):
         raise ValueError('Deployment requires a non-root user with an absolute home path.')
     for key in ('ZKXS_GATEWAY_CONFIG', 'ZKXS_TASK_EXECUTOR_CONFIG', 'ZKXS_TRACK_CONFIG',
-                'ZKXS_AIRY_CONFIG', 'ZKXS_NAVIGATION_MAP_FILE'):
+                'ZKXS_AIRY_CONFIG', 'ZKXS_AIRY_IMU_CONFIG', 'ZKXS_NAVIGATION_MAP_FILE'):
         value = environment.get(key)
         if value and not Path(value).is_absolute():
             raise ValueError(f'{key} must be an absolute container path.')

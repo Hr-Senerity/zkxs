@@ -1,0 +1,5 @@
+airy_imu_adapter:
+  ros__parameters:
+    calibration:
+      # 本车 RSAIRY 解码值以 g 表示。校正话题使用 m/s²，角速度保留 rad/s。
+      linear_acceleration_scale: 9.80665

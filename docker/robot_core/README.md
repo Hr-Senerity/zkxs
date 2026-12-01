@@ -127,3 +127,21 @@ L4T 36.4.3、Docker 27.5.1、Compose 2.32.4。复用在 NX 构建的 Jazzy ARM64
 | 物理插回，18:29:13 UTC | 容器用宿主当前的 `/dev/video0` 和新的 `/dev/bus/usb/001/011` 恢复深度取帧与描述符读取。3 帧均含有效深度。 |
 
 各阶段容器 ID 和启动时间一致。NX 当时没有枚举出 `ttyUSB*` 或 `ttyACM*`，因此多串口并行、串口读写和 `/dev/robot-base` 的实物测试待有设备时完成。相机验证覆盖重新打开节点，长期运行的 ROS 2 相机驱动及需 USB 总线写权限的 SDK 需分别验证。
+
+### zkxs-001 的 D6、Airy 和传感器 TF
+
+在本车部署使用的环境文件中设置以下容器路径。D6 配置通过 USB 序列号绑定本车的 C 板。
+
+```dotenv
+ZKXS_TRACK_CONFIG=/workspace/zkxs/config/vehicles/zkxs-001/track_sdk_d6.yaml
+ZKXS_AIRY_CONFIG=/workspace/zkxs/config/vehicles/zkxs-001/airy.yaml
+ZKXS_AIRY_IMU_CONFIG=/workspace/zkxs/config/vehicles/zkxs-001/airy_imu.yaml
+ZKXS_SENSOR_KIT_ENABLED=true
+ZKXS_ORBBEC_ENABLED=false
+```
+
+Airy 向 NX 雷达口的 `192.168.1.102` 发送 UDP。校正后的 IMU 话题将原始加速度从 g 换算为 m/s²。用 `ros2 param get /airy_imu_adapter calibration.linear_acceleration_scale` 核对系数，用静置数据核对三轴模长接近 9.81 m/s²。
+
+D6 以 22 mm 主动轮半径和 200 mm 履带中心距计算里程计，尺寸待地面标定。独立车身急停适用性保留为未知。用 `ros2 topic echo /control/drive_safety --once` 查看各反馈有效位。
+
+`track_sensor_kit` 根据[参考安装外参](../../model/vehicle/track_sensor_kit/config/sensor_extrinsics.yaml)生成相对 `base_link` 的三个固定关节。用 `ros2 run tf2_ros tf2_echo base_link rslidar` 核对雷达变换。IMU 和相机坐标分别为 `imu_link` 和 `camera_link`。验收外参需要实测安装位置和朝向，预留的相机坐标系可以在相机未安装时发布。
