@@ -5,6 +5,7 @@
 #include <chrono>
 #include <deque>
 #include <mutex>
+#include <set>
 #include <string>
 #include <array>
 #include <unordered_map>
@@ -15,6 +16,7 @@
 #include "zkxs_vehicle_gateway/store.hpp"
 #include "zkxs_vehicle_gateway/maps.hpp"
 #include "zkxs_vehicle_gateway/media.hpp"
+#include "zkxs_vehicle_gateway/parameters.hpp"
 
 namespace zkxs_vehicle_gateway
 {
@@ -99,6 +101,8 @@ private:
   Reply install_session(const Actor & actor);
   std::optional<Actor> authenticate(const std::string & token_hash);
   Reply write(const std::string & path, const Json & body, const std::string & token);
+  Reply parameter_read(const std::string & path, const Actor & actor);
+  Reply parameter_write(const Json & body, const Actor & actor, const std::string & id);
   Reply lease_write(const std::string & path, const Json & body, const Actor & actor,
     const std::string & id, const std::string & digest, std::uint64_t expected);
   Reply task_write(std::unique_lock<std::mutex> & lock, const std::string & path,
@@ -186,5 +190,7 @@ private:
   std::unordered_map<std::string,Budget> budgets_;
   std::unordered_map<std::string,bool> media_peers_;
   Json last_job_;
+  std::set<std::pair<std::string, std::string>> parameter_operations_;
+  std::unique_ptr<VehicleParameters> parameters_;
 };
 }

@@ -375,6 +375,29 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
       {"fleet_view", !fleet_session_.empty()}, {"fleet_continuous_follow", false},
       {"media_profiles", media_.profiles()}}},
     {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}};
+  state_["capabilities"]["parameters"] = true;
+  parameters_ = std::make_unique<VehicleParameters>(ros_, media_, directory / "p1-parameters.json", [this] {
+    const auto sample = ros_.sample();
+    const auto age = sample.program ? ros_.age_ms(sample.program->stamp) : std::nullopt;
+    return age && *age <= 1000 && sample.program->vehicle_id == vehicle_id &&
+           sample.program->state == "STOPPED";
+  }, [this](const std::string & group, const Json & request, Json result) {
+    const std::lock_guard lock(mutex_);
+    try {
+      const auto principal = request.at("principal").get<std::string>();
+      const auto id = request.at("id").get<std::string>();
+      result["vehicle_id"] = vehicle_id;
+      result["group"] = group;
+      result["request_id"] = id;
+      store_.execute("UPDATE requests SET status=200,response=? WHERE principal=? AND id=? "
+        "AND intent='parameters' AND json_extract(response,'$.status') IN ('PENDING_START','ACCEPTED','UNCERTAIN')",
+        {result.dump(), principal, id});
+      return true;
+    } catch (const std::exception &) {
+      RCLCPP_ERROR(ros_.get_logger(), "Could not persist the startup parameter receipt");
+      return false;
+    }
+  });
   tick();
 }
 
@@ -566,6 +589,9 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
     if (method == "GET" && path == "/state") {
       return {200, snapshot()};
     }
+    if (method == "GET" && path.starts_with("/parameters?")) {
+      return parameter_read(path, *actor);
+    }
     if (method == "GET" && maps_.enabled() && path.starts_with("/jobs/")) {
       sync_job();
       const auto job_id = operation_id(path, "/jobs/", "");
@@ -726,6 +752,9 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
     return error("FORBIDDEN");
   }
   const auto id = request_id(body);
+  if (path == "/parameters") {
+    return parameter_write(body, *actor, id);
+  }
   const bool fleet_follow = (path == "/tasks" && body.value("type","") == "continuous_follow") ||
     (path.starts_with("/tasks/") && (path.ends_with("/reference") ||
     (path.ends_with("/resume") && body.contains("fleet_context"))));
@@ -834,6 +863,120 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
     return teleop_write(lock, path, body, *actor, id, expected, digest, prior);
   }
   return task_write(lock, path, normalized, *actor, id, digest, expected, prior);
+}
+
+Reply Api::parameter_read(const std::string & path, const Actor & actor)
+{
+  constexpr std::string_view group_key = "/parameters?group=";
+  constexpr std::string_view request_key = "/parameters?request_id=";
+  if (path.starts_with(group_key)) {
+    const auto group = path.substr(group_key.size());
+    auto view = parameters_->view(group);
+    if (!view) {
+      return error("INVALID_ARGUMENT");
+    }
+    (*view)["vehicle_id"] = vehicle_id;
+    (*view)["group"] = group;
+    return {200, std::move(*view)};
+  }
+  if (!path.starts_with(request_key)) {
+    return error("INVALID_ARGUMENT");
+  }
+  const auto id = request_id({{"request_id", path.substr(request_key.size())}});
+  const auto row = store_.one(
+    "SELECT response FROM requests WHERE principal=? AND id=? AND intent='parameters' AND created>?",
+    {actor.principal, id, std::to_string(seconds_now() - request_window)});
+  if (!row) {
+    return error("NOT_FOUND", id);
+  }
+  auto result = Json::parse(row->front());
+  if (result["status"] == "PENDING_START") {
+    if (auto updated = parameters_->startup_result(
+        result.at("group").get<std::string>(), sha256(actor.principal + ':' + id)))
+    {
+      (*updated)["vehicle_id"] = result.at("vehicle_id");
+      (*updated)["group"] = result.at("group");
+      (*updated)["request_id"] = id;
+      store_.execute("UPDATE requests SET status=200,response=? WHERE principal=? AND id=?",
+        {updated->dump(), actor.principal, id});
+      result = std::move(*updated);
+    }
+  }
+  if (!parameter_operations_.contains({actor.principal, id}) && result["status"] == "ACCEPTED") {
+    result["status"] = "UNCERTAIN";
+    result["error"] = {{"code", "INTERRUPTED"}, {"message", "Gateway restarted before confirmation"}};
+  }
+  return {200, std::move(result)};
+}
+
+Reply Api::parameter_write(const Json & body, const Actor & actor, const std::string & id)
+{
+  const auto digest = sha256(Json::array({"POST", "/parameters", body}).dump());
+  store_.execute("DELETE FROM requests WHERE created<=?", {std::to_string(seconds_now() - request_window)});
+  const auto prior = store_.one("SELECT digest,response FROM requests WHERE principal=? AND id=?",
+    {actor.principal, id});
+  if (prior) {
+    if (prior->front() != digest) {
+      return error("ID_CONFLICT", id);
+    }
+    auto reply = parameter_read("/parameters?request_id=" + id, actor);
+    if (reply.status == 200 && reply.body["status"] == "ACCEPTED") {
+      reply.status = 202;
+    }
+    return reply;
+  }
+  if (fault_) {
+    return error("STORAGE_FAILED", id);
+  }
+  expire();
+  if (!held(actor, body)) {
+    return error("LEASE_EXPIRED", id);
+  }
+  if (decimal(store_.one("SELECT count(*) FROM requests")->front()) >= 16384) {
+    return error("QUOTA_EXCEEDED", id);
+  }
+  const auto group = string(body, "group");
+  const auto group_revision = std::to_string(number(body, "expected_group_revision"));
+  Json accepted;
+  const auto add_identity = [this, group, id](Json & result) {
+      result["vehicle_id"] = vehicle_id;
+      result["group"] = group;
+      result["request_id"] = id;
+    };
+  const auto failure = parameters_->submit(
+    group, {{"token", sha256(actor.principal + ':' + id)}, {"principal", actor.principal}, {"id", id}},
+    group_revision, body.at("values"),
+    [this, actor, body] {
+      const std::lock_guard lock(mutex_);
+      const auto role = store_.one("SELECT role FROM pairings WHERE principal=?", {actor.principal});
+      return !fault_ && role && role->front() == "operator" && held(actor, body);
+    },
+    [&](const Json & view) {
+      accepted = view;
+      add_identity(accepted);
+      accepted["status"] = "ACCEPTED";
+      accepted["error"] = nullptr;
+      parameter_operations_.emplace(actor.principal, id);
+      try {
+        store_.execute("INSERT INTO requests VALUES (?,?,?,'parameters',202,?,?)",
+          {actor.principal, id, digest, accepted.dump(), std::to_string(seconds_now())});
+      } catch (...) {
+        parameter_operations_.erase({actor.principal, id});
+        throw;
+      }
+    },
+    [this, actor, id, add_identity](Json result) {
+      const std::lock_guard lock(mutex_);
+      try {
+        add_identity(result);
+        store_.execute("UPDATE requests SET status=200,response=? WHERE principal=? AND id=?",
+          {result.dump(), actor.principal, id});
+      } catch (const std::exception &) {
+        RCLCPP_ERROR(ros_.get_logger(), "Could not persist the parameter result");
+      }
+      parameter_operations_.erase({actor.principal, id});
+    });
+  return failure.empty() ? Reply{202, std::move(accepted)} : error(failure, id);
 }
 
 Reply Api::program_write(std::unique_lock<std::mutex> & lock, const Json & body, const Actor & actor,
@@ -2034,6 +2177,12 @@ void Api::reconcile()
   const auto program_age = sample.program ? ros_.age_ms(sample.program->stamp) : std::nullopt;
   const bool program_fresh = program_age && *program_age <= 1000 &&
     sample.program->vehicle_id == vehicle_id;
+  const auto mode = maps_.enabled() ? maps_.fresh_mode() : std::nullopt;
+  const bool program_stopped = program_fresh && sample.program->state == "STOPPED";
+  const auto activity_age = sample.navigation_activity ?
+    ros_.age_ms(sample.navigation_activity->stamp) : std::nullopt;
+  const bool activity_fresh = activity_age && *activity_age <= 750 &&
+    sample.navigation_activity->vehicle_id == vehicle_id;
   capabilities["program_control"] = program_fresh && ros_.program_ready();
   capabilities["teleop"] = ros_.teleop_ready();
   capabilities["app_soft_estop"] = ros_.soft_estop_ready();
@@ -2051,7 +2200,10 @@ void Api::reconcile()
   }
   const Json next = {{"localization", localization}, {"safety", safety},
         {"program", program_json(program_fresh ? &*sample.program : nullptr)},
-        {"mode", maps_.enabled() ? maps_.mode() : ready ? "LOCALIZING" : "STANDBY"},
+        {"mode", program_stopped ? "STANDBY" :
+          mode.value_or(!maps_.enabled() && ready ? "LOCALIZING" : "STANDBY")},
+        {"localization_mode_fresh", program_stopped || mode.has_value()},
+        {"navigation_goal_activity", activity_fresh ? sample.navigation_activity->activity : "UNKNOWN"},
         {"health", {{"navigation", navigation ? "READY" : "UNAVAILABLE"},
           {"localization", ready ? "READY" : "UNAVAILABLE"},
           {"drive", !safe_fresh ? "UNKNOWN" : sample.drive->healthy ? "READY" : "DEGRADED"},

@@ -1,0 +1,213 @@
+--- a/orbbec_camera/include/orbbec_camera/ob_camera_node.h
++++ b/orbbec_camera/include/orbbec_camera/ob_camera_node.h
+@@ -348,6 +348,12 @@
+   void onTemperatureUpdate(diagnostic_updater::DiagnosticStatusWrapper& status);
+ 
+   void setupCameraCtrlServices();
++  void setupP1RgbServices();
++  std::atomic<int64_t> p1_color_frame_us_{0};
++  std::atomic<int64_t> p1_depth_frame_us_{0};
++  std::string p1_applied_token_;
++  rclcpp::Service<GetString>::SharedPtr p1_rgb_state_;
++  rclcpp::Service<SetString>::SharedPtr p1_rgb_apply_;
+ 
+   void getColorQueueStatsCallback(const std::shared_ptr<std_srvs::srv::SetBool::Request>& request,
+                                   std::shared_ptr<std_srvs::srv::SetBool::Response>& response);
+--- a/orbbec_camera/src/ob_camera_node.cpp
++++ b/orbbec_camera/src/ob_camera_node.cpp
+@@ -5222,6 +5222,7 @@
+     setupCameraInfo();
+     selectBaseStream();
+     setupCameraCtrlServices();
++    setupP1RgbServices();
+     setupPublishers();
+     setupDiagnosticUpdater();
+     exportConfigJsonIfRequested();
+@@ -6767,6 +6768,12 @@
+   }
+   if (frame_set == nullptr) {
+     return;
++  }
++  if (frame_set->getFrame(OB_FRAME_COLOR)) {
++    p1_color_frame_us_.store(getSteadyNowUs());
++  }
++  if (frame_set->getFrame(OB_FRAME_DEPTH)) {
++    p1_depth_frame_us_.store(getSteadyNowUs());
+   }
+   if (timestamp_csv_logger_ && timestamp_csv_logger_->imageEnabled()) {
+     const auto frame_set_arrival_system_us = getSystemNowUs();
+--- a/orbbec_camera/src/ros_service.cpp
++++ b/orbbec_camera/src/ros_service.cpp
+@@ -17,6 +17,8 @@
+ #include "orbbec_camera/ob_camera_node.h"
+ #include <algorithm>
+ #include <cctype>
++#include <chrono>
++#include <tuple>
+ #include <rclcpp/rclcpp.hpp>
+ #include <nlohmann/json.hpp>
+ #include <thread>
+@@ -121,6 +123,129 @@
+ 
+ }  // namespace
+ 
++void OBCameraNode::setupP1RgbServices() {
++  using Json = nlohmann::json;
++  const auto can_access = [this](OBPropertyID property) {
++    return device_->isPropertySupported(property, OB_PERMISSION_READ_WRITE);
++  };
++  p1_rgb_state_ = node_->create_service<GetString>("p1_rgb_state",
++      [this, can_access](GetString::Request::SharedPtr, GetString::Response::SharedPtr response) {
++        std::lock_guard<decltype(device_lock_)> lock(device_lock_);
++        try {
++          if (!is_camera_node_initialized_ || !device_ || is_playback_device_) {
++            return;
++          }
++          const bool enabled = enable_stream_[COLOR];
++          const auto current = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++          const auto stamp = p1_color_frame_us_.load();
++          Json data = {{"values", {{"enabled", enabled}, {"exposure", nullptr}, {"gain", nullptr}}},
++                       {"stream_active", nullptr}, {"preview_only", nullptr}, {"auto_exposure", nullptr}};
++          data["p1_applied_token"] = p1_applied_token_;
++          if (pipeline_started_) {
++            data["stream_active"] = enabled && stamp > 0 && current - stamp <= 750000;
++          }
++          const bool aligned_depth = depth_registration_ || node_->get_parameter("depth_registration").as_bool();
++          data["preview_only"] = !aligned_depth && !enable_colored_point_cloud_ && !enable_d2c_viewer_;
++          data["driver_dependencies"] = {{"depth_registration", aligned_depth},
++              {"colored_point_cloud", enable_colored_point_cloud_},
++              {"d2c_viewer", enable_d2c_viewer_}};
++          if (device_->isPropertySupported(OB_PROP_COLOR_AUTO_EXPOSURE_BOOL, OB_PERMISSION_READ)) {
++            data["auto_exposure"] = device_->getBoolProperty(OB_PROP_COLOR_AUTO_EXPOSURE_BOOL);
++          }
++          if (can_access(OB_PROP_COLOR_EXPOSURE_INT)) {
++            data["values"]["exposure"] = device_->getIntProperty(OB_PROP_COLOR_EXPOSURE_INT);
++            const auto bounds = device_->getIntPropertyRange(OB_PROP_COLOR_EXPOSURE_INT);
++            data["exposure_bounds"] = {bounds.min, bounds.max};
++          }
++          if (can_access(OB_PROP_COLOR_GAIN_INT)) {
++            data["values"]["gain"] = device_->getIntProperty(OB_PROP_COLOR_GAIN_INT);
++            const auto bounds = device_->getIntPropertyRange(OB_PROP_COLOR_GAIN_INT);
++            data["gain_bounds"] = {bounds.min, bounds.max};
++          }
++          response->data = data.dump();
++          response->success = true;
++        } catch (const std::exception& e) {
++          response->message = e.what();
++        }
++      });
++  p1_rgb_apply_ = node_->create_service<SetString>("p1_rgb_apply",
++      [this, can_access](SetString::Request::SharedPtr request, SetString::Response::SharedPtr response) {
++        std::lock_guard<decltype(device_lock_)> lock(device_lock_);
++        try {
++          if (!is_camera_node_initialized_ || !device_ || !pipeline_started_ || is_playback_device_) {
++            response->message = "Camera unavailable";
++            return;
++          }
++          const auto values = Json::parse(request->data);
++          const auto token = values.at("p1_token").get<std::string>();
++          const bool previous = enable_stream_[COLOR];
++          const bool next = values.at("enabled").get<bool>();
++          std::vector<std::tuple<OBPropertyID, int, int>> changes;
++          for (const auto& [name, property] : {
++              std::pair{"exposure", OB_PROP_COLOR_EXPOSURE_INT},
++              std::pair{"gain", OB_PROP_COLOR_GAIN_INT}}) {
++            const auto& value = values.at(name);
++            if (value.is_null()) {
++              continue;
++            }
++            if (!can_access(property) || !value.is_number_integer() || !next ||
++                !device_->isPropertySupported(OB_PROP_COLOR_AUTO_EXPOSURE_BOOL, OB_PERMISSION_READ) ||
++                device_->getBoolProperty(OB_PROP_COLOR_AUTO_EXPOSURE_BOOL)) {
++              throw std::invalid_argument("Manual RGB property unavailable");
++            }
++            const auto bounds = device_->getIntPropertyRange(property);
++            const auto requested = value.get<int64_t>();
++            if (requested < bounds.min || requested > bounds.max) {
++              throw std::invalid_argument("RGB property outside device range");
++            }
++            changes.emplace_back(property, device_->getIntProperty(property), static_cast<int>(requested));
++          }
++          std::string reason;
++          const auto wait_frames = [this](bool color) {
++            for (int i = 0; i < 30; ++i) {
++              if ((!color || p1_color_frame_us_.load() != 0) &&
++                  (!enable_stream_[DEPTH] || p1_depth_frame_us_.load() != 0)) {
++                return true;
++              }
++              std::this_thread::sleep_for(std::chrono::milliseconds(50));
++            }
++            return false;
++          };
++          try {
++            if (next != previous && (!toggleSensor(COLOR, next, reason) || !wait_frames(next))) {
++              throw std::runtime_error(reason.empty() ? "New camera frames unconfirmed" : reason);
++            }
++            for (const auto& [key, old, next_value] : changes) {
++              (void)old;
++              device_->setIntProperty(key, next_value);
++              if (device_->getIntProperty(key) != next_value) {
++                throw std::runtime_error("RGB device readback mismatch");
++              }
++            }
++            p1_applied_token_ = token;
++            response->success = true;
++          } catch (const std::exception& e) {
++            bool restored = true;
++            for (const auto& [key, old, next_value] : changes) {
++              (void)next_value;
++              try {
++                device_->setIntProperty(key, old);
++                restored = device_->getIntProperty(key) == old && restored;
++              } catch (...) {
++                restored = false;
++              }
++            }
++            if (next != previous) {
++              restored = toggleSensor(COLOR, previous, reason) && wait_frames(previous) && restored;
++            }
++            response->message = restored ? e.what() : "UNCERTAIN: RGB rollback not confirmed";
++          }
++        } catch (const std::exception& e) {
++          response->message = e.what();
++        }
++      });
++}
++
+ void OBCameraNode::setupCameraCtrlServices() {
+   using std_srvs::srv::SetBool;
+   get_color_queue_stats_srv_ = node_->create_service<SetBool>(
+@@ -129,7 +254,7 @@
+         getColorQueueStatsCallback(request, response);
+       });
+   for (auto stream_index : IMAGE_STREAMS) {
+-    if (!enable_stream_[stream_index]) {
++    if (!enable_stream_[stream_index] && stream_index != COLOR) {
+       continue;
+     }
+     auto stream_name = stream_name_[stream_index];
+@@ -2304,7 +2429,24 @@
+     stopColorFrameThreads();
+     clearColorFrameQueues();
+     enable_stream_[stream_index] = enabled;
++    if (stream_index == COLOR) {
++      p1_color_frame_us_.store(0);
++      p1_depth_frame_us_.store(0);
++      depth_registration_ = enabled && node_->get_parameter("depth_registration").as_bool();
++      setupImagePublisher(COLOR);
++      if (enabled && !camera_info_publishers_.count(COLOR)) {
++        auto qos = getRMWQosProfileFromString(camera_info_qos_[COLOR]);
++        if (use_intra_process_) {
++          qos = rmw_qos_profile_default;
++        }
++        camera_info_publishers_[COLOR] = node_->create_publisher<sensor_msgs::msg::CameraInfo>(
++            "color/camera_info", rclcpp::QoS(rclcpp::QoSInitialization::from_rmw(qos), qos));
++      }
++    }
+     setupProfiles();
++    if (stream_index == COLOR) {
++      syncSoftwareAlignment();
++    }
+     startStreams();
+     return true;
+   } catch (const ob::Error& e) {

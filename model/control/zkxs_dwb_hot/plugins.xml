@@ -2,4 +2,6 @@
   <class type="zkxs_dwb_hot::HotDwbLocalPlanner" base_class_type="nav2_core::Controller">
     <description>Standard DWB scoring with a consistent critic scale snapshot per control cycle.</description>
   </class>
+  <class type="zkxs_dwb_hot::HotGoalChecker" base_class_type="nav2_core::GoalChecker"/>
+  <class type="zkxs_dwb_hot::HotProgressChecker" base_class_type="nav2_core::ProgressChecker"/>
 </library>

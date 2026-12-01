@@ -108,6 +108,8 @@ TaskExecutor::TaskExecutor()
   status_ = create_publisher<Task>("/task_executor/status", rclcpp::QoS(1).reliable().transient_local());
   view_ = create_publisher<msg::TaskView>(
     "/task_executor/view", rclcpp::QoS(64).reliable().transient_local());
+  navigation_activity_ = create_publisher<msg::NavigationActivity>(
+    "/task_executor/navigation_activity", reliable);
   readiness_sub_ = create_subscription<msg::Readiness>(
     "/task_executor/readiness", reliable, [this](msg::Readiness::ConstSharedPtr data) {
       if (maps_) {
@@ -158,6 +160,21 @@ TaskExecutor::TaskExecutor()
       }
       tick();
       publish_view();
+      msg::NavigationActivity navigation;
+      navigation.stamp = now();
+      navigation.vehicle_id = vehicle_id_;
+      if (recovery_required_) {
+        navigation.activity = "UNKNOWN";
+      } else if (attempt_ && !attempt_->settled &&
+        !std::holds_alternative<std::monostate>(attempt_->goal))
+      {
+        navigation.activity = "ACTIVE";
+      } else if (!journal_.latest_id.empty() && !finished(task())) {
+        navigation.activity = "PENDING";
+      } else {
+        navigation.activity = "IDLE";
+      }
+      navigation_activity_->publish(navigation);
     });
 }
 
