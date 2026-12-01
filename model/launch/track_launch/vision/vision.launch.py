@@ -1,23 +1,10 @@
-import asyncio
+from pathlib import Path
 
 from launch import LaunchDescription
-from launch.actions import LogInfo, OpaqueFunction, RegisterEventHandler
-from launch.event_handlers import OnShutdown
-
-
-def standby(context):
-    future = asyncio.get_running_loop().create_future()
-    context.add_completion_future(future)
-
-    def stop(_context):
-        if not future.done():
-            future.set_result(None)
-
-    return [
-        RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=stop)])),
-        LogInfo(msg='vision standby: waiting for shutdown'),
-    ]
+from launch.actions import IncludeLaunchDescription
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 
 
 def generate_launch_description():
-    return LaunchDescription([OpaqueFunction(function=standby)])
+    path = Path(__file__).resolve().parent / 'launch' / 'function' / 'inference.launch.py'
+    return LaunchDescription([IncludeLaunchDescription(PythonLaunchDescriptionSource(str(path)))])

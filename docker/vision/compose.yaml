@@ -14,6 +14,9 @@ services:
     security_opt: [no-new-privileges:true]
     network_mode: host
     environment:
+      ZKXS_VEHICLE_ID: "${ZKXS_VEHICLE_ID:-zkxs-001}"
+      ZKXS_APRILTAG_SIDE_M: "${ZKXS_APRILTAG_SIDE_M:-0.0}"
+      ZKXS_QR_SIDE_M: "${ZKXS_QR_SIDE_M:-0.0}"
       ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
       ROS_AUTOMATIC_DISCOVERY_RANGE: "${ROS_AUTOMATIC_DISCOVERY_RANGE:-SUBNET}"
       RMW_IMPLEMENTATION: rmw_fastrtps_cpp

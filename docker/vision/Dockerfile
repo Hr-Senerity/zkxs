@@ -36,9 +36,13 @@ RUN test "$TARGETARCH" = arm64 \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         g++ \
+        libapriltag-dev \
+        libopencv-dev \
+        libzxing-dev \
         ros-jazzy-cv-bridge \
         ros-jazzy-image-transport \
         ros-jazzy-rmw-fastrtps-cpp \
+        ros-jazzy-tf2-ros \
         ros-jazzy-vision-msgs \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 1000 -g 1000 /workspace
