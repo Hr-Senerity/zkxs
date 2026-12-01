@@ -9,7 +9,7 @@ namespace zkxs_velocity_arbiter
 void Limits::validate() const
 {
   if (authorization_timeout <= 0 || health_timeout <= 0 || command_timeout <= 0 ||
-    guard_timeout <= 0 || max_future < 0 || stop_dwell <= 0 ||
+    max_future < 0 || stop_dwell <= 0 ||
     navigation_first_command_timeout <= 0 || vision_first_command_timeout <= 0)
   {
     throw std::invalid_argument("Invalid timing limits");
@@ -38,15 +38,6 @@ bool Arbiter::health_fresh(Time now) const
   return health_ && fresh(*health_, now, limits_.health_timeout);
 }
 
-bool Arbiter::guard_clear(Time now) const
-{
-  if (source_ == Source::navigation) {
-    return true;
-  }
-  return guard_ && fresh(*guard_, now, limits_.guard_timeout) &&
-         (source_ == Source::vision ? vision_clear_ : teleop_clear_);
-}
-
 bool Arbiter::stopped(Time now) const
 {
   return health_fresh(now) && healthy_ && !estop_active_ && standstill_;
@@ -69,7 +60,6 @@ void Arbiter::check(Time now)
 {
   if (latest_ros_ && now.ros < *latest_ros_) {
     health_.reset();
-    guard_.reset();
     authorization_floor_ = now.ros;
     revoke("ROS_TIME_RESET");
   }
@@ -82,8 +72,6 @@ void Arbiter::check(Time now)
     revoke("DRIVE_FAULT");
   } else if (authorization_ && !fresh(*authorization_, now, limits_.authorization_timeout)) {
     revoke("AUTHORIZATION_TIMEOUT");
-  } else if (armed_ && !guard_clear(now)) {
-    revoke("DIRECT_MOTION_BLOCKED");
   } else if (command_) {
     if (!fresh(*command_, now, limits_.command_timeout)) {
       revoke("COMMAND_TIMEOUT");
@@ -159,19 +147,6 @@ const char * Arbiter::set_soft_estop(Time now, bool active, uint64_t expected_ge
     revoke("ESTOP_LATCHED");
   }
   return nullptr;
-}
-
-void Arbiter::guard(Time now, Nanoseconds stamp, bool vision_clear, bool teleop_clear)
-{
-  check(now);
-  const Sample sample{stamp, now.steady};
-  if (!fresh(sample, now, limits_.guard_timeout) || (guard_ && stamp <= guard_->stamp)) {
-    return;
-  }
-  guard_ = sample;
-  vision_clear_ = vision_clear;
-  teleop_clear_ = teleop_clear;
-  check(now);
 }
 
 void Arbiter::authorize(Time now, Nanoseconds stamp, uint64_t epoch, Source source, bool handoff_complete)
@@ -302,7 +277,7 @@ Output Arbiter::tick(Time now)
     }
     if (handoff_complete_ && stopped_since_ && stopped(now) &&
       health_->received - stopped_since_->received >= limits_.stop_dwell &&
-      health_->stamp - stopped_since_->stamp >= limits_.stop_dwell && guard_clear(now))
+      health_->stamp - stopped_since_->stamp >= limits_.stop_dwell)
     {
       armed_ = Sample{now.ros, now.steady};
       state_ = State::waiting_for_command;

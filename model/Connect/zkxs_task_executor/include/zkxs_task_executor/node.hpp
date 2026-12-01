@@ -9,8 +9,6 @@
 #include "nav2_msgs/action/follow_path.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
-#include "nav_msgs/msg/occupancy_grid.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
 #include "tf2_ros/buffer.hpp"
 #include "tf2_ros/transform_listener.hpp"
 #include "zkxs_task_executor/journal.hpp"
@@ -26,7 +24,6 @@
 #include "zkxs_task_executor/srv/program_action.hpp"
 #include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
 #include "zkxs_velocity_arbiter/msg/authorized_twist.hpp"
-#include "zkxs_velocity_arbiter/msg/direct_motion_guard.hpp"
 #include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
 #include "zkxs_velocity_arbiter/msg/speed_authorization.hpp"
 
@@ -62,7 +59,6 @@ private:
   using Arbiter = zkxs_velocity_arbiter::msg::ArbiterStatus;
   using Drive = zkxs_velocity_arbiter::msg::DriveSafety;
   using Authorization = zkxs_velocity_arbiter::msg::SpeedAuthorization;
-  using Guard = zkxs_velocity_arbiter::msg::DirectMotionGuard;
   using DirectCommand = zkxs_velocity_arbiter::msg::AuthorizedTwist;
   using Clock = std::chrono::steady_clock;
   using Millis = std::chrono::milliseconds;
@@ -91,10 +87,7 @@ private:
 
   Millis duration(const char * name, int64_t fallback, int64_t maximum);
   void tick();
-  void configure_teleop_guard();
-  void configure_motion_tf();
   void confirm_path_progress();
-  bool costmap_clear();
   void tick_teleop();
   void stop_teleop();
   const char * teleop_request(const srv::Teleop::Request & request);
@@ -208,18 +201,10 @@ private:
     Clock::time_point deadline;
   };
   std::optional<TeleopSession> teleop_;
-  std::optional<Input<Guard>> guard_;
-  rclcpp::Subscription<Guard>::SharedPtr guard_sub_;
   rclcpp::Publisher<DirectCommand>::SharedPtr teleop_velocity_;
   rclcpp::Service<srv::Teleop>::SharedPtr teleop_server_;
   rclcpp::TimerBase::SharedPtr teleop_timer_;
-  rclcpp::Publisher<Guard>::SharedPtr guard_publisher_;
-  std::shared_ptr<tf2_ros::Buffer> guard_tf_;
-  std::unique_ptr<tf2_ros::TransformListener> guard_listener_;
-  nav_msgs::msg::OccupancyGrid::ConstSharedPtr guard_costmap_;
-  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr guard_costmap_sub_;
-  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr guard_scan_sub_;
-  Clock::time_point guard_costmap_received_{}, guard_scan_received_{};
-  int64_t guard_scan_stamp_{};
+  std::shared_ptr<tf2_ros::Buffer> path_tf_;
+  std::unique_ptr<tf2_ros::TransformListener> path_tf_listener_;
 };
 }

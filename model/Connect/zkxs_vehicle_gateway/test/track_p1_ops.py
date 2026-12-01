@@ -39,7 +39,7 @@ def main():
     settings = commands.add_parser('set')
     for name in ('remote', 'body', 'state'):
         settings.add_argument('--' + name, choices=('on', 'off'))
-    for name in ('near', 'path', 'media'):
+    for name in ('path', 'media'):
         settings.add_argument('--' + name, choices=('on', 'off'))
     settings.add_argument('--mode', choices=('auto', 'manual', 'unknown'))
     settings.add_argument('--chassis', choices=('online', 'fault', 'unknown'))

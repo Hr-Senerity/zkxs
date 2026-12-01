@@ -18,7 +18,7 @@ struct Time
 
 struct Limits
 {
-  Nanoseconds authorization_timeout, health_timeout, command_timeout, guard_timeout;
+  Nanoseconds authorization_timeout, health_timeout, command_timeout;
   Nanoseconds max_future, stop_dwell;
   double max_forward, max_reverse, max_yaw;
   double vision_forward, vision_reverse, vision_yaw;
@@ -63,7 +63,6 @@ public:
     uint8_t chassis_sources = 0);
   const char * set_soft_estop(Time now, bool active, uint64_t expected_generation);
   bool soft_estop() const {return soft_estop_;}
-  void guard(Time now, Nanoseconds stamp, bool vision_clear, bool teleop_clear);
   void authorize(Time now, Nanoseconds stamp, uint64_t epoch, Source source, bool handoff_complete);
   void command(Time now, Source source, const Command & command);
   bool reset_estop(Time now);
@@ -78,7 +77,6 @@ private:
 
   bool fresh(const Sample & sample, Time now, Nanoseconds timeout) const;
   bool health_fresh(Time now) const;
-  bool guard_clear(Time now) const;
   void check(Time now);
   void revoke(const char * reason);
   bool stopped(Time now) const;
@@ -92,9 +90,9 @@ private:
   bool seen_sequence_{false}, healthy_{false}, estop_active_{false}, estop_latched_{false};
   bool soft_estop_{false};
   uint8_t chassis_sources_{0};
-  bool standstill_{false}, handoff_complete_{false}, vision_clear_{false}, teleop_clear_{false};
+  bool standstill_{false}, handoff_complete_{false};
   const char * reason_{"NO_AUTHORIZATION"};
-  std::optional<Sample> health_, guard_, authorization_, command_, zero_, stopped_since_, armed_;
+  std::optional<Sample> health_, authorization_, command_, zero_, stopped_since_, armed_;
   std::optional<Nanoseconds> latest_ros_;
   Nanoseconds authorization_floor_{0};
   Velocity velocity_;

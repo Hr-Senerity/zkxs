@@ -185,7 +185,7 @@ class FullIo:
         if command == 'set':
             choices = {'remote': ('on', 'off'), 'body': ('on', 'off'), 'state': ('on', 'off'),
                        'mode': ('auto', 'manual', 'unknown'), 'chassis': ('online', 'fault', 'unknown'),
-                       'media': ('on', 'off'), 'near': ('on', 'off'), 'path': ('on', 'off')}
+                       'media': ('on', 'off'), 'path': ('on', 'off')}
             controls = {key: payload[key] for key in choices if payload.get(key) is not None}
             if not controls or any(value not in choices[key] for key, value in controls.items()):
                 raise ValueError('Invalid full-fixture input')
@@ -222,11 +222,11 @@ class FullIo:
                 self.board.fault_valid = 0 if controls['chassis'] == 'unknown' else 0x7f
         if 'media' in controls:
             self.media_on = controls['media'] == 'on'
-        for key, name in [('near', 'fixture-block'), ('path', 'fixture-path-block')]:
-            if controls.get(key) == 'on':
-                (self.root / name).touch(mode=0o600)
-            elif controls.get(key) == 'off':
-                (self.root / name).unlink(missing_ok=True)
+        path = self.root / 'fixture-path-block'
+        if controls.get('path') == 'on':
+            path.touch(mode=0o600)
+        elif controls.get('path') == 'off':
+            path.unlink(missing_ok=True)
         self.event('inject', **controls)
 
 

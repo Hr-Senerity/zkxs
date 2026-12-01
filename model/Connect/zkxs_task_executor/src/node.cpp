@@ -313,7 +313,9 @@ uint64_t TaskExecutor::allocate_epoch() const
 void TaskExecutor::configure_follow_path()
 {
   if (declare_parameter("enable_follow_path", false)) {
-    configure_motion_tf();
+    path_tf_ = std::make_shared<tf2_ros::Buffer>(get_clock());
+    path_tf_listener_ = std::make_unique<tf2_ros::TransformListener>(
+      *path_tf_, shared_from_this(), false);
     follow_ = rclcpp_action::create_client<Follow>(this, "/follow_path");
   }
 }
@@ -322,7 +324,7 @@ void TaskExecutor::confirm_path_progress()
 {
   auto & route = task();
   try {
-    const auto pose = guard_tf_->lookupTransform("map", "base_link", tf2::TimePointZero);
+    const auto pose = path_tf_->lookupTransform("map", "base_link", tf2::TimePointZero);
     const auto age = now().nanoseconds() - stamp_ns(pose.header.stamp);
     if (age < 0 || age > 500000000) {
       return;
@@ -731,9 +733,6 @@ void TaskExecutor::tick()
   const auto time = now().nanoseconds();
   if (last_ros_ns_ != 0 && time < last_ros_ns_) {
     stop_teleop();
-    guard_.reset();
-    guard_costmap_.reset();
-    guard_scan_stamp_ = 0;
     drive_.reset();
     readiness_.reset();
     lease_.reset();
