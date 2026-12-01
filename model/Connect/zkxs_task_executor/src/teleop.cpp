@@ -103,7 +103,7 @@ const char * TaskExecutor::teleop_request(const srv::Teleop::Request & request)
     if (request.lookup_only) {
       return "TELEOP_INACTIVE";
     }
-    if (teleop_ || attempt_ || (maps_ && maps_->busy())) {
+    if (teleop_ || vision_ || attempt_ || (maps_ && maps_->busy())) {
       return "TELEOP_BUSY";
     }
     if (storage_failed_ || recovery_required_ || !stopped() ||

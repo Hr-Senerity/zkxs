@@ -11,11 +11,13 @@
 #include <zkxs_task_executor/msg/readiness.hpp>
 #include <zkxs_task_executor/msg/task_view.hpp>
 #include <zkxs_task_executor/msg/navigation_activity.hpp>
+#include <zkxs_task_executor/msg/vision_view.hpp>
 #include <zkxs_task_executor/srv/get_task.hpp>
 #include <zkxs_task_executor/srv/fleet_follow.hpp>
 #include <zkxs_task_executor/srv/mutate_task.hpp>
 #include <zkxs_task_executor/srv/program_action.hpp>
 #include <zkxs_task_executor/srv/teleop.hpp>
+#include <zkxs_task_executor/srv/set_vision.hpp>
 #include <zkxs_velocity_arbiter/msg/arbiter_status.hpp>
 #include <zkxs_velocity_arbiter/msg/drive_safety.hpp>
 #include <zkxs_velocity_arbiter/srv/reset_estop.hpp>
@@ -41,6 +43,8 @@ public:
   using Reset = zkxs_velocity_arbiter::srv::ResetEstop;
   using SoftEstop = zkxs_velocity_arbiter::srv::SetSoftEstop;
   using Teleop = zkxs_task_executor::srv::Teleop;
+  using VisionView = zkxs_task_executor::msg::VisionView;
+  using SetVision = zkxs_task_executor::srv::SetVision;
   using FleetFollow = zkxs_task_executor::srv::FleetFollow;
   using Odom = nav_msgs::msg::Odometry;
 
@@ -54,6 +58,7 @@ public:
     std::optional<TaskView> task;
     std::optional<Program> program;
     std::optional<NavigationActivity> navigation_activity;
+    std::optional<VisionView> vision;
     std::deque<TaskView> updates;
     std::int64_t binding_since_ns{};
     bool events_lost{};
@@ -74,6 +79,8 @@ public:
   bool soft_estop_ready() const;
   std::shared_ptr<Teleop::Response> teleop(Teleop::Request request);
   bool teleop_ready() const;
+  bool vision_ready() const;
+  std::shared_ptr<SetVision::Response> set_vision(SetVision::Request request);
   bool follow_path_enabled() const;
   bool fleet_follow_ready() const;
   std::shared_ptr<FleetFollow::Response> fleet_follow(const FleetFollow::Request & request);
@@ -88,6 +95,7 @@ private:
   rclcpp::Subscription<TaskView>::SharedPtr task_;
   rclcpp::Subscription<Program>::SharedPtr program_;
   rclcpp::Subscription<NavigationActivity>::SharedPtr navigation_activity_;
+  rclcpp::Subscription<VisionView>::SharedPtr vision_view_;
   rclcpp::Publisher<Lease>::SharedPtr leases_;
   rclcpp::Client<Mutate>::SharedPtr mutate_;
   rclcpp::Client<ProgramAction>::SharedPtr program_action_;
@@ -95,6 +103,7 @@ private:
   rclcpp::Client<Reset>::SharedPtr reset_;
   rclcpp::Client<SoftEstop>::SharedPtr soft_estop_;
   rclcpp::Client<Teleop>::SharedPtr teleop_;
+  rclcpp::Client<SetVision>::SharedPtr set_vision_;
   rclcpp::Client<FleetFollow>::SharedPtr fleet_follow_;
   bool follow_path_enabled_{};
 };

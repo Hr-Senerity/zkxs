@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <thread>
@@ -230,6 +231,17 @@ bool normalize_goal(Json & goal)
   return true;
 }
 
+Json vision_json(const RosAdapter::VisionView * view)
+{
+  return {{"available_vision_ids", view && view->available ? Json(view->available_vision_ids) : Json::array()},
+    {"current_vision_id", view && view->current_vision_id ? Json(view->current_vision_id) : Json(nullptr)},
+    {"target_vision_id", view && view->target_vision_id ? Json(view->target_vision_id) : Json(nullptr)},
+    {"phase", view ? view->phase : "UNAVAILABLE"},
+    {"request_id", view && !view->request_id.empty() ? Json(view->request_id) : Json(nullptr)},
+    {"result", view ? view->result : "NONE"},
+    {"error_code", view && !view->error_code.empty() ? Json(view->error_code) : Json(nullptr)}};
+}
+
 Json program_json(const RosAdapter::Program * program)
 {
   Json result = {{"revision", "0"}, {"state", "UNKNOWN"}, {"job", nullptr}};
@@ -370,11 +382,11 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
   state_ = {{"capabilities", {{"navigate_to_pose", true}, {"navigate_through_poses", true}, {"estop_reset", true},
       {"task_resume", true}, {"map_preview", maps_.enabled()},
       {"map_management", maps_.enabled()}, {"initial_pose", maps_.enabled()},
-      {"map_bundle_transfer", maps_.transfer_enabled()}, {"teleop", false},
+      {"map_bundle_transfer", maps_.transfer_enabled()}, {"teleop", false}, {"vision_control", false},
       {"localization_mode_control", false}, {"follow_path", ros_.follow_path_enabled()},
       {"fleet_view", !fleet_session_.empty()}, {"fleet_continuous_follow", false},
       {"media_profiles", media_.profiles()}}},
-    {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}};
+    {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}, {"vision", vision_json(nullptr)}};
   state_["capabilities"]["parameters"] = true;
   parameters_ = std::make_unique<VehicleParameters>(ros_, media_, directory / "p1-parameters.json", [this] {
     const auto sample = ros_.sample();
@@ -589,6 +601,9 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
     if (method == "GET" && path == "/state") {
       return {200, snapshot()};
     }
+    if (method == "GET" && path == "/vision") {
+      return {200, {{"vehicle_id", vehicle_id}, {"vision", state_.at("vision")}}};
+    }
     if (method == "GET" && path.starts_with("/parameters?")) {
       return parameter_read(path, *actor);
     }
@@ -765,13 +780,14 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
     path.ends_with("/continue")));
   const bool is_soft = path == soft_estop_path;
   const bool is_program = path == program_path;
+  const bool is_vision = path == "/vision";
   const bool is_reset = path == reset_path;
   const bool is_teleop = path == "/teleop/start" || path == "/teleop/stop" || path == "/teleop/command";
   const bool is_map = maps_.enabled() &&
     (path == "/maps/load" || path == "/maps/save" || path == "/localization/initial_pose" ||
     path == "/localization/mode");
   if (!is_lease && !is_task && !is_reset && !is_soft && !is_map && !is_teleop && !fleet_follow &&
-    !is_program)
+    !is_program && !is_vision)
   {
     return error("NOT_FOUND", id);
   }
@@ -861,6 +877,9 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   }
   if (is_teleop) {
     return teleop_write(lock, path, body, *actor, id, expected, digest, prior);
+  }
+  if (is_vision) {
+    return vision_write(lock, body, *actor, id, expected, digest, prior);
   }
   return task_write(lock, path, normalized, *actor, id, digest, expected, prior);
 }
@@ -1105,6 +1124,61 @@ Reply Api::teleop_write(std::unique_lock<std::mutex> & lock, const std::string &
     store_.execute("UPDATE requests SET status=?,response=? WHERE principal=? AND id=?",
       {std::to_string(reply.status),reply.body.dump(),actor.principal,id});
   }
+  return reply;
+}
+
+Reply Api::vision_write(std::unique_lock<std::mutex> & lock, const Json & body,
+  const Actor & actor, const std::string & id, std::uint64_t expected,
+  const std::string & digest, const std::optional<Store::Row> & prior)
+{
+  const auto & feature = body.at("vision_id");
+  const auto & active = body.at("active");
+  if (!feature.is_number_integer() || !active.is_boolean() ||
+    (feature.is_number_unsigned() ? feature.get<uint64_t>() == 0 :
+    feature.get<int64_t>() <= 0) || feature.get<uint64_t>() > std::numeric_limits<int32_t>::max())
+  {
+    return error("INVALID_ARGUMENT", id);
+  }
+  if (!ros_.vision_ready()) {
+    return error("FEATURE_DISABLED", id);
+  }
+  if (!held(actor, body)) {
+    return error("LEASE_EXPIRED", id);
+  }
+  if (expected != control_revision_) {
+    return error("STALE_REVISION", id);
+  }
+  RosAdapter::SetVision::Request request;
+  request.request_id = id;
+  request.vehicle_id = vehicle_id;
+  request.principal = actor.principal;
+  request.lease_id = lease_->id;
+  request.lease_epoch = lease_epoch_;
+  request.expected_revision = expected;
+  request.vision_id = feature.get<uint32_t>();
+  request.active = active.get<bool>();
+  request.lookup_only = prior.has_value();
+  if (!prior) {
+    store_.execute("INSERT INTO requests VALUES (?,?,?,'vision',0,'',?)",
+      {actor.principal, id, digest, std::to_string(seconds_now())});
+  }
+  lock.unlock();
+  const auto outcome = ros_.set_vision(request);
+  lock.lock();
+  if (!outcome) {
+    return error("TIMEOUT", id);
+  }
+  if (!outcome->error_code.empty()) {
+    if (!prior) {
+      store_.execute("DELETE FROM requests WHERE principal=? AND id=?", {actor.principal,id});
+    }
+    return error(outcome->error_code, id);
+  }
+  Reply reply{202, {{"vehicle_id", vehicle_id}, {"request_id", id},
+      {"vision_id", request.vision_id}, {"active", request.active}, {"accepted", true},
+      {"operation_id", outcome->operation_id}, {"result", outcome->result}}};
+  store_.execute("UPDATE requests SET status=?,response=? WHERE principal=? AND id=?",
+    {std::to_string(reply.status), reply.body.dump(), actor.principal,id});
   return reply;
 }
 
@@ -2183,8 +2257,12 @@ void Api::reconcile()
     ros_.age_ms(sample.navigation_activity->stamp) : std::nullopt;
   const bool activity_fresh = activity_age && *activity_age <= 750 &&
     sample.navigation_activity->vehicle_id == vehicle_id;
+  const auto vision_age = sample.vision ? ros_.age_ms(sample.vision->stamp) : std::nullopt;
+  const auto * vision = vision_age && *vision_age <= 500 && sample.vision->vehicle_id == vehicle_id &&
+    ros_.vision_ready() ? &*sample.vision : nullptr;
   capabilities["program_control"] = program_fresh && ros_.program_ready();
   capabilities["teleop"] = ros_.teleop_ready();
+  capabilities["vision_control"] = vision && vision->available;
   capabilities["app_soft_estop"] = ros_.soft_estop_ready();
   capabilities["task_continue"] = ros_.mutate_ready() && ros_.soft_estop_ready();
   capabilities["fleet_continuous_follow"] = !fleet_session_.empty() && ros_.fleet_follow_ready();
@@ -2200,6 +2278,7 @@ void Api::reconcile()
   }
   const Json next = {{"localization", localization}, {"safety", safety},
         {"program", program_json(program_fresh ? &*sample.program : nullptr)},
+        {"vision", vision_json(vision)},
         {"mode", program_stopped ? "STANDBY" :
           mode.value_or(!maps_.enabled() && ready ? "LOCALIZING" : "STANDBY")},
         {"localization_mode_fresh", program_stopped || mode.has_value()},

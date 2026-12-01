@@ -210,7 +210,7 @@ void TaskExecutor::configure_maps()
         response->error_code = "STALE_REVISION";
        } else if (business_ && programs_->busy()) {
          response->error_code = "PROGRAM_BUSY";
-      } else if (teleop_ || (!stopped_route &&
+      } else if (teleop_ || vision_ || (!stopped_route &&
         (attempt_ || (!journal_.latest_id.empty() && !finished(task())))))
       {
         response->error_code = "TASK_BUSY";
@@ -733,6 +733,10 @@ void TaskExecutor::tick()
   const auto time = now().nanoseconds();
   if (last_ros_ns_ != 0 && time < last_ros_ns_) {
     stop_teleop();
+    if (vision_) {
+      stop_vision("CLOCK_RESET");
+    }
+    vision_endpoint_.reset();
     drive_.reset();
     readiness_.reset();
     lease_.reset();
@@ -740,6 +744,9 @@ void TaskExecutor::tick()
   }
   last_ros_ns_ = time;
   observe_estop();
+  if (vision_view_publisher_) {
+    tick_vision();
+  }
   if (!attempt_) {
     return;
   }
@@ -922,6 +929,9 @@ void TaskExecutor::configure_program()
 std::optional<std::string> TaskExecutor::prepare_program(const srv::ProgramAction::Request & req)
 {
   if (req.action == "start") {
+    if (vision_) {
+      return "VISION_BUSY";
+    }
     if (maps_ && maps_->busy()) {
       return "MAP_JOB_BUSY";
     }
@@ -938,12 +948,15 @@ std::optional<std::string> TaskExecutor::prepare_program(const srv::ProgramActio
       return "RECOVERY_REQUIRED";
     }
     stop_teleop();
+    if (vision_ && vision_->target) {
+      stop_vision("PROGRAM_BUSY");
+    }
     if (attempt_) {
       start_stop(Task::CANCELED, "CANCELED_FOR_PROGRAM_CONTROL");
     }
     program_stop_deadline_ = Clock::now() + stop_timeout_;
   }
-  if (!attempt_) {
+  if (!attempt_ && !vision_) {
     if (!program_zero_epoch_ ||
       (arbiter_ && arbiter_->message.lease_epoch > program_zero_epoch_))
     {
@@ -1067,7 +1080,7 @@ void TaskExecutor::mutate(
   }
   const bool through = req.operation == Request::NAVIGATE_THROUGH_POSES;
   const bool follow = req.operation == Request::FOLLOW_PATH;
-  if (teleop_) {
+  if (teleop_ || vision_) {
     out.error_code = "TASK_BUSY";
     return;
   }

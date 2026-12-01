@@ -35,3 +35,15 @@ ros2 launch zkxs_task_executor task_executor.launch.py
 新初始位姿至少要有两帧提交后的配准扫描，且可按各自的采集时间查询车体和雷达变换。连续跟踪需要 500 ms 内的车体 TF、1 s 内的融合位姿，以及 2 s 内至少一帧时间匹配的配准扫描。代价地图、安全反馈和停稳仍独立校验。
 
 配置和 launch 为独立入口。主 launch 保持待命。真车验收需接通真实轮速停稳等硬件反馈，并验证最坏停车延迟。
+
+## P2 视觉功能 ROS 接口
+
+网关调用 `/zkxs_task_executor/set_vision` 的 `SetVision`，并从 `~/vision_state` 读取 `VisionView`。Task 在新鲜本车租约、底盘健康和互斥业务条件下受理。切换先发布新代 `NONE`，再向 Vision 发停机命令。匹配的 `STOPPED`、仲裁锁零和随后采到的底盘停稳同时成立，才发启动命令。只有启动命令对应的 `READY` 才可授予新一代 `VISION`。失租、急停、对端失联或仲裁撤权会取消运行许可。
+
+| 方向 | 话题 | 约定 |
+| --- | --- | --- |
+| Task → Vision | `/vision/control/command` · `VisionCommand` | QoS reliable / volatile，深度 1，活动时约 10 Hz。校验 `vehicle_id` 和 `stamp`。`controller_id` 每次 Task 进程启动时重新生成，同进程的 `generation` 在每次停机或启动时递增。重复相同代命令只续心跳。ID 为 0 停全部本车 Visual 功能及未完成启动；正 ID 启动对应功能，`authorization_epoch=0` 时不得发速。对端须拒绝旧控制器/旧代及超龄命令，失去活动命令心跳超过 350 ms 时停止发布速度并结束运行。 |
+| Vision → Task | `/vision/control/status` · `VisionEndpoint` | QoS 同上，建议 20 Hz。持续报告本车 ID、进程唯一 `endpoint_id`、当前支持的功能 ID 列表及命令的 `controller_id` / `generation`。停机完成回 `STOPPED` 与 ID 0。READY 报告本命令请求的正 ID，且无需等待速度授权。启动失败报 `FAILED`。停机回执须确认旧实例和所有在途启动已结束或不可再发布。Task 丢弃错代回执，500 ms 无有效心跳即撤权。 |
+| Vision → 仲裁器 | `/vision/cmd_vel` · `AuthorizedTwist` | 由可核实正在运行的实例发布。只有匹配 Task 命令中的非零 `authorization_epoch` 和现有 `SpeedAuthorization` 才能发速。每新授权首条 `seq=1`，同授权递增，使用原采集时间，丢弃旧运行实例结果。 |
+
+切换、等待停止或等待 READY 超过 5 秒会报告失败。停止未确认时 Task 继续发停机和 NONE，其他运动入口保持互斥。对端回归并回报当前停止代后，仍要重新确认锁零和底盘停稳，随后才释放互斥；原目标不会续跑。Task 重启看到对端残留运行或仲裁仍报 VISION 时发新的停机代，新的 Vision 功能仍由终端显式请求。

@@ -112,6 +112,13 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
   reset_ = create_client<Reset>("/control/reset_estop_checked");
   soft_estop_ = create_client<SoftEstop>("/control/set_soft_estop");
   teleop_ = create_client<Teleop>("/zkxs_task_executor/teleop");
+  set_vision_ = create_client<SetVision>("/zkxs_task_executor/set_vision");
+  vision_view_ = create_subscription<VisionView>(
+    "/zkxs_task_executor/vision_state", rclcpp::QoS(1).reliable(),
+    [this](VisionView::ConstSharedPtr incoming) {
+      std::lock_guard lock(mutex_);
+      update(state_.vision, *incoming);
+    });
   follow_path_enabled_ = declare_parameter("enable_follow_path", false);
   if (declare_parameter("enable_fleet_follow", false)) {
     fleet_follow_ = create_client<FleetFollow>("/zkxs_task_executor/fleet_follow");
@@ -140,6 +147,7 @@ RosAdapter::State RosAdapter::sample(bool drain_updates)
   result.task = state_.task;
   result.program = state_.program;
   result.navigation_activity = state_.navigation_activity;
+  result.vision = state_.vision;
   result.binding_since_ns = state_.binding_since_ns;
   if (drain_updates) {
     result.updates.swap(state_.updates);
@@ -209,6 +217,14 @@ std::shared_ptr<RosAdapter::SoftEstop::Response> RosAdapter::set_soft_estop(
 }
 
 bool RosAdapter::teleop_ready() const {return teleop_->service_is_ready();}
+
+bool RosAdapter::vision_ready() const {return set_vision_->service_is_ready();}
+
+std::shared_ptr<RosAdapter::SetVision::Response> RosAdapter::set_vision(SetVision::Request request)
+{
+  request.stamp = now();
+  return vision_ready() ? call<SetVision>(*set_vision_, request, 160ms) : nullptr;
+}
 bool RosAdapter::follow_path_enabled() const {return follow_path_enabled_;}
 
 std::shared_ptr<RosAdapter::Teleop::Response> RosAdapter::teleop(Teleop::Request request)
