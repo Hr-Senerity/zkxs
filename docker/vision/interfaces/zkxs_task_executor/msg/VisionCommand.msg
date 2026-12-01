@@ -1,0 +1,6 @@
+builtin_interfaces/Time stamp
+string vehicle_id
+string controller_id
+uint64 generation
+uint32 vision_id
+uint64 authorization_epoch

@@ -1,0 +1,36 @@
+cmake_minimum_required(VERSION 3.16)
+project(zkxs_vision_control)
+find_package(ament_cmake REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc calib3d objdetect)
+# Noble's apriltag CMake export points at an invalid multiarch path.
+find_path(APRILTAG_INCLUDE_DIR apriltag/apriltag.h REQUIRED)
+find_library(APRILTAG_LIBRARY NAMES apriltag REQUIRED)
+find_package(ZXing 2 REQUIRED CONFIG)
+find_package(Threads REQUIRED)
+set(dependencies cv_bridge geometry_msgs rclcpp sensor_msgs tf2_ros
+  zkxs_task_executor zkxs_velocity_arbiter)
+foreach(dependency IN LISTS dependencies)
+  find_package(${dependency} REQUIRED)
+endforeach()
+
+add_library(marker_geometry STATIC src/marker_geometry.cpp)
+target_compile_features(marker_geometry PUBLIC cxx_std_20)
+target_include_directories(marker_geometry PUBLIC include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(marker_geometry PUBLIC opencv_core opencv_imgproc opencv_calib3d)
+
+add_library(marker_vision STATIC src/detector.cpp src/tracker.cpp)
+target_include_directories(marker_vision PRIVATE ${APRILTAG_INCLUDE_DIR})
+target_link_libraries(marker_vision PUBLIC marker_geometry
+  PRIVATE ${APRILTAG_LIBRARY} ZXing::ZXing)
+add_executable(vision_control_node src/main.cpp src/vision_node.cpp)
+ament_target_dependencies(vision_control_node ${dependencies})
+target_link_libraries(vision_control_node marker_vision Threads::Threads)
+install(TARGETS vision_control_node DESTINATION lib/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_marker_vision test/test_marker_vision.cpp)
+  target_include_directories(test_marker_vision PRIVATE ${APRILTAG_INCLUDE_DIR})
+  target_link_libraries(test_marker_vision marker_vision opencv_objdetect ${APRILTAG_LIBRARY})
+endif()
+ament_package()
