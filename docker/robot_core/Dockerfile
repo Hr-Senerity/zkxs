@@ -47,6 +47,19 @@ RUN apt-get update \
         libpcap-dev python3-opencv \
     && rm -rf /var/lib/apt/lists/*
 
+# MOLA is built from pinned source. Install its binary build/runtime dependencies
+# together so APT selects a compatible set from the image's Noble/Jazzy indexes.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libassimp-dev libboost-all-dev libcli11-dev libevent-dev libglfw3-dev \
+        libglu1-mesa-dev libnanoflann-dev liboctomap-dev libpugixml-dev libwxgtk3.2-dev \
+        ros-jazzy-gps-msgs ros-jazzy-gtsam ros-jazzy-mrpt-gui ros-jazzy-mrpt-imgui \
+        ros-jazzy-mrpt-libros-bridge ros-jazzy-mrpt-maps ros-jazzy-mrpt-msgs \
+        ros-jazzy-mrpt-nav-interfaces ros-jazzy-mrpt-opengl ros-jazzy-mrpt-topography \
+        ros-jazzy-mrpt-viz ros-jazzy-nanoflann-vendor \
+    && rm -rf /var/lib/apt/lists/*
+LABEL org.zkxs.mola.dependencies="system-apt"
+
 ENV HOME=/workspace
 WORKDIR /workspace
 USER 1000:1000

@@ -143,6 +143,16 @@ image_inputs() {
     cat "${inputs[@]}" | sha256sum | cut -d ' ' -f 1
 }
 
+check_core_image() {
+    local image=$1
+    if [[ $(docker image inspect -f '{{index .Config.Labels "org.zkxs.nav2.source"}}' "$image") != true ]]; then
+        block 'Build the source-Nav2 core image with scripts/deploy.sh --build-images robot_core.'
+    fi
+    if [[ $(docker image inspect -f '{{index .Config.Labels "org.zkxs.mola.dependencies"}}' "$image") != system-apt ]]; then
+        block 'This Core image lacks the APT-managed MOLA dependencies. Run scripts/deploy.sh --build-images robot_core.'
+    fi
+}
+
 legacy_services=(
     zkxs-robot-core.service zkxs-robot-core-serial.timer
     zkxs-robot-core-usb-camera.timer zkxs-dev-robot-core-usb.timer
@@ -173,10 +183,7 @@ for role in robot_core vision; do
     if [[ -r "$stamp" ]] && [[ "$(<"$stamp")" != "$(image_inputs "$role")" ]]; then
         block "Image inputs changed for $role. Run scripts/deploy.sh --build-images $role."
     fi
-    if [[ "$role" == robot_core ]] && [[ "$(docker image inspect -f \
-        '{{index .Config.Labels "org.zkxs.nav2.source"}}' "$image")" != true ]]; then
-        block 'Build the source-Nav2 core image with scripts/deploy.sh --build-images robot_core.'
-    fi
+    if [[ "$role" == robot_core ]]; then check_core_image "$image"; fi
     if [[ "$mode" == update ]]; then
         container=$(compose ps --status running -q "$role")
         [[ -n "$container" ]] || block "$role is not running. Run a full deploy."
@@ -270,10 +277,7 @@ for role in robot_core vision; do
     docker image inspect "$(service_value "$role" image)" >/dev/null
 done
 
-if [[ "$(docker image inspect -f '{{index .Config.Labels "org.zkxs.nav2.source"}}' "$(service_value robot_core image)")" != true ]]; then
-    echo "Build the source-Nav2 core image with scripts/deploy.sh --build-images robot_core." >&2
-    exit 1
-fi
+check_core_image "$(service_value robot_core image)"
 
 if [[ ! "$deploy_user" =~ ^[a-z_][a-z0-9_-]*$ || ! "$vehicle" =~ ^[A-Za-z0-9_.-]{1,64}$ ||
       "$vehicle" == . || "$vehicle" == .. ]]; then

@@ -70,10 +70,9 @@ fi
 stage_patched_source "$mola_root" "$bridge_source" "$locks/mola-bridge-deskewed-events.patch" mola_bridge_ros2
 stage_patched_source "$odometry_root" "$odometry_source" "$locks/mola-odometry-near-navigation.patch"
 
-# Extract each dependency set into a separate prefix keyed by its locks.
-key=$(cat "$locks/mola-apt-noble-arm64.lock" "$locks/mola-sources.lock" | sha256sum | cut -d' ' -f1)
+# Only source archives are cached in the workspace. Binary dependencies live in the Core image.
+key=$(sha256sum "$locks/mola-sources.lock" | cut -d' ' -f1)
 inputs="$root/build/robot_core/_mola_inputs/$key"
-deps="$install/_mola_deps/$key"
 sources="$inputs/src"
 mkdir -p "$inputs/cache" "$sources" "$install"
 
@@ -81,7 +80,19 @@ while read -r name url expected; do
     [[ -z "$name" || "$name" == \#* ]] && continue
     archive="$inputs/cache/$name.tgz"
     if [[ ! -f "$archive" ]]; then
+        # A previous deployment may already have this source in its APT-keyed cache.
+        for cached in "$build"/_mola_inputs/*/cache/"$name.tgz"; do
+            [[ -f "$cached" ]] || continue
+            if printf '%s  %s\n' "$expected" "$cached" | sha256sum --check --status; then
+                cp -- "$cached" "$archive.partial"
+                mv -- "$archive.partial" "$archive"
+                break
+            fi
+        done
+    fi
+    if [[ ! -f "$archive" ]]; then
         curl --fail --location --retry 2 --max-time 120 "$url" -o "$archive.partial"
+        printf '%s  %s\n' "$expected" "$archive.partial" | sha256sum --check --status
         mv -- "$archive.partial" "$archive"
     fi
     printf '%s  %s\n' "$expected" "$archive" | sha256sum --check --status
@@ -97,52 +108,10 @@ while read -r name url expected; do
     fi
 done < "$locks/mola-sources.lock"
 
-if [[ ! -f "$deps/.zkxs-ready" ]]; then
-    declare -A downloaded=()
-    read_cache() {
-        local archive package version
-        for archive in "$inputs/cache/"*.deb; do
-            [[ -f "$archive" ]] || continue
-            read -r package version < <(dpkg-deb -W --showformat='${Package} ${Version}\n' "$archive")
-            downloaded["$package=$version"]="$archive"
-        done
-    }
-    mapfile -t packages < <(grep -vE '^#|^$' "$locks/mola-apt-noble-arm64.lock")
-    read_cache
-    missing=()
-    for package in "${packages[@]}"; do
-        [[ -n "${downloaded[$package]:-}" ]] || missing+=("$package")
-    done
-    if (( ${#missing[@]} )); then
-        mkdir -p "$inputs/lists/partial"
-        opts=(-o "Dir::State::lists=$inputs/lists" -o Debug::NoLocking=true
-              -o Acquire::Retries=2 -o Acquire::http::Timeout=30)
-        apt-get "${opts[@]}" -o APT::Update::Error-Mode=any update
-        (cd "$inputs/cache" && apt-get "${opts[@]}" download "${missing[@]}")
-        read_cache
-    fi
-    mkdir -p "$deps"
-    for package in "${packages[@]}"; do
-        archive=${downloaded[$package]:?Missing pinned archive for "$package"}
-        arch=$(dpkg-deb -f "$archive" Architecture)
-        [[ "$arch" == arm64 || "$arch" == all ]] || exit 2
-        dpkg-deb -x "$archive" "$deps"
-    done
-    touch "$deps/.zkxs-ready"
-fi
-
 source /opt/ros/jazzy/setup.bash
 if [[ -r "$install/local_setup.bash" ]]; then
     source "$install/local_setup.bash"
 fi
-ros_deps="$deps/opt/ros/jazzy"
-system_deps="$deps/usr"
-export AMENT_PREFIX_PATH="${AMENT_PREFIX_PATH:+$AMENT_PREFIX_PATH:}$ros_deps"
-export CMAKE_PREFIX_PATH="$ros_deps:$system_deps${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
-export LD_LIBRARY_PATH="$ros_deps/lib:$ros_deps/lib/aarch64-linux-gnu:$system_deps/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export LIBRARY_PATH="$system_deps/lib/aarch64-linux-gnu${LIBRARY_PATH:+:$LIBRARY_PATH}"
-export CPLUS_INCLUDE_PATH="$system_deps/include${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}"
-export PKG_CONFIG_PATH="$ros_deps/lib/pkgconfig:$system_deps/lib/aarch64-linux-gnu/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export COLCON_DEFAULTS_FILE="$locks/colcon-defaults.yaml"
 export MAKEFLAGS="${MAKEFLAGS:--j4}"
 
@@ -154,6 +123,12 @@ for path in model/* model/localization/* "$mola_root"/*; do
         model_paths+=("$path")
     fi
 done
+# Old CMake caches can still resolve libraries from the retired private APT prefix.
+# Reconfigure all selected packages on migration or when the source directory changes.
+cache_stamp="$build/_mola_build/.image-deps-source-key"
+if [[ ! -r "$cache_stamp" || "$(<"$cache_stamp")" != "$key" ]]; then
+    cmake_cache_args=(--cmake-clean-cache)
+fi
 colcon build --base-paths "${model_paths[@]}" "$sources" "$bridge_source/mola_bridge_ros2" "$odometry_source" \
     --build-base "$build/_mola_build" --executor parallel --parallel-workers 2 \
     --packages-up-to track_launch date_adapter zkxs_mola_grid \
@@ -162,11 +137,11 @@ colcon build --base-paths "${model_paths[@]}" "$sources" "$bridge_source/mola_br
         '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG' \
         -DMP2PICP_BUILD_TESTING=OFF -DMP2PICP_BUILD_PYTHON=OFF -DMP2PICP_BUILD_APPLICATIONS=OFF
 
-# Publish the runtime prefix only after the required binaries are present.
+# Mark the cache migration complete only after a successful build and artifact checks.
 test -s "$install/mola_bridge_ros2/lib/libmola_bridge_ros2.so"
 test -s "$install/mola_state_estimation_smoother/lib/libmola_state_estimation_smoother.so"
 test -x "$install/mola_launcher/lib/mola_launcher/mola-cli"
 test -r "$install/mola_lidar_odometry/share/mola_lidar_odometry/ros2-launchs/ros2-lidar-odometry.launch.py"
-printf '%s\n' "$key" > "$install/_mola_deps/current.partial"
-mv -- "$install/_mola_deps/current.partial" "$install/_mola_deps/current"
+printf '%s\n' "$key" > "$cache_stamp.tmp"
+mv -- "$cache_stamp.tmp" "$cache_stamp"
 printf 'MOLA installed in %s\n' "$install"
