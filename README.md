@@ -114,7 +114,7 @@ sudo bash scripts/start.sh --reload all
 | 日常启停与配对 | [scripts/start.sh](scripts/start.sh) 启动 [zkxs.service](docker/zkxs.service) 并对齐 Compose，`--reload` 显式重启选定角色。停机用 `systemctl stop zkxs.service`。桌面「车辆连接管理」或已安装的 [connect.sh](scripts/connect.sh) 访问 [connect_identity.py](scripts/connect_identity.py)，使用部署用户的本车身份与授权库。 |
 | 内部运行链 | `zkxs.service` 调用已安装的 [docker/deploy.sh](docker/deploy.sh)，合并两个角色的 `compose.yaml` 和 [compose.deploy.yaml](docker/compose.deploy.yaml)。容器内 [run-launch.sh](docker/run-launch.sh) 加载 Jazzy 和本角色安装目录，再启动 `track_launch`。发现及 NX 指标分别由 [zkxs-discovery.service](docker/zkxs-discovery.service) 和 [zkxs-nx-resources.service](docker/zkxs-nx-resources.service) 管理。 |
 | 平时开发与原生依赖 | 各角色目录的 `Dockerfile`、`compose.dev.yaml` 和 `colcon-defaults.yaml` 用于构建、开发容器和分角色 colcon。core 部署构建还调用 [build-mola.sh](docker/robot_core/build-mola.sh)，读取同目录的锁文件和补丁。vision Dockerfile 读取 `jetson-runtime.sha256` 校验 NVIDIA 运行库。 [Core 开发](docker/robot_core/README.md#jetson-开发容器) · [Vision 开发](docker/vision/README.md) |
-| 可选宿主设备设置 | 联合部署默认使用 [USB 投影服务和定时器](docker/robot_core/deploy/)。只有需要固定底盘节点或给指定相机开 USB 总线权限时才填 `ROBOT_STM32_BY_ID` 或 `ROBOT_ORBBEC_SERIAL`／`ROBOT_USB_USER_GID`。 [设备范围与权限](docker/robot_core/README.md#usb-设备) |
+| 宿主设备设置 | 联合部署安装 USB 投影服务和通用 USB 总线授权规则。需要固定底盘设备路径时填 `ROBOT_STM32_BY_ID`，需要从多台相机中选择一台时填 `ROBOT_ORBBEC_SERIAL`。 [设备范围与权限](docker/robot_core/README.md#usb-设备) |
 | 兼容与历史入口 | `docker/deploy.sh install` 和 `--build` 是旧命令转发。两个 `compose.host.yaml` 保留给旧命令，默认 Compose 已使用 host 网络。旧单容器 `zkxs-robot-core.service` 与联合 `zkxs.service` 互斥。 [旧单容器路径](docker/robot_core/README.md#旧单容器部署参考) |
 
 ## 分支合并
