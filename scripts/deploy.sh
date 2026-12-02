@@ -143,13 +143,14 @@ image_inputs() {
     cat "${inputs[@]}" | sha256sum | cut -d ' ' -f 1
 }
 
-check_core_image() {
+core_image_issues() {
     local image=$1
+    local -n issues=$2
     if [[ $(docker image inspect -f '{{index .Config.Labels "org.zkxs.nav2.source"}}' "$image") != true ]]; then
-        block 'Build the source-Nav2 core image with scripts/deploy.sh --build-images robot_core.'
+        issues+=('source-built Nav2 is required (org.zkxs.nav2.source=true)')
     fi
     if [[ $(docker image inspect -f '{{index .Config.Labels "org.zkxs.mola.dependencies"}}' "$image") != system-apt ]]; then
-        block 'This Core image lacks the APT-managed MOLA dependencies. Run scripts/deploy.sh --build-images robot_core.'
+        issues+=('APT-managed MOLA dependencies are required (org.zkxs.mola.dependencies=system-apt)')
     fi
 }
 
@@ -169,30 +170,49 @@ if [[ "$mode" == prepare ]]; then
     fi
 fi
 build_roles=()
+requires_rebuild=false
+update_missing=false
 for role in robot_core vision; do
     image=$(service_value "$role" image)
     desired=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)
-    if [[ "$build_images" == "$role" || "$build_images" == all ||
-          ( "$mode" == prepare && -z "$desired" ) ]]; then
+    reasons=()
+    if [[ -z "$desired" ]]; then
+        reasons+=("configured image $image is missing")
+        if [[ "$mode" == update ]]; then update_missing=true; fi
+    else
+        stamp="$runtime/.image-inputs-$role"
+        if [[ -r "$stamp" && "$(<"$stamp")" != "$(image_inputs "$role")" ]]; then
+            reasons+=('image build inputs have changed')
+        fi
+        if [[ "$role" == robot_core ]]; then core_image_issues "$image" reasons; fi
+    fi
+    for reason in "${reasons[@]}"; do report WARN "$role: $reason"; done
+    if [[ "$build_images" == "$role" || "$build_images" == all ]]; then
+        report INFO "$role image rebuild explicitly requested"
         build_roles+=("$role")
-        report PASS "$role image is scheduled to build"
-        continue
+    elif ((${#reasons[@]})); then
+        build_roles+=("$role")
+        if [[ -n "$desired" ]]; then requires_rebuild=true; fi
     fi
-    [[ -n "$desired" ]] || block "$role image is unavailable. Run a full deploy."
-    stamp="$runtime/.image-inputs-$role"
-    if [[ -r "$stamp" ]] && [[ "$(<"$stamp")" != "$(image_inputs "$role")" ]]; then
-        block "Image inputs changed for $role. Run scripts/deploy.sh --build-images $role."
-    fi
-    if [[ "$role" == robot_core ]]; then check_core_image "$image"; fi
-    if [[ "$mode" == update ]]; then
+done
+if [[ "$requires_rebuild" == true ]]; then
+    target=${build_roles[0]}
+    if ((${#build_roles[@]} > 1)); then target=all; fi
+    block "To rebuild the deployment images listed above, run: sudo bash scripts/deploy.sh --build-images $target"
+fi
+if [[ "$update_missing" == true ]]; then block 'A configured image is unavailable. Run a full deploy.'; fi
+for role in "${build_roles[@]}"; do report PASS "$role image is scheduled to build"; done
+if [[ "$mode" == update ]]; then
+    for role in robot_core vision; do
+        desired=$(docker image inspect --format '{{.Id}}' "$(service_value "$role" image)")
         container=$(compose ps --status running -q "$role")
         [[ -n "$container" ]] || block "$role is not running. Run a full deploy."
         actual_image=$(docker inspect -f '{{.Image}}' "$container")
         actual_workspace=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace/zkxs"}}{{.Source}}{{end}}{{end}}' "$container")
         [[ "$actual_image" == "$desired" && "$actual_workspace" == "$(service_value "$role" workspace)" ]] ||
             block "$role is not running on the configured image and checkout. Run a full deploy."
-    fi
-done
+    done
+fi
 if ((${#build_roles[@]})) || [[ "$check_only" == true ]]; then
     ZKXS_PREFLIGHT_COLOR="$report_colors" python3 -B "$root/scripts/resolve_docker_sources.py" \
         "$config" "$resolved_sources" "$check_only" "${build_roles[@]}"
@@ -277,7 +297,12 @@ for role in robot_core vision; do
     docker image inspect "$(service_value "$role" image)" >/dev/null
 done
 
-check_core_image "$(service_value robot_core image)"
+reasons=()
+core_image_issues "$(service_value robot_core image)" reasons
+if ((${#reasons[@]})); then
+    printf '[BLOCK] robot_core: %s\n' "${reasons[@]}" >&2
+    block 'The built Core image does not meet the deployment requirements.'
+fi
 
 if [[ ! "$deploy_user" =~ ^[a-z_][a-z0-9_-]*$ || ! "$vehicle" =~ ^[A-Za-z0-9_.-]{1,64}$ ||
       "$vehicle" == . || "$vehicle" == .. ]]; then
