@@ -123,10 +123,11 @@ for path in model/* model/localization/* "$mola_root"/*; do
         model_paths+=("$path")
     fi
 done
-# Old CMake caches can still resolve libraries from the retired private APT prefix.
-# Reconfigure all selected packages on migration or when the source directory changes.
-cache_stamp="$build/_mola_build/.image-deps-source-key"
-if [[ ! -r "$cache_stamp" || "$(<"$cache_stamp")" != "$key" ]]; then
+# Reconfigure when a rebuilt image changes the installed headers/libraries, or
+# when upgrading a workspace whose old cache still points to the private prefix.
+config_key=$({ echo "$key"; dpkg-query -W -f='${binary:Package} ${Version}\n'; } | sha256sum | cut -d' ' -f1)
+cache_stamp="$build/_mola_build/.cmake-inputs"
+if [[ ! -r "$cache_stamp" || "$(<"$cache_stamp")" != "$config_key" ]]; then
     cmake_cache_args=(--cmake-clean-cache)
 fi
 colcon build --base-paths "${model_paths[@]}" "$sources" "$bridge_source/mola_bridge_ros2" "$odometry_source" \
@@ -142,6 +143,6 @@ test -s "$install/mola_bridge_ros2/lib/libmola_bridge_ros2.so"
 test -s "$install/mola_state_estimation_smoother/lib/libmola_state_estimation_smoother.so"
 test -x "$install/mola_launcher/lib/mola_launcher/mola-cli"
 test -r "$install/mola_lidar_odometry/share/mola_lidar_odometry/ros2-launchs/ros2-lidar-odometry.launch.py"
-printf '%s\n' "$key" > "$cache_stamp.tmp"
+printf '%s\n' "$config_key" > "$cache_stamp.tmp"
 mv -- "$cache_stamp.tmp" "$cache_stamp"
 printf 'MOLA installed in %s\n' "$install"
