@@ -81,11 +81,19 @@ private:
     std::string principal, terminal, role;
     bool code_pair{false};
   };
+  struct LeaseReceipt
+  {
+    std::string request_id, digest;
+    Reply reply;
+  };
   struct Lease
   {
     Actor holder;
     std::string id;
     Clock::time_point expires;
+    std::uint64_t renew_seq{};
+    std::optional<LeaseReceipt> renewal;
+    std::deque<LeaseReceipt> legacy_renewals;
   };
   struct Change
   {
@@ -105,6 +113,9 @@ private:
   Reply parameter_write(const Json & body, const Actor & actor, const std::string & id);
   Reply lease_write(const std::string & path, const Json & body, const Actor & actor,
     const std::string & id, const std::string & digest, std::uint64_t expected);
+  Reply renew_lease(const std::string & path, const Json & body, const Actor & actor,
+    const std::string & id, const std::string & digest, std::uint64_t expected);
+  bool business_quota_full();
   Reply task_write(std::unique_lock<std::mutex> & lock, const std::string & path,
     const Json & body, const Actor & actor, const std::string & id,
     const std::string & digest, std::uint64_t expected, const std::optional<Store::Row> & prior);

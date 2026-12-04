@@ -420,7 +420,8 @@ def main():
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--vehicle', default='zkxs-gw-check')
     parser.add_argument('--hold-after-s', type=int, default=0)
-    parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'fleet_follow', 'serve', 'parameters'),
+    parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'fleet_follow', 'serve', 'parameters',
+                                               'lease_renew_quota'),
                         default='v1')
     args = parser.parse_args()
     assert os.environ.get('ROS_DOMAIN_ID') in ('187', '189', '191')
@@ -513,6 +514,9 @@ def run(args, cleanup, stopping):
         exercise(client, identity, args, node, fixture_session, task_executor, executor)
     elif args.scenario == 'v1':
         test(client, identity, args, sim, gateway)
+    elif args.scenario == 'lease_renew_quota':
+        from lease_renew_quota import exercise
+        exercise(client, identity, args, sim, gateway)
     else:
         sim.cancel_can_finish = True
 
