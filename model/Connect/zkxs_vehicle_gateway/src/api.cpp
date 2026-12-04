@@ -27,6 +27,8 @@ constexpr auto lease_ttl = 3s;
 constexpr int access_seconds = 900;
 constexpr int refresh_seconds = 604800;
 constexpr int request_window = 24 * 3600;
+constexpr std::size_t business_request_limit = 16384;
+constexpr std::size_t legacy_renewal_window = 16;
 constexpr char prefix[] = "/api/v1";
 constexpr char lease_path[] = "/control/leases";
 constexpr char reset_path[] = "/safety/estop/reset";
@@ -434,7 +436,8 @@ Reply Api::error(const std::string & code, const std::string & id, Json details)
   else if (code == "INVALID_ARGUMENT" || code == "MAP_BUNDLE_INVALID") {status = 422;}
   else if (code == "MAP_BUNDLE_TOO_LARGE") {status = 413;}
   else if (code == "MAP_BUNDLE_IO_FAILED") {status = 500;}
-  else if (code == "QUOTA_EXCEEDED" || code == "RATE_LIMITED") {status = 429;}
+  else if (code == "QUOTA_EXCEEDED" || code == "WRITE_QUOTA_EXCEEDED" ||
+    code == "RATE_LIMITED") {status = 429;}
   else if (code == "TIMEOUT") {status = 504;}
   else if (code == "NOT_READY" || code == "UPSTREAM_FAILED" || code == "STORAGE_FAILED" ||
     code == "PROGRAM_UNCONFIRMED" || code == "PAIRING_UNAVAILABLE" ||
@@ -773,8 +776,9 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   const bool fleet_follow = (path == "/tasks" && body.value("type","") == "continuous_follow") ||
     (path.starts_with("/tasks/") && (path.ends_with("/reference") ||
     (path.ends_with("/resume") && body.contains("fleet_context"))));
-  const bool is_lease = path == lease_path ||
-    (path.starts_with("/control/leases/") && (path.ends_with("/renew") || path.ends_with("/release")));
+  const bool is_renew = path.starts_with("/control/leases/") && path.ends_with("/renew");
+  const bool is_release = path.starts_with("/control/leases/") && path.ends_with("/release");
+  const bool is_lease = path == lease_path || is_renew || is_release;
   const bool is_task = path == "/tasks" ||
     (path.starts_with("/tasks/") && (path.ends_with("/cancel") || path.ends_with("/resume") ||
     path.ends_with("/continue")));
@@ -836,6 +840,14 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
     }
   }
   const auto digest = sha256(Json::array({"POST", path, normalized}).dump());
+  if (is_renew) {
+    if (fault_) {
+      return error("STORAGE_FAILED", id);
+    }
+    read_binding(ros_.sample());
+    expire();
+    return renew_lease(path, body, *actor, id, digest, number(body, "expected_revision"));
+  }
   store_.execute("DELETE FROM requests WHERE created<=?", {std::to_string(seconds_now() - request_window)});
   const auto prior = store_.one("SELECT digest,intent,status,response FROM requests WHERE principal=? AND id=?",
     {actor->principal, id});
@@ -851,8 +863,8 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
       }
       return {static_cast<unsigned>(decimal(prior->at(2))), std::move(response)};
     }
-  } else if (decimal(store_.one("SELECT count(*) FROM requests")->front()) >= 16384) {
-    return error("QUOTA_EXCEEDED", id);
+  } else if (!is_release && business_quota_full()) {
+    return error("WRITE_QUOTA_EXCEEDED", id);
   }
   if (fault_) {
     return error("STORAGE_FAILED", id);
@@ -951,8 +963,8 @@ Reply Api::parameter_write(const Json & body, const Actor & actor, const std::st
   if (!held(actor, body)) {
     return error("LEASE_EXPIRED", id);
   }
-  if (decimal(store_.one("SELECT count(*) FROM requests")->front()) >= 16384) {
-    return error("QUOTA_EXCEEDED", id);
+  if (business_quota_full()) {
+    return error("WRITE_QUOTA_EXCEEDED", id);
   }
   const auto group = string(body, "group");
   const auto group_revision = std::to_string(number(body, "expected_group_revision"));
@@ -1200,13 +1212,11 @@ Reply Api::lease_write(const std::string & path, const Json & body, const Actor 
   const std::string & id, const std::string & digest, std::uint64_t expected)
 {
   const bool acquire = path == lease_path;
-  const bool release = path.ends_with("/release");
-  const auto suffix = release ? "/release" : "/renew";
   if (acquire && lease_) {
     return error("LEASE_BUSY", id, {{"control", control()}});
   }
   if (!acquire &&
-    (operation_id(path, "/control/leases/", suffix) != string(body, "lease_id") || !held(actor, body)))
+    (operation_id(path, "/control/leases/", "/release") != string(body, "lease_id") || !held(actor, body)))
   {
     return error("LEASE_EXPIRED", id, {{"control", control()}});
   }
@@ -1214,32 +1224,102 @@ Reply Api::lease_write(const std::string & path, const Json & body, const Actor 
     return error("STALE_REVISION", id, {{"control", control()}});
   }
   const auto expires = Clock::now() + lease_ttl;
-  const auto expiration = datetime(Wall::now() + lease_ttl);
-  const auto revision = control_revision_ + (acquire || release ? 1 : 0);
+  const auto expiration = acquire ? Json(datetime(Wall::now() + lease_ttl)) : Json(nullptr);
+  const auto revision = control_revision_ + 1;
   const auto epoch = lease_epoch_ + (acquire ? 1 : 0);
-  Lease proposed{actor, acquire ? random_hex(16) : lease_->id, expires};
+  const auto lease_id = acquire ? random_hex(16) : std::string{};
   Reply reply{acquire ? 201u : 200u, {{"vehicle_id", vehicle_id}}};
-  if (release) {
+  if (!acquire) {
     reply.body["control"] = {{"revision", std::to_string(revision)}, {"holder_terminal_id", nullptr},
       {"lease_epoch", std::to_string(epoch)}, {"expires_at", nullptr}};
   } else {
-    reply.body.update(Json{{"lease_id", proposed.id}, {"lease_epoch", std::to_string(epoch)},
-      {"control_revision", std::to_string(revision)}, {"expires_at", expiration}, {"ttl_ms", 3000}});
+    reply.body.update(Json{{"lease_id", lease_id}, {"lease_epoch", std::to_string(epoch)},
+      {"control_revision", std::to_string(revision)}, {"expires_at", expiration}, {"ttl_ms", 3000},
+      {"lease_renew_sequence", true}});
   }
   Transaction tx(store_);
   set_counter("control_revision", revision);
   set_counter("lease_epoch", epoch);
-  store_.execute("INSERT INTO requests VALUES (?,?,?,'',?,?,?)", {actor.principal, id, digest,
+  store_.execute("INSERT INTO requests VALUES (?,?,?,?,?,?,?)",
+    {actor.principal, id, digest, acquire ? "" : "lease_release",
     std::to_string(reply.status), reply.body.dump(), std::to_string(seconds_now())});
   tx.commit();
   control_revision_ = revision;
   lease_epoch_ = epoch;
-  lease_ = release ? std::optional<Lease>{} : std::optional<Lease>{std::move(proposed)};
+  if (acquire) {
+    lease_.emplace(Lease{actor, lease_id, expires, 0, {}, {}});
+  } else {
+    lease_.reset();
+  }
   publish_lease();
   auto update = control();
-  update["expires_at"] = release ? Json(nullptr) : Json(expiration);
+  update["expires_at"] = expiration;
   delta({{"control", update}});
   return reply;
+}
+
+Reply Api::renew_lease(const std::string & path, const Json & body, const Actor & actor,
+  const std::string & id, const std::string & digest, std::uint64_t expected)
+{
+  if (operation_id(path, "/control/leases/", "/renew") != string(body, "lease_id") ||
+    !held(actor, body))
+  {
+    return error("LEASE_EXPIRED", id, {{"control", control()}});
+  }
+  const bool sequenced = body.contains("renew_seq");
+  const auto sequence = sequenced ? number(body, "renew_seq") : 0;
+  auto & lease = *lease_;
+  if ((sequenced && sequence == 0) || (!sequenced && lease.renew_seq)) {
+    return error("INVALID_ARGUMENT", id);
+  }
+  if (sequenced && sequence < lease.renew_seq) {
+    return error("LEASE_RENEW_STALE", id);
+  }
+  if (lease.renewal && (sequence == lease.renew_seq || id == lease.renewal->request_id)) {
+    const auto & prior = *lease.renewal;
+    return prior.request_id == id && prior.digest == digest ? prior.reply : error("ID_CONFLICT", id);
+  }
+  const auto legacy = std::ranges::find(lease.legacy_renewals, id, &LeaseReceipt::request_id);
+  if (legacy != lease.legacy_renewals.end()) {
+    return legacy->digest == digest ? legacy->reply : error("ID_CONFLICT", id);
+  }
+  if (expected != control_revision_) {
+    return error("STALE_REVISION", id, {{"control", control()}});
+  }
+
+  const auto expires = Clock::now() + lease_ttl;
+  const auto expiration = datetime(Wall::now() + lease_ttl);
+  Reply reply{200, {{"vehicle_id", vehicle_id}, {"lease_id", lease.id},
+      {"lease_epoch", std::to_string(lease_epoch_)}, {"control_revision", std::to_string(control_revision_)},
+      {"expires_at", expiration}, {"ttl_ms", 3000}}};
+  if (sequenced) {
+    reply.body["renew_seq"] = std::to_string(sequence);
+    lease.renewal = LeaseReceipt{id, digest, reply};
+    lease.renew_seq = sequence;
+    lease.legacy_renewals.clear();
+  } else {
+    lease.legacy_renewals.push_back({id, digest, reply});
+    if (lease.legacy_renewals.size() > legacy_renewal_window) {
+      lease.legacy_renewals.pop_front();
+    }
+  }
+  lease.expires = expires;
+  publish_lease();
+  auto update = control();
+  update["expires_at"] = expiration;
+  delta({{"control", update}});
+  if (sequenced) {
+    RCLCPP_DEBUG(ros_.get_logger(), "Lease renewal accepted request_id=%s renew_seq=%s control_revision=%s",
+      id.c_str(), reply.body.at("renew_seq").get_ref<const std::string &>().c_str(),
+      reply.body.at("control_revision").get_ref<const std::string &>().c_str());
+  }
+  return reply;
+}
+
+bool Api::business_quota_full()
+{
+  return decimal(store_.one("SELECT count(*) FROM requests WHERE intent<>'lease_release'")->front()) >=
+         business_request_limit;
 }
 
 Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & path,
