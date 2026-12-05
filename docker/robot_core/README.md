@@ -49,7 +49,7 @@ COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
 
 ## Orbbec 设备权限与恢复
 
-联合部署时，在 [docker/zkxs.env](../zkxs.env) 设置 `ROBOT_ORBBEC_SERIAL` 为实际 Gemini 345Lg 的 USB 序列号，`ROBOT_USB_USER_GID` 为宿主设备组的数字 GID（NX 上核对 `getent group plugdev`，默认 46）。重新部署后，USB 投影服务仅对 `2bc5:0813` 且序列匹配的 USB 总线字符设备更新设备组和 `0660` 权限，重新枚举后亦如此。V4L2 节点和其他 USB 设备沿用原权限。
+联合部署会在 Jetson 宿主安装并加载 `/etc/udev/rules.d/99-zkxs-usb.rules`。非集线器 USB 设备的总线节点由规则设为 `0660`，属组为 Core 的 `ROBOT_USB_SERIAL_GID`，默认是 `dialout`（20）。规则覆盖已插入和后续热插拔的设备。USB 串口和 V4L2 节点沿用宿主各自的设备权限。需要从多台相机中选择一台时，可在 [docker/zkxs.env](../zkxs.env) 设置 `ROBOT_ORBBEC_SERIAL`，相机 USB 授权不依赖此设置。独立 Compose 调试时，在宿主提供同等的 USB 总线节点授权。
 
 core 主 launch 只待命。调试相机时，在 core 容器内加载 `/workspace/zkxs/install/robot_core/setup.bash` 后，运行 `ros2 launch track_launch orbbec.launch.py`。独立入口使用 V4L2，保留 `/camera` 命名空间。子进程退出时独立入口最多重试两次，每次间隔两秒。用 Ctrl+C 停止独立入口。验证恢复时，订阅彩色和深度话题确认收到新帧。 [相机启动参数](../../model/launch/track_launch/README.md)
 
