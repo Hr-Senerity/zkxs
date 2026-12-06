@@ -6,6 +6,7 @@
 | --- | --- |
 | `_zkxs-robot._tcp.local.` | 宿主 Avahi 在本链路发布，TXT 含 `id`、`api=1`、`name`。不同网口上的候选按认证后的车号和证书身份去重。 |
 | `GET /api/v1/pair/info`、`POST /api/v1/pair/start`、`POST /api/v1/pair/finish`、`POST /api/v1/session/refresh` | OPAQUE 一车一码配对及会话续期。 |
+| `POST /api/v1/session/unpair` | 已认证观察者或操作者解除自己的配对。请求 UUID 和秘密确认后的回执可匿名回放七日。 |
 | `GET /api/v1/state`、`WSS /api/v1/events` | 全量快照、事件游标、重放、心跳和新鲜位姿、车速。 |
 | `POST /api/v1/control/leases`、`/{lease_id}/renew`、`/{lease_id}/release` | 两个入口共用单租约，取得或释放变更控制 revision，正常续期保留 revision。租约过期只撤销后续远程写权限，本地任务仍受车内就绪和安全链约束。 |
 | `POST /api/v1/tasks`、`GET /api/v1/tasks/{task_id}`、`POST /api/v1/tasks/{task_id}/cancel` | 单点或有序多点导航、查询和取消。拒绝旧租约或错误坐标绑定。坐标代次改变也会推进控制 revision，覆盖同一地图版本重新加载的情况。 |
@@ -14,6 +15,8 @@
 | `WSS /api/v1/media` | 认证后按需订阅 RGB JPEG、深度 16 位 PNG 和 Zstandard 点云。 |
 
 地图和媒体由两个独立参数启用，默认关闭。编队、其它任务和遥操作留待后续。网关状态使用定位/导航就绪、底盘和实际里程计反馈，来源过期显示未知。生产 ROS 写权限仍需由车端网络或 DDS 策略限制。
+
+解除配对和回执同事务提交。回执只存秘密摘要，独立容量 4096 条，满时返回 `429 UNPAIR_QUOTA_EXCEEDED`。已解除终端的 HTTPS 令牌失效，活动 WS 停止发送新保护数据并关闭。本人持租时同步发布失权，其他终端的租约、车码及车辆数据保留。隔离验证使用 `test/live_gateway.py --scenario self_unpair`。
 
 ## 地图、定位和媒体扩展
 
