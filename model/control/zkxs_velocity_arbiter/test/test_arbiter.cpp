@@ -249,6 +249,164 @@ TEST_F(ArbiterTest, NavigationAllowsLateFirstCommandButKeepsRuntimeDeadline)
   zero();
 }
 
+TEST_F(ArbiterTest, NavigationRecoversFromAnExplicitStopAfterFreshStandstill)
+{
+  arm(Source::navigation, 1);
+  refresh(Source::navigation, 10);
+  arbiter.command(time, Source::navigation, cmd());
+  auto stopped_command = cmd();
+  refresh(Source::navigation, 10);
+  stopped_command.stamp = time.ros;
+  stopped_command.twist = {};
+  arbiter.command(time, Source::navigation, stopped_command);
+  zero();
+
+  refresh(Source::navigation, 100);
+  advance(100);
+  health(false);
+  auth(1, Source::navigation);
+  EXPECT_EQ(out().source, Source::navigation);
+  EXPECT_EQ(out().state, State::waiting_for_stop);
+  arbiter.command(time, Source::navigation, stopped_command, NavigationCommand::recovery);
+  zero();
+
+  refresh(Source::navigation, 20);
+  refresh(Source::navigation, 100);
+  refresh(Source::navigation, 50);
+  ASSERT_EQ(out().state, State::waiting_for_command);
+  arbiter.command(time, Source::navigation, stopped_command);
+  zero();
+
+  refresh(Source::navigation, 40);
+  stopped_command.stamp = time.ros;
+  arbiter.command(time, Source::navigation, stopped_command, NavigationCommand::recovery);
+  EXPECT_EQ(out().state, State::waiting_for_command);
+  auto reverse = cmd();
+  reverse.twist = {-0.06, 0, 0, 0, 0, 0};
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::recovery);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, -0.06);
+  refresh(Source::navigation, 120);
+  refresh(Source::navigation, 80);
+  EXPECT_STREQ(out().reason, "COMMAND_TIMEOUT");
+  zero();
+}
+
+TEST_F(ArbiterTest, NavigationStopCannotKeepAuthorizationIndefinitely)
+{
+  arm(Source::navigation, 1);
+  refresh(Source::navigation, 10);
+  auto stopped_command = cmd();
+  stopped_command.twist = {};
+  arbiter.command(time, Source::navigation, stopped_command);
+  for (int i = 0; i < 59; ++i) {
+    refresh(Source::navigation, 100);
+    EXPECT_EQ(out().source, Source::navigation);
+    zero();
+  }
+  refresh(Source::navigation, 100);
+  EXPECT_STREQ(out().reason, "NAVIGATION_STOP_TIMEOUT");
+  zero();
+}
+
+TEST_F(ArbiterTest, NavigationRetreatOnlyAcceptsTheGuardedStream)
+{
+  arm(Source::navigation, 1);
+  refresh(Source::navigation, 20);
+  auto reverse = cmd();
+  reverse.twist = {-0.05, 0, 0, 0, 0, 0};
+  arbiter.command(time, Source::navigation, reverse);
+  EXPECT_STREQ(out().reason, "UNGUARDED_NAVIGATION_REVERSE");
+  zero();
+
+  arm(Source::navigation, 2);
+  advance(20);
+  health();
+  reverse.stamp = time.ros;
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::recovery);
+  ASSERT_DOUBLE_EQ(out().velocity.forward, -0.05);
+
+  advance(20);
+  health(false);
+  arbiter.command(time, Source::navigation, cmd());
+  EXPECT_DOUBLE_EQ(out().velocity.forward, -0.05);
+  auto stop = cmd();
+  stop.twist = {};
+  arbiter.command(time, Source::navigation, stop, NavigationCommand::recovery);
+  EXPECT_EQ(out().source, Source::navigation);
+  EXPECT_EQ(out().state, State::waiting_for_stop);
+  zero();
+
+  advance(20);
+  health(false, true);
+  EXPECT_TRUE(out().estop_latched);
+  EXPECT_EQ(out().source, Source::none);
+  zero();
+}
+
+TEST_F(ArbiterTest, GuardedArcMayReverseAfterZeroWithoutAStandstillDwell)
+{
+  arm(Source::navigation, 1);
+  const auto apply = [&](double linear, double yaw) {
+      advance(20);
+      health(false);
+      auto input = cmd();
+      input.twist = {linear, 0, 0, 0, 0, yaw};
+      arbiter.command(time, Source::navigation, input, NavigationCommand::planned);
+    };
+  apply(0.08, 0.2);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.08);
+  apply(0.0, 0.0);
+  zero();
+  apply(-0.10, 0.35);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, -0.10);
+  EXPECT_DOUBLE_EQ(out().velocity.yaw, 0.35);
+  apply(0.08, 0.0);
+  EXPECT_STREQ(out().reason, "NAVIGATION_DIRECTION_CHANGE_WITHOUT_ZERO");
+  zero();
+}
+
+TEST_F(ArbiterTest, GuardedReverseIsBoundedAndStillHonorsEstop)
+{
+  arm(Source::navigation, 1);
+  advance(20);
+  auto reverse = cmd();
+  reverse.twist = {-0.13, 0, 0, 0, 0, 0.2};
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::planned);
+  EXPECT_STREQ(out().reason, "INVALID_PLANNED_NAVIGATION_REVERSE");
+  zero();
+
+  arm(Source::navigation, 2);
+  advance(20);
+  reverse.stamp = time.ros;
+  reverse.twist[0] = -0.12;
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::planned);
+  ASSERT_DOUBLE_EQ(out().velocity.forward, -0.12);
+  advance(20);
+  health(false, true);
+  EXPECT_TRUE(out().estop_latched);
+  zero();
+}
+
+TEST_F(ArbiterTest, ConfiguredNavigationSpeedPreservesTheGuardedReverseBoundary)
+{
+  arbiter = Arbiter{{250 * ms, 250 * ms, 200 * ms, 25 * ms, 150 * ms,
+    1.0, 0.60, 2.0, 0.15, 0.0, 0.4, 0.25, 0.15, 0.5, 5000 * ms, 5000 * ms,
+    0.60, 2.0}};
+  arm(Source::navigation, 1);
+  advance(20);
+  auto reverse = cmd();
+  reverse.twist = {-0.60, 0, 0, 0, 0, -2.0};
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::planned);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, -0.60);
+  EXPECT_DOUBLE_EQ(out().velocity.yaw, -2.0);
+  advance(20);
+  reverse.stamp = time.ros;
+  reverse.twist[0] = -0.61;
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::planned);
+  EXPECT_STREQ(out().reason, "INVALID_PLANNED_NAVIGATION_REVERSE");
+  zero();
+}
+
 TEST_F(ArbiterTest, VisionFirstTimeoutIsNotExtendedByAuthorizationOrInvalidEpoch)
 {
   arm(Source::vision, 1);

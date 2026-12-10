@@ -34,7 +34,7 @@ private:
   std::string base_frame_;
   rclcpp::Publisher<Twist>::SharedPtr output_;
   rclcpp::Publisher<msg::ArbiterStatus>::SharedPtr status_;
-  rclcpp::Subscription<Twist>::SharedPtr nav_;
+  rclcpp::Subscription<Twist>::SharedPtr nav_, planned_nav_, recovery_;
   rclcpp::Subscription<msg::AuthorizedTwist>::SharedPtr vision_, teleop_;
   rclcpp::Subscription<msg::DriveSafety>::SharedPtr health_;
   rclcpp::Subscription<msg::SpeedAuthorization>::SharedPtr auth_;
