@@ -95,7 +95,8 @@ def generate_launch_description():
     if os.environ.get('ZKXS_ORBBEC_ENABLED', 'false').lower() == 'true':
         actions.append(include(core / 'devices/orbbec.launch.py'))
     lidar_config = os.environ.get('ZKXS_AIRY_CONFIG')
-    if lidar_config:
-        actions.append(include(get_package_share_path('rslidar_sdk') / 'launch/start.py',
-                               config_path=lidar_config))
+    # 未设置时使用包内配置，显式空值供无雷达部署使用。
+    if lidar_config != '':
+        lidar_args = {'config_path': lidar_config} if lidar_config else {}
+        actions.append(include(core / 'devices/lidar.launch.py', **lidar_args))
     return LaunchDescription(actions)

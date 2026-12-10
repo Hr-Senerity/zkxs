@@ -127,3 +127,22 @@ L4T 36.4.3、Docker 27.5.1、Compose 2.32.4。复用在 NX 构建的 Jazzy ARM64
 | 物理插回，18:29:13 UTC | 容器用宿主当前的 `/dev/video0` 和新的 `/dev/bus/usb/001/011` 恢复深度取帧与描述符读取。3 帧均含有效深度。 |
 
 各阶段容器 ID 和启动时间一致。NX 当时没有枚举出 `ttyUSB*` 或 `ttyACM*`，因此多串口并行、串口读写和 `/dev/robot-base` 的实物测试待有设备时完成。相机验证覆盖重新打开节点，长期运行的 ROS 2 相机驱动及需 USB 总线写权限的 SDK 需分别验证。
+
+### zkxs-001 的 D6、Airy 和传感器 TF
+
+D6 底盘默认读取 [track_sdk 包内配置](../../model/drivers/track_sdk/config/track_sdk.yaml)，通过 USB 序列号绑定本车的 C 板。从旧部署迁移时，在环境文件中清空 `ZKXS_TRACK_CONFIG` 或移除旧定义，让整车入口使用包内配置。
+
+```dotenv
+ZKXS_SENSOR_KIT_ENABLED=true
+ZKXS_ORBBEC_ENABLED=false
+```
+
+整车通过 [lidar.launch.py](../../model/launch/track_launch/robot_core/launch/devices/lidar.launch.py) 启动 Airy，默认加载 [config/devices/airy.yaml](../../model/launch/track_launch/robot_core/config/devices/airy.yaml)。单独测试时运行 `ros2 launch track_launch lidar.launch.py`。Airy 向 NX 雷达口的 `192.168.1.102` 发送 UDP。
+
+从旧部署迁移时，删除环境文件中的 `ZKXS_AIRY_CONFIG` 定义即可使用包内配置。整车仍支持用绝对路径指定其他雷达 YAML，显式设置 `ZKXS_AIRY_CONFIG=` 则跳过雷达。
+
+整车默认从 [config/function/date_adapter.yaml](../../model/launch/track_launch/robot_core/config/function/date_adapter.yaml) 加载 Airy IMU 参数。运行 `ros2 param get /airy_imu_adapter calibration.linear_acceleration_scale` 应读到 `9.80665`。当前驱动输出的加速度以 g 表示，静置时校正话题的加速度模长应接近 9.81 m/s²。
+
+D6 以 22 mm 主动轮半径和 200 mm 履带中心距计算里程计，尺寸待地面标定。独立车身急停适用性保留为未知。用 `ros2 topic echo /control/drive_safety --once` 查看各反馈有效位。
+
+`track_sensor_kit` 的三个固定关节直接定义在 [track_sensor_kit.urdf](../../model/vehicle/track_sensor_kit/urdf/track_sensor_kit.urdf) 中，父坐标系均为 `base_link`。用 `ros2 run tf2_ros tf2_echo base_link rslidar` 核对雷达变换。IMU 和相机坐标分别为 `imu_link` 和 `camera_link`。验收外参需要实测安装位置和朝向，预留的相机坐标系可以在相机未安装时发布。
