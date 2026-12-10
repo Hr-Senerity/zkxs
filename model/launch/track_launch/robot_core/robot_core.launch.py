@@ -37,9 +37,11 @@ def generate_launch_description():
     auto_bind = gateway_addresses == 'auto'
     interface_setting = os.environ.get('ZKXS_GATEWAY_INTERFACES', '')
     interfaces = [item.strip() for item in interface_setting.split(',') if item.strip()]
+    preview_topic = os.environ.get('ZKXS_POINTCLOUD_PREVIEW_TOPIC') or '/rslidar_points_filtered'
     gateway = Node(
         package='zkxs_vehicle_gateway', executable='vehicle_gateway_node',
         name='zkxs_vehicle_gateway', output='screen',
+        remappings=[('/rslidar_points', preview_topic)],
         parameters=[str(gateway_config), {
             'identity_directory': identity,
             'vehicle_id': os.environ['ZKXS_VEHICLE_ID'],
@@ -89,7 +91,6 @@ def generate_launch_description():
     track = get_package_share_path('track_sdk')
     config = os.environ.get('ZKXS_TRACK_CONFIG') or str(track / 'config/track_sdk.yaml')
     actions.append(include(track / 'launch/track_sdk.launch.py', config=config))
-    actions.append(include(core / 'function/date_adapter.launch.py'))
     if os.environ.get('ZKXS_SENSOR_KIT_ENABLED', 'true').lower() == 'true':
         actions.append(include(core / 'devices/sensor_kit.launch.py'))
     if os.environ.get('ZKXS_ORBBEC_ENABLED', 'false').lower() == 'true':
@@ -97,6 +98,7 @@ def generate_launch_description():
     lidar_config = os.environ.get('ZKXS_AIRY_CONFIG')
     # 未设置时使用包内配置，显式空值供无雷达部署使用。
     if lidar_config != '':
-        lidar_args = {'config_path': lidar_config} if lidar_config else {}
-        actions.append(include(core / 'devices/lidar.launch.py', **lidar_args))
+        default_config = core.parent / 'config/devices/airy.yaml'
+        actions.append(include(core / 'function/lidar_pipeline.launch.py',
+                               config_path=lidar_config or str(default_config)))
     return LaunchDescription(actions)

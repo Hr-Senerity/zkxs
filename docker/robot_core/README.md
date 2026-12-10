@@ -53,7 +53,7 @@ COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
 
 core 主 launch 只待命。调试相机时，在 core 容器内加载 `/workspace/zkxs/install/robot_core/setup.bash` 后，运行 `ros2 launch track_launch orbbec.launch.py`。独立入口使用 V4L2，保留 `/camera` 命名空间。子进程退出时独立入口最多重试两次，每次间隔两秒。用 Ctrl+C 停止独立入口。验证恢复时，订阅彩色和深度话题确认收到新帧。 [相机启动参数](../../model/launch/track_launch/README.md)
 
-Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加载配置。两个容器从同一工作树启动时共用这份文件。若从不同检出目录启动，用同一个绝对目录设置 `ZKXS_FASTDDS_CONFIG_DIR`，该目录须包含 `profiles.xml`。已有容器首次接入挂载需重建一次。之后在宿主编辑 XML，重启相关 ROS 2 进程即可，无需重建容器或镜像。
+Fast DDS 在进程启动时从只读挂载的 `config/fastdds` 加载配置。正式部署的传输模式见下文。编辑已挂载的 XML 后重启相关 ROS 2 进程即可。切换传输模式需要按部署配置重建受影响的容器。
 
 ## USB 设备
 
@@ -115,6 +115,12 @@ docker compose --project-directory . -p zkxs \
   -f docker/robot_core/compose.yaml \
   -f docker/vision/compose.yaml up -d
 ```
+
+## 部署时选择 Fast DDS 传输
+
+Jetson 正式部署默认使用 `ZKXS_DDS_MODE=mixed`，让 `robot_core` 与 `vision` 共用宿主 IPC、`/dev/shm` 和 SHM + UDPv4 配置。同机通信可使用 SHM，跨机 DDS 仍可使用 UDPv4。在 `docker/zkxs.env` 设置 `ZKXS_DDS_MODE=udp` 后执行完整部署，可切回 UDPv4。
+
+首次从含此改动的检出运行 `sudo bash scripts/deploy.sh --check`，再执行 `sudo bash scripts/deploy.sh` 安装运行脚本、Compose 覆盖及 XML。执行 `sudo bash scripts/start.sh` 将模式应用到两个服务。在维护窗口使用 `sudo bash scripts/start.sh` 应用安装后的配置，Compose 会重建受影响的容器。systemd 开机启动与 `scripts/start.sh --reload` 都读取此设置。若增量更新发现运行文件缺失或与工作区不一致，先执行完整部署。自定义 `ZKXS_FASTDDS_CONFIG_DIR` 时，该目录需包含相应的 `profiles.xml` 或 `shm/profiles.xml`。
 
 ## NX 实测
 

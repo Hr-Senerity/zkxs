@@ -40,7 +40,11 @@ namespace robosense
 namespace lidar
 {
 
+#ifdef ROS2_FOUND
+void NodeManager::init(const YAML::Node& config, rclcpp::Node* publisher_node)
+#else
 void NodeManager::init(const YAML::Node& config)
+#endif
 {
   YAML::Node common_config = yamlSubNodeAbort(config, "common");
 
@@ -127,7 +131,11 @@ void NodeManager::init(const YAML::Node& config)
                << RS_REND;
       RS_DEBUG << "------------------------------------------------------" << RS_REND;
 
-      std::shared_ptr<DestinationPointCloud> dst = std::make_shared<DestinationPointCloudRos>();
+#ifdef ROS2_FOUND
+      auto dst = std::make_shared<DestinationPointCloudRos>(publisher_node);
+#else
+      auto dst = std::make_shared<DestinationPointCloudRos>();
+#endif
       dst->init(lidar_config[i]);
       source->regPointCloudCallback(dst);
     }

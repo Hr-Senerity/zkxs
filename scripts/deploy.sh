@@ -79,13 +79,20 @@ if [[ "$check_only" == false ]]; then
     flock 9
 fi
 
-compose() {
-    local files=(--env-file "$env_file")
-    [[ ! -r "$connect_env" ]] || files+=(--env-file "$connect_env")
-    ZKXS_WORKTREE="$root" docker compose --project-directory "$root" "${files[@]}" \
-        -f "$root/docker/robot_core/compose.yaml" -f "$root/docker/vision/compose.yaml" \
-        -f "$root/docker/compose.deploy.yaml" "$@"
-}
+source "$root/docker/deploy-compose.sh"
+
+runtime_assets=(
+    config/fastdds/profiles.xml config/fastdds/shm/profiles.xml
+    docker/deploy.sh docker/deploy-compose.sh docker/compose.deploy.yaml docker/compose.dds-shm.yaml
+    docker/robot_core/compose.yaml docker/vision/compose.yaml
+    docker/robot_core/deploy/project-usb-devices.sh
+    scripts/connect.sh scripts/connect_identity.py
+    model/Connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh
+    model/Connect/zkxs_vehicle_gateway/scripts/publish_bound_addresses.py
+)
+if [[ "$mode" == update ]]; then
+    check_runtime_assets "${runtime_assets[@]}"
+fi
 
 config=$(mktemp)
 generated_env=$(mktemp)
@@ -101,12 +108,14 @@ else
     cat -- "$settings" >"$env_file"
     printf "\nZKXS_WORKTREE='%s'\n" "${root//\'/\\\'}" >>"$env_file"
 fi
+export ZKXS_WORKTREE="$root"
+select_dds_mode
 compose config --format json >"$config" || block 'Compose configuration could not be resolved.'
 running=$(compose ps --status running -q robot_core) || block 'Could not identify the running Core for this deployment.'
 running_core=()
 if [[ -n "$running" ]]; then mapfile -t running_core <<< "$running"; fi
 ZKXS_PREFLIGHT_COLOR="$report_colors" \
-    python3 "$root/scripts/preflight_deploy.py" "$config" "$build_images" "${running_core[@]}"
+    python3 "$root/scripts/preflight_deploy.py" "$config" "$build_images" "$dds_mode" "${running_core[@]}"
 service_value() {
     python3 -c '
 import json, sys
@@ -247,14 +256,6 @@ if [[ "$using_defaults" == true ]]; then
 fi
 "${workspace_git[@]}" submodule update --init --recursive || block 'Could not prepare the pinned Git submodules.'
 
-runtime_assets=(
-    config/fastdds/profiles.xml docker/deploy.sh docker/compose.deploy.yaml
-    docker/robot_core/compose.yaml docker/vision/compose.yaml
-    docker/robot_core/deploy/project-usb-devices.sh
-    scripts/connect.sh scripts/connect_identity.py
-    model/Connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh
-    model/Connect/zkxs_vehicle_gateway/scripts/publish_bound_addresses.py
-)
 units=(zkxs.service zkxs-discovery.service zkxs-nx-resources.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer)
 discovery_changed=false
 if [[ "$mode" == prepare ]]; then
@@ -352,8 +353,12 @@ fi
 connect_tmp=$(mktemp /etc/zkxs/connect-runtime.XXXXXX)
 printf 'ZKXS_CONNECT_HOST_DIR=%s/connect/%s\nZKXS_CONNECT_UID=%s\nZKXS_CONNECT_GID=%s\n' \
     "$deploy_home" "$vehicle" "$deploy_uid" "$deploy_gid" >"$connect_tmp"
-mv -f -- "$connect_tmp" "$connect_env"
-compose config --format json >"$config"
+if cmp -s "$connect_tmp" "$connect_env"; then
+    rm -f -- "$connect_tmp"
+else
+    mv -f -- "$connect_tmp" "$connect_env"
+    compose config --format json >"$config"
+fi
 
 if [[ "$mode" == prepare ]]; then
     for asset in "${runtime_assets[@]}"; do

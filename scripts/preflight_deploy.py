@@ -106,7 +106,44 @@ def check_space(locations):
                + ('.' if writable else '; filesystem is read-only.'))
 
 
-def check_configuration(services, running, build_images):
+def check_dds_shm(services):
+    mixed_profile = '/etc/zkxs/fastdds/shm/profiles.xml'
+    roles = ('robot_core', 'vision')
+    profile_key = 'FASTRTPS_DEFAULT_PROFILES_FILE'
+    for role in roles:
+        service = services[role]
+        if service.get('environment', {}).get(profile_key) != mixed_profile:
+            report('BLOCK', f'{role} must load the same mixed Fast DDS profile.')
+        dds_mount = next((item for item in service.get('volumes', [])
+                          if item.get('target') == '/etc/zkxs/fastdds'), {})
+        relative_profile = Path(mixed_profile).relative_to('/etc/zkxs/fastdds')
+        if not dds_mount.get('source') or not (Path(dds_mount['source']) / relative_profile).is_file():
+            report('BLOCK', f'{role} is missing {relative_profile} in its mounted Fast DDS config.')
+        if service.get('network_mode') != 'host' or service.get('ipc') != 'host':
+            report('BLOCK', f'{role} needs host networking and host IPC in mixed DDS mode.')
+        if any(mount.split(':', 1)[0] == '/dev/shm' for mount in (service.get('tmpfs') or ())):
+            report('BLOCK', f'{role} still has a private /dev/shm tmpfs.')
+        mount = next((item for item in service.get('volumes', [])
+                      if item.get('target') == '/dev/shm'), {})
+        if (mount.get('type') != 'bind' or mount.get('source') != '/dev/shm'
+                or mount.get('read_only')):
+            report('BLOCK', f'{role} needs a writable bind mount from host /dev/shm.')
+    user = services['robot_core'].get('user')
+    if not user or user != services['vision'].get('user'):
+        report('BLOCK', 'Mixed DDS services must use matching configured users.')
+
+    host_shm = Path('/dev/shm')
+    free = shutil.disk_usage(host_shm).free
+    readonly = os.statvfs(host_shm).f_flag & os.ST_RDONLY
+    if readonly or not free:
+        report('BLOCK', 'Host /dev/shm is read-only or has no free space.')
+    else:
+        report('PASS', f'Host /dev/shm currently has {free / (1024 ** 2):.1f} MiB free.')
+
+
+def check_configuration(services, running, build_images, dds_mode):
+    if dds_mode == 'mixed':
+        check_dds_shm(services)
     core = services['robot_core']
     environment = core['environment']
     user = environment['ZKXS_DEPLOY_USER']
@@ -178,11 +215,11 @@ def check_configuration(services, running, build_images):
 
 
 def main():
-    _, config, build_images, *running = sys.argv
+    _, config, build_images, dds_mode, *running = sys.argv
     try:
         with open(config) as stream:
             services = json.load(stream)['services']
-        check_configuration(services, running, build_images)
+        check_configuration(services, running, build_images, dds_mode)
     except (OSError, KeyError, ValueError, StopIteration, subprocess.SubprocessError) as error:
         report('BLOCK', f'Could not validate deployment configuration: {error}')
     if not (shutil.which('avahi-daemon') or Path('/usr/sbin/avahi-daemon').is_file()) or subprocess.run(
