@@ -11,7 +11,7 @@ lidar:
       msop_port: 6699
       difop_port: 7788
       imu_port: 6688
-      # 通配监听允许雷达网口稍晚上线，雷达发包目标在车辆现场配置。
+      # 本机通配监听允许雷达网口稍晚上线，雷达固定发包目标为 192.168.1.102。
       host_address: 0.0.0.0
       user_layer_bytes: 0
       tail_layer_bytes: 0
