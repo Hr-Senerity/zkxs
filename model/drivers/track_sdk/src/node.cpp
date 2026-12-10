@@ -4,6 +4,14 @@
 #include <array>
 #include <cerrno>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <filesystem>
+#include <future>
+#include <limits>
+#include <sstream>
+#include <sys/file.h>
 #include <numbers>
 #include <stdexcept>
 
@@ -14,6 +22,7 @@
 
 #include "odom_all_model/odometry.hpp"
 #include "rcl_interfaces/msg/parameter_descriptor.hpp"
+#include "zkxs_velocity_arbiter/msg/speed_authorization.hpp"
 
 namespace track_sdk
 {
@@ -56,6 +65,244 @@ speed_t serial_speed(int baud)
 }
 }
 
+// 预留号段先持久化再发送。崩溃后跳过整个旧号段，避免重复使用可能已到达 C 板的序号。
+class SequenceJournal
+{
+public:
+  using Clock = std::chrono::steady_clock;
+
+  SequenceJournal(std::string path, std::string device)
+  : path_(std::move(path)), device_(std::move(device))
+  {
+    if (!std::filesystem::path(path_).is_absolute() || device_.empty() ||
+      device_.find_first_of("\r\n") != std::string::npos)
+    {
+      throw std::invalid_argument("sequence_state_path must be absolute and require a serial device");
+    }
+    const auto name = path_ + ".lock";
+    lock_ = open(name.c_str(), O_CREAT | O_CLOEXEC | O_RDWR | O_NOFOLLOW, 0600);
+    if (lock_ < 0 || flock(lock_, LOCK_EX | LOCK_NB) != 0) {
+      if (lock_ >= 0) {
+        close(lock_);
+      }
+      throw std::runtime_error("cannot lock the command sequence journal");
+    }
+    try {
+      load();
+    } catch (...) {
+      close(lock_);
+      throw;
+    }
+  }
+
+  ~SequenceJournal()
+  {
+    if (pending_.valid()) {
+      pending_.wait();
+    }
+    close(lock_);
+  }
+
+  bool prepare(uint64_t generation, bool for_write)
+  {
+    if (pending_.valid()) {
+      if (pending_.wait_for(0ms) == std::future_status::ready) {
+        if (pending_.get()) {
+          record_ = staged_;
+        } else {
+          io_failed_ = true;
+        }
+      } else if (generation != generation_) {
+        return false;
+      }
+    }
+    if (io_failed_) {
+      return false;
+    }
+
+    if (generation != generation_) {
+      generation_ = generation;
+      cursor_ = lower_ = 0;
+      proof_ = false;
+      writes_.clear();
+      if (record_ && record_->generation == generation) {
+        cursor_ = record_->end;
+        lower_ = record_->lower;
+      } else if (record_ && (record_->generation >> 32) == (generation >> 32) &&
+        generation > record_->generation)
+      {
+        // 心跳启动计数增加，确认这是新的板端会话。
+        cursor_ = 1;
+      }
+    }
+    const bool matching = record_ && record_->generation == generation_;
+    if (cursor_ == 0) {
+      // 旧心跳不能覆盖较新一代的持久记录。
+      if (!record_ && !pending_.valid()) {
+        schedule({generation_, 0, 0});
+      }
+      return false;
+    }
+
+    const uint64_t end = matching ? record_->end : 0;
+    const uint64_t maximum_end = lower_ + window;
+    if (for_write && !pending_.valid() && end < maximum_end &&
+      (end <= cursor_ || end - cursor_ <= prefetch))
+    {
+      schedule({generation_, lower_, std::min(cursor_ + block_size, maximum_end)});
+    }
+    return !io_failed_ && (for_write ? cursor_ < end : cursor_ < maximum_end);
+  }
+
+  uint16_t value() const {return static_cast<uint16_t>(cursor_);}
+  bool proven() const {return proof_;}
+  void skip() {++cursor_;}
+  void forget_pending_frames()
+  {
+    writes_.clear();
+    proof_ = false;
+  }
+
+  void sent(Clock::time_point now)
+  {
+    writes_.emplace_back(cursor_++, now);
+    // 定时器按 5 ms 轮询。只需保留能跨过 CMD 看门狗和接收批次余量的一小段记录。
+    if (writes_.size() > 128) {
+      writes_.pop_front();
+    }
+  }
+
+  void observe(uint64_t generation, Clock::time_point at, bool recent)
+  {
+    if (generation != generation_ || !recent) {
+      return;
+    }
+    // 与 D6 的零速握手使用同一新鲜度边界。收到最近已采纳的反馈时，
+    // FIFO 中更早的写入只能作为保守下界，不能直接当作逐帧回执。
+    while (!writes_.empty() && writes_.front().second + state_timeout + short_batch_limit <= at) {
+      lower_ = std::max(lower_, writes_.front().first);
+      writes_.pop_front();
+      proof_ = true;
+    }
+  }
+
+  const char * status() const
+  {
+    if (io_failed_) {return "SEQUENCE_JOURNAL_IO_ERROR";}
+    if (cursor_ == 0) {return "WAITING_FOR_NEW_BOARD_GENERATION";}
+    if (!record_ || record_->generation != generation_ || cursor_ >= record_->end) {
+      return cursor_ >= lower_ + window ? "SEQUENCE_WINDOW_EXHAUSTED" :
+             "WAITING_FOR_DURABLE_SEQUENCE_RESERVATION";
+    }
+    return proof_ ? "SEQUENCE_CONTINUITY_CONFIRMED" : "WAITING_FOR_SEQUENCE_ZERO_CONFIRMATION";
+  }
+
+private:
+  struct Record
+  {
+    uint64_t generation;
+    uint64_t lower;
+    uint64_t end;
+  };
+  static constexpr uint64_t block_size = 256;
+  static constexpr uint64_t prefetch = 32;
+  static constexpr uint64_t window = 32768;  // 上界为开区间，半圈差值无效。
+
+  void load()
+  {
+    const int fd = open(path_.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0 && errno == ENOENT) {
+      return;
+    }
+    if (fd < 0) {
+      throw std::runtime_error("cannot read the command sequence journal");
+    }
+    std::array<char, 1024> bytes{};
+    const auto count = read(fd, bytes.data(), bytes.size());
+    close(fd);
+    if (count <= 0 || count == static_cast<ssize_t>(bytes.size())) {
+      throw std::runtime_error("invalid command sequence journal length");
+    }
+    std::istringstream input(std::string(bytes.data(), static_cast<std::size_t>(count)));
+    std::string version, device, extra;
+    Record record{};
+    unsigned checksum{};
+    if (!std::getline(input, version) || !std::getline(input, device) ||
+      version != "track-sdk-sequence-1" || device != device_ ||
+      !(input >> record.generation >> record.lower >> record.end >> checksum) || (input >> extra) ||
+      checksum != signature(serialize(record)) ||
+      (record.generation >> 32) != 0x5A4B00D6u || record.end < record.lower ||
+      record.end - record.lower > window || (record.end != 0 && record.end == record.lower) ||
+      record.end >= std::numeric_limits<uint64_t>::max() - 2 * window)
+    {
+      throw std::runtime_error("invalid or foreign command sequence journal");
+    }
+    record_ = record;
+  }
+
+  static bool commit(const std::string & path, const std::string & content)
+  {
+    const auto parent = std::filesystem::path(path).parent_path();
+    const int directory = open(parent.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    if (directory < 0) {
+      return false;
+    }
+    auto temporary = path + ".tmp.XXXXXX";
+    const int fd = mkostemp(temporary.data(), O_CLOEXEC);
+    if (fd < 0) {
+      close(directory);
+      return false;
+    }
+    ssize_t count;
+    do {
+      count = write(fd, content.data(), content.size());
+    } while (count < 0 && errno == EINTR);
+    const bool written = count == static_cast<ssize_t>(content.size()) && fdatasync(fd) == 0;
+    const bool closed = close(fd) == 0;
+    const bool saved = written && closed && rename(temporary.c_str(), path.c_str()) == 0 &&
+      fsync(directory) == 0;
+    if (!saved) {
+      unlink(temporary.c_str());
+    }
+    close(directory);
+    return saved;
+  }
+
+  std::string serialize(const Record & record) const
+  {
+    return "track-sdk-sequence-1\n" + device_ + "\n" +
+      std::to_string(record.generation) + " " + std::to_string(record.lower) + " " +
+      std::to_string(record.end) + "\n";
+  }
+
+  static uint16_t signature(const std::string & text)
+  {
+    return track_sdk::crc({reinterpret_cast<const uint8_t *>(text.data()), text.size()});
+  }
+
+  void schedule(Record next)
+  {
+    staged_ = next;
+    const auto body = serialize(next);
+    const auto text = body + std::to_string(signature(body)) + "\n";
+    try {
+      pending_ = std::async(std::launch::async, &SequenceJournal::commit, path_, text);
+    } catch (const std::system_error &) {
+      io_failed_ = true;
+    }
+  }
+
+  std::string path_;
+  std::string device_;
+  int lock_{-1};
+  uint64_t generation_{}, cursor_{}, lower_{};
+  bool proof_{}, io_failed_{};
+  std::optional<Record> record_;
+  Record staged_{};
+  std::future<bool> pending_;
+  std::deque<std::pair<uint64_t, Clock::time_point>> writes_;
+};
+
 Driver::Driver()
 : Node("track_sdk")
 {
@@ -73,11 +320,39 @@ Driver::Driver()
     throw std::invalid_argument("invalid model_code or body_estop_configured");
   }
   model_ = static_cast<uint32_t>(model);
+  const auto sequence_state_path = param("sequence_state_path", std::string{});
+  if (!sequence_state_path.empty()) {
+    if (model_ != 0x5A4B00D6u) {
+      throw std::invalid_argument("sequence_state_path requires a D6 chassis");
+    }
+    sequence_journal_ = std::make_unique<SequenceJournal>(sequence_state_path, device_);
+  }
   physical_config_ = static_cast<int>(physical_config);
+  max_pivot_yaw_rad_s_ = param("max_pivot_yaw_rad_s", 1.0);
+  if (!std::isfinite(max_pivot_yaw_rad_s_) || max_pivot_yaw_rad_s_ < 1.0 ||
+    max_pivot_yaw_rad_s_ > 2.0)
+  {
+    throw std::invalid_argument("max_pivot_yaw_rad_s must be in [1.0, 2.0]");
+  }
   const auto radius = param("wheel_radius_m", 0.0);
   const auto track = param("wheel_track_m", 0.0);
   if (radius != 0.0 || track != 0.0) {
     drive_.emplace(odom_all_model::DifferentialDriveParams{radius, track});
+  }
+  nav_forward_limit_ = param("max_navigation_forward_mps", 0.50);
+  nav_reverse_limit_ = param("max_navigation_reverse_mps", 0.25);
+  nav_moving_yaw_limit_ = param("max_navigation_moving_yaw_rad_s", 1.0);
+  const auto max_track_rpm = param("max_navigation_track_rpm", 0.0);
+  half_track_ = track / 2.0;
+  nav_track_speed_limit_ = max_track_rpm * radius * (2.0 * std::numbers::pi / 60.0);
+  if (!std::isfinite(nav_forward_limit_) || nav_forward_limit_ <= 0.0 || nav_forward_limit_ > 1.0 ||
+    !std::isfinite(nav_reverse_limit_) || nav_reverse_limit_ <= 0.0 || nav_reverse_limit_ > 0.60 ||
+    !std::isfinite(nav_moving_yaw_limit_) || nav_moving_yaw_limit_ <= 0.0 || nav_moving_yaw_limit_ > 2.0 ||
+    !std::isfinite(max_track_rpm) || max_track_rpm < 0.0 || max_track_rpm > 450.0 ||
+    ((nav_forward_limit_ > 0.50 || nav_reverse_limit_ > 0.25 || nav_moving_yaw_limit_ > 1.0) &&
+    (nav_track_speed_limit_ <= 0.0 || half_track_ <= 0.0)))
+  {
+    throw std::invalid_argument("Invalid navigation limits or missing track geometry and RPM");
   }
   acceleration_scale_ = param("accel_lsb_per_g", 0.0);
   angular_scale_ = param("gyro_lsb_per_deg_s", 0.0);
@@ -147,6 +422,9 @@ void Driver::open_serial(Clock::time_point time)
 
 void Driver::reset_samples()
 {
+  if (sequence_journal_) {
+    sequence_journal_->forget_pending_frames();
+  }
   state_sequence_.reset();
   odometry_at_.reset();
   state_at_ = {};
@@ -359,6 +637,9 @@ void Driver::publish_diagnostics(const Safety & feedback)
   if (feedback.board_online) {
     field("board_generation", std::to_string(*generation_));
   }
+  if (sequence_journal_) {
+    field("command_sequence_status", sequence_journal_->status());
+  }
   if (feedback.state_fresh && matches) {
     const auto measured = [this, &field](const char * name, unsigned valid, int value) {
         field(name, bit(state_.measurement_valid, valid) ? std::to_string(value) : "unknown");
@@ -379,14 +660,31 @@ void Driver::publish_diagnostics(const Safety & feedback)
 
 bool Driver::send(float forward, float yaw)
 {
-  const auto bytes = track_sdk::command(command_sequence_, forward, yaw);
+  if (sequence_journal_) {
+    if (!generation_ || !sequence_journal_->prepare(*generation_, true)) {
+      return false;
+    }
+    if (!sequence_journal_->proven()) {
+      forward = 0.0f;
+      yaw = 0.0f;
+    }
+  }
+  const auto sequence = sequence_journal_ ? sequence_journal_->value() : command_sequence_;
+  const auto bytes = track_sdk::command(sequence, forward, yaw);
   const auto count = write(fd_, bytes.data(), bytes.size());
   if (count == static_cast<ssize_t>(bytes.size())) {
-    ++command_sequence_;
+    if (sequence_journal_) {
+      sequence_journal_->sent(Clock::now());
+    } else {
+      ++command_sequence_;
+    }
     return true;
   }
   if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
     return false;
+  }
+  if (count > 0 && sequence_journal_) {
+    sequence_journal_->skip();
   }
   disconnect();
   return false;
@@ -406,15 +704,24 @@ void Driver::update_command(const Safety & feedback, const rclcpp::Time & stamp)
     was_permitted_ = true;
   }
   const auto sample = command_ ? rclcpp::Time(command_->header.stamp).nanoseconds() : 0;
+  const bool navigation = status_ &&
+    status_->source == zkxs_velocity_arbiter::msg::SpeedAuthorization::NAVIGATION;
+  const double forward = command_ ? command_->twist.linear.x : 0.0;
+  const double yaw = command_ ? command_->twist.angular.z : 0.0;
+  const double yaw_limit = forward == 0.0 ? max_pivot_yaw_rad_s_ :
+    (navigation ? nav_moving_yaw_limit_ : 1.0);
+  const double reverse_limit = navigation ? nav_reverse_limit_ : 0.25;
+  const double forward_limit = navigation ? nav_forward_limit_ : 0.50;
+  const bool track_limit_ok = !navigation || nav_track_speed_limit_ == 0.0 ||
+    std::abs(forward) + half_track_ * std::abs(yaw) <= nav_track_speed_limit_;
   const bool approved = board_permits && status_ && command_ &&
     status_->stamp == command_->header.stamp && status_->state == Status::DRIVING &&
     status_->source != 0 && status_->drive_healthy && status_->health_fresh &&
     !status_->estop_active && !status_->estop_latched && status_->lease_epoch > epoch_floor_ &&
     command_->header.frame_id == base_frame_ && sample > permit_stamp_ &&
     sample <= time && time - sample < 100000000 &&
-    std::isfinite(command_->twist.linear.x) && std::isfinite(command_->twist.angular.z) &&
-    command_->twist.linear.x >= -0.25 && command_->twist.linear.x <= 0.50 &&
-    std::abs(command_->twist.angular.z) <= 1.0;
+    std::isfinite(forward) && std::isfinite(yaw) && forward >= -reverse_limit &&
+    forward <= forward_limit && std::abs(yaw) <= yaw_limit && track_limit_ok;
   if (!approved) {
     // Paired topics may reach the executor on different polls. Wait for the pair
     // while the last transmitted sample is still fresh and the grant still holds.
@@ -519,6 +826,13 @@ void Driver::poll()
     state_stamp_ = stamp;
   }
   auto feedback = safety(time, stamp);
+  if (sequence_journal_ && generation_ && (*generation_ >> 32) == model_) {
+    if (feedback.state_fresh && state_at_ != previous_state_at) {
+      sequence_journal_->observe(*generation_, state_at_,
+        bit(state_.fault_valid, 4) && !bit(state_.fault_state, 4));
+    }
+    feedback.healthy = sequence_journal_->prepare(*generation_, false) && feedback.healthy;
+  }
   if (feedback.state_fresh && state_at_ != previous_state_at) {
     ++accepted_states_;
     if (previous_state_at != Clock::time_point{} && time > previous_state_at) {
