@@ -8,9 +8,10 @@ airy_imu_adapter:
       output_imu: rslidar
     calibration:
       enabled: true
-      # Identity rotation, unit acceleration scale and zero bias until vehicle calibration.
-      rotation_xyzw: [0.0, 0.0, 0.0, 1.0]
-      linear_acceleration_scale: 1.0
+      # 将本机 Airy 的 IMU 三轴旋转到雷达点云坐标，取出厂 DIFOP 旋转的逆。
+      rotation_xyzw: [0.705206633, -0.708994508, -0.002761536, -0.001667275]
+      # 当前 Airy 驱动输出 g，校正话题用此系数转换为 m/s²。
+      linear_acceleration_scale: 9.80665
       angular_velocity_bias_rad_s: [0.0, 0.0, 0.0]
     timestamp_checks:
       drop_non_increasing: false

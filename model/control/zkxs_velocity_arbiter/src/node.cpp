@@ -41,6 +41,14 @@ ArbiterNode::ArbiterNode()
     "/navigation/cmd_vel", velocity, [this](Twist::ConstSharedPtr message) {
       arbiter_.command(sample_time(), Source::navigation, decode(*message));
     });
+  planned_nav_ = create_subscription<Twist>(
+    "/navigation/guarded_cmd_vel", latest, [this](Twist::ConstSharedPtr message) {
+      arbiter_.command(sample_time(), Source::navigation, decode(*message), NavigationCommand::planned);
+    });
+  recovery_ = create_subscription<Twist>(
+    "/navigation/recovery_cmd_vel", velocity, [this](Twist::ConstSharedPtr message) {
+      arbiter_.command(sample_time(), Source::navigation, decode(*message), NavigationCommand::recovery);
+    });
   const auto direct = [this, &velocity](const char * topic, Source source) {
       return create_subscription<msg::AuthorizedTwist>(
         topic, velocity, [this, source](msg::AuthorizedTwist::ConstSharedPtr message) {
@@ -137,7 +145,9 @@ Limits ArbiterNode::parameters()
     declare_parameter("teleop_reverse_mps", 0.15, read_only()),
     declare_parameter("teleop_yaw_rad_s", 0.50, read_only()),
     duration("navigation_first_command_timeout_ms", 5000),
-    duration("vision_first_command_timeout_ms", 5000)};
+    duration("vision_first_command_timeout_ms", 5000),
+    declare_parameter("planned_reverse_speed_mps", 0.12, read_only()),
+    declare_parameter("planned_reverse_yaw_rad_s", 1.0, read_only())};
 }
 
 Time ArbiterNode::sample_time()

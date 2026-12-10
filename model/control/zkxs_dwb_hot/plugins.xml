@@ -4,4 +4,5 @@
   </class>
   <class type="zkxs_dwb_hot::HotGoalChecker" base_class_type="nav2_core::GoalChecker"/>
   <class type="zkxs_dwb_hot::HotProgressChecker" base_class_type="nav2_core::ProgressChecker"/>
+  <class type="zkxs_dwb_hot::GuardedBackUp" base_class_type="nav2_core::Behavior"/>
 </library>

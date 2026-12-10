@@ -1,10 +1,15 @@
 #pragma once
 
+#include <atomic>
 #include <nav2_controller/plugins/pose_progress_checker.hpp>
 #include <nav2_controller/plugins/simple_goal_checker.hpp>
 
 namespace zkxs_dwb_hot
 {
+// 同一 controller_server 的控制器和终点检查器共享实际阶段完成状态。
+std::shared_ptr<std::atomic_bool> maneuverGate(
+  const std::shared_ptr<nav2_costmap_2d::Costmap2DROS> & costmap);
+
 class HotGoalChecker final : public nav2_controller::SimpleGoalChecker
 {
 public:
@@ -17,6 +22,7 @@ public:
 
 private:
   void update();
+  std::shared_ptr<std::atomic_bool> maneuver_gate_;
   rclcpp_lifecycle::LifecycleNode::WeakPtr node_;
   std::vector<std::string> keys_;
 };

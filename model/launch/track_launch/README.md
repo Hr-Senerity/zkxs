@@ -1,6 +1,6 @@
 # track_launch
 
-The two container entry points, `robot_core/robot_core.launch.py` and `vision/vision.launch.py`, stay in standby and respond to SIGINT. Both wait without starting drivers, navigation or inference. Run `ros2 launch track_launch track.launch.py` for both standby entries, or use `start_robot_core:=false` or `start_vision:=false` to select one.
+Run `ros2 launch track_launch track.launch.py` for both container entries, or use `start_robot_core:=false` or `start_vision:=false` to select one. Robot Core stays in standby until a gateway identity is configured. A configured core starts Airy through `lidar.launch.py` with [robot_core/config/devices/airy.yaml](robot_core/config/devices/airy.yaml) by default.
 
 For manual testing, open a shell in the existing core container and source `/workspace/zkxs/install/robot_core/setup.bash`. Run one camera entry for the device. The project entry uses the existing V4L2 settings and retry behavior. Append `orbbec_serial:=<USB-serial>` to select a specific camera. The official Gemini entry accepts `uvc_backend:=v4l2`.
 
@@ -8,6 +8,7 @@ For manual testing, open a shell in the existing core container and source `/wor
 ros2 launch track_launch orbbec.launch.py
 ros2 launch orbbec_camera gemini345_lg.launch.py uvc_backend:=v4l2
 ros2 launch track_launch sensor_kit.launch.py
+ros2 launch track_launch lidar.launch.py
 ros2 launch track_launch date_adapter.launch.py
 ros2 launch track_launch mola.launch.py
 ros2 launch track_launch mola_grid.launch.py

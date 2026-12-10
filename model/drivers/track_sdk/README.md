@@ -4,7 +4,7 @@
 
 当前设计由 STM32 执行运动学逆解，将 NX目标速度分配给左右履带。NX 的 `track_sdk` 用实测轮速做运动学正解。**TODO** 后续将正解移到 STM32，迁移前双方确认新的反馈协议及切换方式，运行时只保留一个正解来源。里程计积分及 `odom → base_link` 仍归 NX，若需调整另行确认。
 
-独立入口 `ros2 launch track_sdk track_sdk.launch.py config:=/absolute/path/to/track_sdk.yaml`。仓库默认 YAML 将串口路径、车型、轮径、等效履带间距和 IMU 标定留空，物理急停适用性为未知。实车接入时由硬件核对后提供专用配置。隔离夹具通过伪终端提供自己的配置和车型码。 [锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
+包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 D6 的车型码、轮速换算和 BMI088 量程。主动轮半径为 22 mm，履带中心距为 200 mm，独立车身急停适用性为未知。部署时按本车板卡填写 `serial_device`，整车通过 `ZKXS_TRACK_CONFIG` 指向该车辆的配置。独立启动和隔离测试可通过 `config:=/absolute/path/to/track_sdk.yaml` 指定实车或伪串口配置。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
 
 | 输出接口 | 约定 |
 | --- | --- |
@@ -15,3 +15,9 @@
 | `/diagnostics` | 心跳、车型、STATE 健康，及有效性约束下的电池端 mV、电机电流原值、温度和故障。 |
 
 定位层 MOLA 负责 `map → odom`，车体描述包 `track_sensor_kit` 负责 `base_link → sensor` 的静态安装外参。 [TF 发布归属](../../localization/README.md#tf-发布归属)
+
+## D6 指令序号续接
+
+NX 实车可在已有车辆配置中设置 `sequence_state_path`，指向持久卷上按车辆独占的绝对路径。驱动在发送前异步持久化一段新序号。相同 C 板启动计数的驱动重启会跳过上一段可能已用的序号，并以连续零速重新确认。
+
+首次启用时，等 `/diagnostics` 出现 `WAITING_FOR_NEW_BOARD_GENERATION` 后，停车、触发 CH13，再按一次 C 板 RST。收到增加后的启动计数，驱动才为新会话分配序号。序号文件损坏、与设备不符或跳号窗口耗尽时，需要在停车状态归档旧记录并重新建立会话。可用 `command_sequence_status` 查看状态。
