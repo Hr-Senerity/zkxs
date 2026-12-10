@@ -30,6 +30,11 @@ RUN --mount=type=cache,id=zkxs-jetson-packages,target=/var/cache/zkxs-jetson,sha
     done < /tmp/jetson-runtime.sha256
 
 FROM ${ROS_BASE_IMAGE}
+
+RUN find -L /etc/apt/sources.list.d -type f -exec sed -i 's|http://ports.ubuntu.com/ubuntu-ports|http://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports|g; s|http://packages.ros.org/ros2/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu|g; s/^Types:.*/Types: deb/; /^deb-src /d' {} +
+
+RUN printf 'Acquire::ForceIPv4 "true";\nAcquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' > /etc/apt/apt.conf.d/80zkxs-network
+
 ARG TARGETARCH
 
 RUN test "$TARGETARCH" = arm64 \

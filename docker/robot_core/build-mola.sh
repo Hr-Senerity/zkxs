@@ -155,7 +155,7 @@ for path in model/* model/localization/* "$mola_root"/*; do
     fi
 done
 colcon build --base-paths "${model_paths[@]}" "$sources" "$bridge_source/mola_bridge_ros2" "$odometry_source" \
-    --build-base "$build/_mola_build" --executor parallel --parallel-workers 2 \
+    --build-base "$build/_mola_build" --executor parallel --parallel-workers "${COLCON_PARALLEL_WORKERS:-2}" \
     --packages-up-to track_launch date_adapter zkxs_mola_grid \
         mola_lidar_odometry mola_bridge_ros2 mola_launcher mola_metric_maps \
     "${cmake_cache_args[@]}" --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \

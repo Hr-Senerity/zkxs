@@ -12,6 +12,10 @@ services:
     stop_grace_period: 25s
     environment:
       COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/robot_core/colcon-defaults.yaml
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      COLCON_PARALLEL_WORKERS: "1"
+      MAKEFLAGS: "-j2"
+      CARGO_BUILD_JOBS: "1"
       ZKXS_DEPLOY_USER: "${ZKXS_DEPLOY_USER:-nvidia}"
       ZKXS_VEHICLE_ID: "${ZKXS_VEHICLE_ID:-zkxs-001}"
       ZKXS_GATEWAY_NAME: "${ZKXS_GATEWAY_NAME:-ZKXS}"
@@ -27,7 +31,8 @@ services:
       ZKXS_ORBBEC_SERIAL: "${ROBOT_ORBBEC_SERIAL:-}"
       ZKXS_SENSOR_KIT_ENABLED: "${ZKXS_SENSOR_KIT_ENABLED:-true}"
       ZKXS_TRACK_CONFIG: "${ZKXS_TRACK_CONFIG:-}"
-      ZKXS_AIRY_CONFIG: "${ZKXS_AIRY_CONFIG:-}"
+      # 保留未设置和显式空值的区别，交由整车入口选择雷达配置。
+      ZKXS_AIRY_CONFIG:
       ZKXS_TASK_STATE_FILE: "${ZKXS_TASK_STATE_FILE:-/workspace/zkxs/maps/task_executor/state.cbor}"
       ZKXS_NAVIGATION_MAP_TOPIC: "${ZKXS_NAVIGATION_MAP_TOPIC:-/map}"
       ZKXS_NAVIGATION_MAP_FILE: "${ZKXS_NAVIGATION_MAP_FILE:-}"
@@ -58,6 +63,10 @@ services:
     stop_grace_period: 25s
     environment:
       COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/vision/colcon-defaults.yaml
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      COLCON_PARALLEL_WORKERS: "1"
+      MAKEFLAGS: "-j2"
+      CARGO_BUILD_JOBS: "1"
     volumes:
       - type: bind
         source: "${ZKXS_WORKTREE:?Set ZKXS_WORKTREE to the source checkout}"

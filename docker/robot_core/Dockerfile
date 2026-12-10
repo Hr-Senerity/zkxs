@@ -2,6 +2,9 @@ ARG ROS_BASE_IMAGE=ros:jazzy-ros-base-noble
 ARG RUST_BASE_IMAGE=rust:1.94.0-bookworm
 FROM ${RUST_BASE_IMAGE} AS rust_toolchain
 FROM ${ROS_BASE_IMAGE}
+
+RUN printf 'Acquire::ForceIPv4 "true";\nAcquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' > /etc/apt/apt.conf.d/80zkxs-network
+
 LABEL org.zkxs.nav2.source="true"
 
 COPY --from=rust_toolchain /usr/local/rustup/toolchains/ /opt/zkxs/rust-toolchains/
@@ -25,7 +28,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 1000 -g 1000 /workspace
 
-RUN apt-get update \
+RUN find -L /etc/apt/sources.list.d -type f -exec sed -i 's|http://ports.ubuntu.com/ubuntu-ports|http://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports|g; s|http://packages.ros.org/ros2/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu|g; s/^Types:.*/Types: deb/; /^deb-src /d' {} + \
+    && apt-get update \
     && apt-get install -y --no-install-recommends v4l-utils \
     && rm -rf /var/lib/apt/lists/*
 
