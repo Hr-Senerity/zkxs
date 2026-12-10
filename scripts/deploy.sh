@@ -6,6 +6,7 @@ runtime=/opt/zkxs
 settings="$root/docker/zkxs.env"
 runtime_env=/etc/zkxs/robot-core.env
 connect_env=/etc/zkxs/connect-runtime.env
+usb_rule=/etc/udev/rules.d/99-zkxs-usb.rules
 mode=prepare
 build_images=none
 check_only=false
@@ -53,6 +54,9 @@ block() {
 for tool in uname python3 docker systemctl ip ss flock git runuser; do
     command -v "$tool" >/dev/null || block "Required dependency missing: $tool"
 done
+if [[ "$mode" == prepare ]]; then
+    command -v udevadm >/dev/null || block 'Required dependency missing: udevadm'
+fi
 if (( EUID != 0 )) || [[ $(uname -m) != aarch64 || ! -r /etc/nv_tegra_release ]]; then
     block 'Run on the ARM64 Jetson as root.'
 fi
@@ -86,7 +90,8 @@ compose() {
 config=$(mktemp)
 generated_env=$(mktemp)
 resolved_sources=$(mktemp)
-trap 'rm -f -- "$config" "$generated_env" "$resolved_sources"' EXIT
+generated_usb_rule=$(mktemp)
+trap 'rm -f -- "$config" "$generated_env" "$resolved_sources" "$generated_usb_rule"' EXIT
 if [[ "$mode" == update ]]; then
     test -r "$runtime_env" || block 'Run a full deploy before using --update.'
     env_file=$runtime_env
@@ -111,6 +116,9 @@ if key == "workspace":
     value = next(v["source"] for v in service["volumes"] if v["target"] == "/workspace/zkxs")
 elif key == "image":
     value = service["image"]
+elif key == "usb_access_gid":
+    # The first supplemental group is ROBOT_USB_SERIAL_GID in Core Compose.
+    value = service["group_add"][0]
 else:
     value = service["environment"][key]
 print(value)
@@ -124,6 +132,16 @@ using_defaults=false
 if [[ "$mode" == prepare ]]; then
     report INFO "Checkout: $root"
     report INFO "User: $deploy_user | Vehicle: $vehicle | Gateway: $(service_value robot_core ZKXS_GATEWAY_ADDRESSES) | Port: $(service_value robot_core ZKXS_GATEWAY_PORT)"
+    usb_gid=$(service_value robot_core usb_access_gid)
+    [[ "$usb_gid" =~ ^[1-9][0-9]*$ ]] && getent group "$usb_gid" >/dev/null ||
+        block 'ROBOT_USB_SERIAL_GID must be an existing non-root numeric host group.'
+    printf 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}!="09", GROUP="%s", MODE="0660"\n' \
+        "$usb_gid" >"$generated_usb_rule"
+    if cmp -s "$generated_usb_rule" "$usb_rule"; then
+        report PASS "USB access rule present for Core device group $usb_gid."
+    else
+        report INFO "Deployment will grant Core device group $usb_gid read/write access to non-hub USB device nodes."
+    fi
     if GIT_OPTIONAL_LOCKS=0 "${workspace_git[@]}" diff --quiet HEAD -- docker/zkxs.env; then
         using_defaults=true
         report WARN 'Using the default configuration file. Edit docker/zkxs.env if these values need changing.'
@@ -143,6 +161,17 @@ image_inputs() {
     cat "${inputs[@]}" | sha256sum | cut -d ' ' -f 1
 }
 
+core_image_issues() {
+    local image=$1
+    local -n issues=$2
+    if [[ $(docker image inspect -f '{{index .Config.Labels "org.zkxs.nav2.source"}}' "$image") != true ]]; then
+        issues+=('source-built Nav2 is required (org.zkxs.nav2.source=true)')
+    fi
+    if [[ $(docker image inspect -f '{{index .Config.Labels "org.zkxs.mola.dependencies"}}' "$image") != system-apt ]]; then
+        issues+=('APT-managed MOLA dependencies are required (org.zkxs.mola.dependencies=system-apt)')
+    fi
+}
+
 legacy_services=(
     zkxs-robot-core.service zkxs-robot-core-serial.timer
     zkxs-robot-core-usb-camera.timer zkxs-dev-robot-core-usb.timer
@@ -159,33 +188,49 @@ if [[ "$mode" == prepare ]]; then
     fi
 fi
 build_roles=()
+requires_rebuild=false
+update_missing=false
 for role in robot_core vision; do
     image=$(service_value "$role" image)
     desired=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)
-    if [[ "$build_images" == "$role" || "$build_images" == all ||
-          ( "$mode" == prepare && -z "$desired" ) ]]; then
+    reasons=()
+    if [[ -z "$desired" ]]; then
+        reasons+=("configured image $image is missing")
+        if [[ "$mode" == update ]]; then update_missing=true; fi
+    else
+        stamp="$runtime/.image-inputs-$role"
+        if [[ -r "$stamp" && "$(<"$stamp")" != "$(image_inputs "$role")" ]]; then
+            reasons+=('image build inputs have changed')
+        fi
+        if [[ "$role" == robot_core ]]; then core_image_issues "$image" reasons; fi
+    fi
+    for reason in "${reasons[@]}"; do report WARN "$role: $reason"; done
+    if [[ "$build_images" == "$role" || "$build_images" == all ]]; then
+        report INFO "$role image rebuild explicitly requested"
         build_roles+=("$role")
-        report PASS "$role image is scheduled to build"
-        continue
+    elif ((${#reasons[@]})); then
+        build_roles+=("$role")
+        if [[ -n "$desired" ]]; then requires_rebuild=true; fi
     fi
-    [[ -n "$desired" ]] || block "$role image is unavailable. Run a full deploy."
-    stamp="$runtime/.image-inputs-$role"
-    if [[ -r "$stamp" ]] && [[ "$(<"$stamp")" != "$(image_inputs "$role")" ]]; then
-        block "Image inputs changed for $role. Run scripts/deploy.sh --build-images $role."
-    fi
-    if [[ "$role" == robot_core ]] && [[ "$(docker image inspect -f \
-        '{{index .Config.Labels "org.zkxs.nav2.source"}}' "$image")" != true ]]; then
-        block 'Build the source-Nav2 core image with scripts/deploy.sh --build-images robot_core.'
-    fi
-    if [[ "$mode" == update ]]; then
+done
+if [[ "$requires_rebuild" == true ]]; then
+    target=${build_roles[0]}
+    if ((${#build_roles[@]} > 1)); then target=all; fi
+    block "To rebuild the deployment images listed above, run: sudo bash scripts/deploy.sh --build-images $target"
+fi
+if [[ "$update_missing" == true ]]; then block 'A configured image is unavailable. Run a full deploy.'; fi
+for role in "${build_roles[@]}"; do report PASS "$role image is scheduled to build"; done
+if [[ "$mode" == update ]]; then
+    for role in robot_core vision; do
+        desired=$(docker image inspect --format '{{.Id}}' "$(service_value "$role" image)")
         container=$(compose ps --status running -q "$role")
         [[ -n "$container" ]] || block "$role is not running. Run a full deploy."
         actual_image=$(docker inspect -f '{{.Image}}' "$container")
         actual_workspace=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace/zkxs"}}{{.Source}}{{end}}{{end}}' "$container")
         [[ "$actual_image" == "$desired" && "$actual_workspace" == "$(service_value "$role" workspace)" ]] ||
             block "$role is not running on the configured image and checkout. Run a full deploy."
-    fi
-done
+    done
+fi
 if ((${#build_roles[@]})) || [[ "$check_only" == true ]]; then
     ZKXS_PREFLIGHT_COLOR="$report_colors" python3 -B "$root/scripts/resolve_docker_sources.py" \
         "$config" "$resolved_sources" "$check_only" "${build_roles[@]}"
@@ -222,6 +267,7 @@ if [[ "$mode" == prepare ]]; then
     paths=()
     [[ ! -r "$runtime_env" ]] || paths+=("${runtime_env#/}")
     [[ ! -r "$connect_env" ]] || paths+=(etc/zkxs/connect-runtime.env)
+    [[ ! -e "$usb_rule" ]] || paths+=("${usb_rule#/}")
     [[ ! -x "$runtime/bin/nx_resource_sampler" ]] || paths+=(opt/zkxs/bin/nx_resource_sampler)
     for asset in "${runtime_assets[@]}"; do
         [[ ! -e "$runtime/$asset" ]] || paths+=("opt/zkxs/$asset")
@@ -270,9 +316,11 @@ for role in robot_core vision; do
     docker image inspect "$(service_value "$role" image)" >/dev/null
 done
 
-if [[ "$(docker image inspect -f '{{index .Config.Labels "org.zkxs.nav2.source"}}' "$(service_value robot_core image)")" != true ]]; then
-    echo "Build the source-Nav2 core image with scripts/deploy.sh --build-images robot_core." >&2
-    exit 1
+reasons=()
+core_image_issues "$(service_value robot_core image)" reasons
+if ((${#reasons[@]})); then
+    printf '[BLOCK] robot_core: %s\n' "${reasons[@]}" >&2
+    block 'The built Core image does not meet the deployment requirements.'
 fi
 
 if [[ ! "$deploy_user" =~ ^[a-z_][a-z0-9_-]*$ || ! "$vehicle" =~ ^[A-Za-z0-9_.-]{1,64}$ ||
@@ -319,6 +367,13 @@ if [[ "$mode" == prepare ]]; then
     install -m 0644 "$root/docker/robot_core/deploy/"zkxs-robot-core-usb.{service,timer} /etc/systemd/system/
     bash "$runtime/scripts/connect.sh" --user "$deploy_user" --vehicle "$vehicle" install-desktop
     systemctl daemon-reload
+    if ! cmp -s "$generated_usb_rule" "$usb_rule"; then
+        install -D -m 0644 "$generated_usb_rule" "$usb_rule"
+    fi
+    udevadm control --reload-rules
+    udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor --attr-nomatch=bDeviceClass=09
+    udevadm settle --timeout=15
+    report PASS "USB access rule loaded for Core device group $usb_gid."
     systemctl start zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
 fi
 

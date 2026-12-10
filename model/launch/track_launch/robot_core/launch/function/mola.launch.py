@@ -2,7 +2,7 @@ import json
 import os
 from pathlib import Path
 
-from ament_index_python.packages import get_package_prefix, get_package_share_path
+from ament_index_python.packages import get_package_share_path
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction,
@@ -11,29 +11,6 @@ from launch.actions import (
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 import yaml
-
-
-def native_dependency_environment():
-    install = Path(get_package_prefix('mola_lidar_odometry')).parent
-    dependencies = install / '_mola_deps'
-    marker = dependencies / 'current'
-    if not marker.is_file():
-        return []
-    key = marker.read_text(encoding='ascii').strip()
-    if len(key) != 64 or any(c not in '0123456789abcdef' for c in key):
-        raise RuntimeError('Invalid MOLA dependency lock marker')
-    prefix = dependencies / key
-    ros = prefix / 'opt/ros/jazzy'
-    if not (prefix / '.zkxs-ready').is_file():
-        raise RuntimeError(f'MOLA native dependencies are incomplete: {prefix}')
-    libraries = [
-        str(ros / 'lib'), str(ros / 'lib/aarch64-linux-gnu'),
-        str(prefix / 'usr/lib/aarch64-linux-gnu'),
-    ]
-    existing_libraries = os.environ.get('LD_LIBRARY_PATH')
-    if existing_libraries:
-        libraries.append(existing_libraries)
-    return [SetEnvironmentVariable('LD_LIBRARY_PATH', os.pathsep.join(libraries))]
 
 
 def start_mola(context):
@@ -67,7 +44,6 @@ def start_mola(context):
         for key, value in config['environment'].items()
     ]
     return [GroupAction([
-        *native_dependency_environment(),
         *environment,
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(

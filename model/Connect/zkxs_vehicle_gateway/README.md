@@ -6,6 +6,7 @@
 | --- | --- |
 | `_zkxs-robot._tcp.local.` | 宿主 Avahi 在本链路发布，TXT 含 `id`、`api=1`、`name`。不同网口上的候选按认证后的车号和证书身份去重。 |
 | `GET /api/v1/pair/info`、`POST /api/v1/pair/start`、`POST /api/v1/pair/finish`、`POST /api/v1/session/refresh` | OPAQUE 一车一码配对及会话续期。 |
+| `POST /api/v1/session/unpair` | 已认证观察者或操作者解除自己的配对。请求 UUID 和秘密确认后的回执可匿名回放七日。 |
 | `GET /api/v1/state`、`WSS /api/v1/events` | 全量快照、事件游标、重放、心跳和新鲜位姿、车速。 |
 | `POST /api/v1/control/leases`、`/{lease_id}/renew`、`/{lease_id}/release` | 两个入口共用单租约，取得或释放变更控制 revision，正常续期保留 revision。租约过期只撤销后续远程写权限，本地任务仍受车内就绪和安全链约束。 |
 | `POST /api/v1/tasks`、`GET /api/v1/tasks/{task_id}`、`POST /api/v1/tasks/{task_id}/cancel` | 单点或有序多点导航、查询和取消。拒绝旧租约或错误坐标绑定。坐标代次改变也会推进控制 revision，覆盖同一地图版本重新加载的情况。 |
@@ -14,6 +15,8 @@
 | `WSS /api/v1/media` | 认证后按需订阅 RGB JPEG、深度 16 位 PNG 和 Zstandard 点云。 |
 
 地图和媒体由两个独立参数启用，默认关闭。编队、其它任务和遥操作留待后续。网关状态使用定位/导航就绪、底盘和实际里程计反馈，来源过期显示未知。生产 ROS 写权限仍需由车端网络或 DDS 策略限制。
+
+解除配对和回执同事务提交。回执只存秘密摘要，独立容量 4096 条，满时返回 `429 UNPAIR_QUOTA_EXCEEDED`。已解除终端的 HTTPS 令牌失效，活动 WS 停止发送新保护数据并关闭。本人持租时同步发布失权，其他终端的租约、车码及车辆数据保留。隔离验证使用 `test/live_gateway.py --scenario self_unpair`。
 
 ## 地图、定位和媒体扩展
 
@@ -40,6 +43,8 @@
 4. 使用 Jetson 本机车辆连接管理显示一车一码。终端经 OPAQUE 配对后初始为观察者，本机按终端授权操控。旧 `POST /api/v1/pair` 返回 404。可用本地 `gateway_identity.py revoke --terminal <id>` 撤销指定终端的配对和会话。
 
 网关将票据和令牌以散列形式存储。SQLite 持久记录资源计数、已受理写入和发送给执行器前的任务意图。重启会清除活动租约、产生新 WSS 事件代次，同时保留终端会话和幂等记录。重试会用执行器的只读 `lookup_only` 确认上次是否受理，失效租约不能凭旧意图启动新任务。修改了内部 `MutateTask.srv`，执行器、网关与内部 ROS 测试客户端须由同一提交重新构建。外部 JSON 接口未引入该字段。
+
+网关在取权回执声明 `lease_renew_sequence`。续期序号为正十进制整数字符串，同一租约允许跳号。当前最高序号的原样重试回放原回执并维持原到期时刻，迟到旧号返回 `LEASE_RENEW_STALE`。未启用序号的旧端在当前租约内保留最近 16 条回执，使用序号后该租约的后续续期需要序号。续期回执随租约终止或网关重启清除。释放回执持久保留 24 小时且单独豁免业务账本容量，可以在业务账本已满时释放；重复释放只回放原回执。业务写满返回 `WRITE_QUOTA_EXCEEDED`。
 
 ## Jetson 隔离验收
 
@@ -72,6 +77,8 @@ python3 model/Connect/zkxs_vehicle_gateway/test/discover.py \
 ```
 
 结束后停止测试发现进程。独立保存测试输出和代码版本，删除临时测试私钥或用 owner-only 目录保留到本轮结束。正式双网及真实底盘留待现场验收。
+
+在同一隔离安装和 ROS 环境中运行 `live_gateway.py --scenario lease_renew_quota --directory "$root/renew-$(date +%s)" --port 18493` 可复测续期与业务配额。该场景使用回环 HTTPS、真实续期请求与模拟 Nav2，并只在自身的临时 SQLite 文件中填充业务记录至生产阈值。
 
 ### 2B 自动验收、2C 手动联调入口
 

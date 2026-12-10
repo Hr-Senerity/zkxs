@@ -54,6 +54,7 @@ public:
     std::string token_hash;
     std::string epoch;
     std::uint64_t revision{};
+    std::uint64_t unpair_generation{};
     std::optional<std::uint64_t> pose_seq, speed_seq;
     std::string media_principal;
     std::array<Subscription,3> media_subscriptions;
@@ -81,11 +82,19 @@ private:
     std::string principal, terminal, role;
     bool code_pair{false};
   };
+  struct LeaseReceipt
+  {
+    std::string request_id, digest;
+    Reply reply;
+  };
   struct Lease
   {
     Actor holder;
     std::string id;
     Clock::time_point expires;
+    std::uint64_t renew_seq{};
+    std::optional<LeaseReceipt> renewal;
+    std::deque<LeaseReceipt> legacy_renewals;
   };
   struct Change
   {
@@ -98,6 +107,8 @@ private:
   Reply error(const std::string & code, const std::string & id = {}, Json details = Json::object());
   Reply pair_code(const Json & body, bool finish);
   Reply refresh(const Json & body);
+  Reply self_unpair(const Json & body, const std::string & token);
+  bool stream_valid_after_unpair(Stream & stream);
   Reply install_session(const Actor & actor);
   std::optional<Actor> authenticate(const std::string & token_hash);
   Reply write(const std::string & path, const Json & body, const std::string & token);
@@ -105,6 +116,9 @@ private:
   Reply parameter_write(const Json & body, const Actor & actor, const std::string & id);
   Reply lease_write(const std::string & path, const Json & body, const Actor & actor,
     const std::string & id, const std::string & digest, std::uint64_t expected);
+  Reply renew_lease(const std::string & path, const Json & body, const Actor & actor,
+    const std::string & id, const std::string & digest, std::uint64_t expected);
+  bool business_quota_full();
   Reply task_write(std::unique_lock<std::mutex> & lock, const std::string & path,
     const Json & body, const Actor & actor, const std::string & id,
     const std::string & digest, std::uint64_t expected, const std::optional<Store::Row> & prior);
@@ -176,6 +190,7 @@ private:
   std::uint64_t control_revision_{}, lease_epoch_{}, safety_revision_{};
   std::uint64_t safety_generation_{};
   std::uint64_t revision_{}, pose_seq_{}, speed_seq_{};
+  std::uint64_t unpair_generation_{};
   std::string epoch_;
   std::deque<Change> history_;
   Json state_ = Json::object();
