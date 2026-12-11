@@ -1,5 +1,10 @@
 name: "${ROBOT_COMPOSE_PROJECT:-zkxs}"
 
+# Host deployment settings, resolved by Compose without exposing them to the containers.
+x-zkxs-airy:
+  interface: "${ZKXS_AIRY_HOST_INTERFACE:-}"
+  cidr: "${ZKXS_AIRY_HOST_CIDR:-}"
+
 services:
   robot_core:
     command: [bash, /workspace/zkxs/docker/run-launch.sh, robot_core]

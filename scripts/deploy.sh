@@ -130,6 +130,8 @@ vehicle=$(service_value robot_core ZKXS_VEHICLE_ID)
 workspace_git=(runuser -u "$deploy_user" -- git -C "$root")
 using_defaults=false
 if [[ "$mode" == prepare ]]; then
+    airy_config() { /usr/bin/python3 -B "$root/scripts/airy_network.py" "$1" "$config"; }
+    airy_config check
     report INFO "Checkout: $root"
     report INFO "User: $deploy_user | Vehicle: $vehicle | Gateway: $(service_value robot_core ZKXS_GATEWAY_ADDRESSES) | Port: $(service_value robot_core ZKXS_GATEWAY_PORT)"
     usb_gid=$(service_value robot_core usb_access_gid)
@@ -416,5 +418,6 @@ if [[ "$mode" == prepare ]]; then
     if [[ "$discovery_changed" == true ]] && systemctl is-active --quiet zkxs.service; then
         systemctl restart zkxs-discovery.service
     fi
+    airy_config apply
 fi
 echo 'Builds ready. Start business services with sudo bash scripts/start.sh.'
