@@ -575,6 +575,25 @@ void LidarOdometry::onParameterUpdate(const mrpt::containers::yaml & names_value
 
   ASSERT_(names_values.isMap());
 
+  if (names_values.has("p1_token")) {
+    P1Budget next{
+      names_values["p1_iterations"].as<int>(), names_values["p1_map_points"].as<int>(),
+      names_values["p1_icp_points"].as<int>(), names_values["p1_token"].as<std::string>()};
+    if (next.iterations < 1 || next.iterations > 64 || next.map_points < 100 ||
+        next.map_points > 50000 || next.icp_points < 100 || next.icp_points > next.map_points) {
+      throw std::invalid_argument("GICP budget outside P1 limits");
+    }
+    enqueue_locked_request([this, next]() {
+      if (!p1_budget_supported_) {
+        return;
+      }
+      auto imu_guard = mrpt::lockHelper(imu_state_mtx_);
+      state_.parameter_source.updateVariable("P1_MAP_POINTS", next.map_points);
+      state_.parameter_source.updateVariable("P1_ICP_POINTS", next.icp_points);
+      p1_budget_ = next;
+    });
+    return;
+  }
   // Load parameters:
   setActive(names_values.getOrDefault("active", isActive()));
 
@@ -594,6 +613,20 @@ void LidarOdometry::onParameterUpdate(const mrpt::containers::yaml & names_value
       reset();
     });
   }
+}
+
+void LidarOdometry::exposeP1Applied()
+{
+  if (!p1_budget_supported_ || p1_observed_token_ == p1_budget_.token) {
+    return;
+  }
+  mrpt::containers::yaml applied = mrpt::containers::yaml::Map();
+  applied["p1_applied_token"] = p1_budget_.token;
+  applied["p1_effective_iterations"] = p1_budget_.iterations;
+  applied["p1_effective_map_points"] = p1_budget_.map_points;
+  applied["p1_effective_icp_points"] = p1_budget_.icp_points;
+  this->exposeParameters(applied);
+  p1_observed_token_ = p1_budget_.token;
 }
 
 void LidarOdometry::onExposeParameters()

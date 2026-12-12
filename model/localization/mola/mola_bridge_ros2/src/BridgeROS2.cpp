@@ -259,6 +259,7 @@ void BridgeROS2::ros_node_thread_main(Yaml cfg)
 
   const char* NODE_NAME = "mola_bridge_ros2";
 
+  std::thread deskewedPublisher;
   try
   {
     // build argc/argv for ROS:
@@ -454,6 +455,8 @@ void BridgeROS2::ros_node_thread_main(Yaml cfg)
     constexpr auto IDLE_WAIT   = std::chrono::milliseconds(10);
     constexpr auto DRAIN_LIMIT = std::chrono::milliseconds(10);
 
+    deskewedPublisher = std::thread([this]() { publishDeskewedScans(); });
+
     isSpinning_ = true;
     while (rclcpp::ok() && !shouldExit_)
     {
@@ -465,14 +468,25 @@ void BridgeROS2::ros_node_thread_main(Yaml cfg)
     while (rclcpp::ok() && publishQueuedRosoutLogs() > 0)
     {
     }
-    if (owned_rclcpp_ && rclcpp::ok())
-    {
-      rclcpp::shutdown();
-    }
   }
   catch (const std::exception& e)
   {
     mola::pretty_print_exception(e, "BridgeROS2::ros_node_thread_main");
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(deskewedMtx_);
+    deskewedStopping_ = true;
+    deskewedScans_.clear();
+  }
+  deskewedReady_.notify_one();
+  if (deskewedPublisher.joinable())
+  {
+    deskewedPublisher.join();
+  }
+  if (owned_rclcpp_ && rclcpp::ok())
+  {
+    rclcpp::shutdown();
   }
 }
 
@@ -1466,7 +1480,7 @@ void BridgeROS2::internalOn(const mrpt::obs::CObservationPointCloud& obs)
 
 void BridgeROS2::internalOn(
     const mrpt::obs::CObservationPointCloud& obs, bool isSensorTopic,
-    const std::string& sSensorFrameId)
+    const std::string& sSensorFrameId, bool preserveObservationStamp)
 {
   using namespace std::string_literals;
 
@@ -1509,7 +1523,8 @@ void BridgeROS2::internalOn(
     // Convert observation MRPT -> ROS
     sensor_msgs::msg::PointCloud2 msg_pts;
     std_msgs::msg::Header         msg_header;
-    msg_header.stamp    = myNow(obs.timestamp);
+    msg_header.stamp = preserveObservationStamp ? mrpt::ros2bridge::toROS(obs.timestamp)
+                                                : myNow(obs.timestamp);
     msg_header.frame_id = sSensorFrameId;
 
     obs.load();
@@ -2142,6 +2157,26 @@ void BridgeROS2::publishSingleLocalization(
 
 void BridgeROS2::onNewMap(const mola::MapSourceBase::MapUpdate& m)
 {
+  if (m.method == "lidar_odometry" && m.map_name == "deskewed_scan")
+  {
+    {
+      std::lock_guard<std::mutex> lock(deskewedMtx_);
+      if (deskewedStopping_)
+      {
+        return;
+      }
+      deskewedScans_.push_back(m);
+      ++deskewedEnqueued_;
+      if (deskewedScans_.size() > DESKEWED_QUEUE_CAPACITY)
+      {
+        deskewedScans_.pop_front();
+        ++deskewedDropped_;
+      }
+    }
+    deskewedReady_.notify_one();
+    return;
+  }
+
   auto lck = mrpt::lockHelper(lastMapMtx_);
 
   if (m.keep_last_one_only)
@@ -2152,6 +2187,34 @@ void BridgeROS2::onNewMap(const mola::MapSourceBase::MapUpdate& m)
     }
   }
   lastMaps_.insert({m.map_name, m});
+}
+
+void BridgeROS2::publishDeskewedScans()
+{
+  std::unique_lock<std::mutex> lock(deskewedMtx_);
+  while (!deskewedStopping_)
+  {
+    deskewedReady_.wait(lock, [this]() { return deskewedStopping_ || !deskewedScans_.empty(); });
+    if (deskewedStopping_)
+    {
+      break;
+    }
+
+    auto scan = std::move(deskewedScans_.front());
+    deskewedScans_.pop_front();
+    lock.unlock();
+    try
+    {
+      publishMapLayer(scan.map_name, scan, true /* preserve scanning reference time */);
+    }
+    catch (const std::exception& e)
+    {
+      MRPT_LOG_THROTTLE_ERROR_STREAM(5.0, "Could not publish deskewed scan: " << e.what());
+      std::lock_guard<std::mutex> errorLock(deskewedMtx_);
+      ++deskewedPublishErrors_;
+    }
+    lock.lock();
+  }
 }
 
 void BridgeROS2::publishLocalizationTf(const LocalizationSourceBase::LocalizationUpdate& l)
@@ -2481,11 +2544,12 @@ void BridgeROS2::timerPubMap()
 
   for (const auto& [layerName, mu] : m)
   {
-    timerPubMapLayer(layerName, mu);
+    publishMapLayer(layerName, mu);
   }
 }
 
-void BridgeROS2::timerPubMapLayer(const std::string& layerName, const MapSourceBase::MapUpdate& mu)
+void BridgeROS2::publishMapLayer(
+    const std::string& layerName, const MapSourceBase::MapUpdate& mu, bool preserveObservationStamp)
 {
   using namespace std::string_literals;
 
@@ -2503,7 +2567,7 @@ void BridgeROS2::timerPubMapLayer(const std::string& layerName, const MapSourceB
     obs.timestamp   = mu.timestamp;
     obs.pointcloud  = std::const_pointer_cast<mrpt::maps::CPointsMap>(mapPts);
     // Reuse code for point cloud observations: build a "fake" observation:
-    internalOn(obs, false /*no tf*/, mu.reference_frame);
+    internalOn(obs, false /*no tf*/, mu.reference_frame, preserveObservationStamp);
   }
   // Is it a grid map?
   else if (auto grid = std::dynamic_pointer_cast<const mrpt::maps::COccupancyGridMap2D>(mu.map);
@@ -2523,7 +2587,7 @@ void BridgeROS2::timerPubMapLayer(const std::string& layerName, const MapSourceB
       obs.pointcloud  = pm;
       obs.timestamp   = mu.timestamp;
       // Reuse code for point cloud observations: build a "fake" observation:
-      internalOn(obs, false /*no tf*/, mu.reference_frame);
+      internalOn(obs, false /*no tf*/, mu.reference_frame, preserveObservationStamp);
     }
     else
     {
@@ -2555,7 +2619,7 @@ void BridgeROS2::timerPubMapLayer(const std::string& layerName, const MapSourceB
       obs.pointcloud = cloud;
       obs.timestamp  = mu.timestamp;
       // Reuse code for point cloud observations: build a "fake" observation:
-      internalOn(obs, false /*no tf*/, mu.reference_frame);
+      internalOn(obs, false /*no tf*/, mu.reference_frame, preserveObservationStamp);
     }
   }
 
@@ -2903,10 +2967,36 @@ void BridgeROS2::publishDiagnostics()
   // implementing the DiagnosticsProvider interface and publish them on
   // the standard /diagnostics topic.
   auto diagProviders = this->findService<mola::DiagnosticsProvider>();
-  if (!diagProviders.empty())
+  diagnostic_msgs::msg::DiagnosticStatus deskewedStatus;
+  {
+    std::lock_guard<std::mutex> lock(deskewedMtx_);
+    if (deskewedEnqueued_ != 0)
+    {
+      using Status = diagnostic_msgs::msg::DiagnosticStatus;
+      deskewedStatus.name = module_name_to_valid_topic(getModuleInstanceName()) + "/deskewed_scan";
+      deskewedStatus.level = deskewedDropped_ || deskewedPublishErrors_ ? Status::WARN : Status::OK;
+      deskewedStatus.message = deskewedStatus.level == Status::OK ? "Publishing" : "Scan loss recorded";
+      const auto addValue = [&](const char* name, std::uint64_t value)
+      {
+        auto& entry = deskewedStatus.values.emplace_back();
+        entry.key = name;
+        entry.value = std::to_string(value);
+      };
+      addValue("queue_capacity", DESKEWED_QUEUE_CAPACITY);
+      addValue("queue_depth", deskewedScans_.size());
+      addValue("enqueued_total", deskewedEnqueued_);
+      addValue("dropped_overflow_total", deskewedDropped_);
+      addValue("publish_errors_total", deskewedPublishErrors_);
+    }
+  }
+  if (!diagProviders.empty() || !deskewedStatus.name.empty())
   {
     diagnostic_msgs::msg::DiagnosticArray arrMsg;
     arrMsg.header.stamp = rosNode()->now();
+    if (!deskewedStatus.name.empty())
+    {
+      arrMsg.status.push_back(std::move(deskewedStatus));
+    }
 
     for (auto& mod : diagProviders)
     {

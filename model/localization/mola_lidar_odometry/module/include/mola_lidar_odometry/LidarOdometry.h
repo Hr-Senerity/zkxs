@@ -1464,6 +1464,17 @@ public:
 
 protected:
   // See docs in base class.
+  struct P1Budget
+  {
+    int iterations{16};
+    int map_points{10000};
+    int icp_points{3000};
+    std::string token{"startup"};
+  };
+  P1Budget p1_budget_;
+  std::string p1_observed_token_;
+  bool p1_budget_supported_{false};
+  void exposeP1Applied();
   void onParameterUpdate(const mrpt::containers::yaml & names_values) override;
   void onExposeParameters();  // called after initialization
 
@@ -2442,6 +2453,8 @@ private:
     /// The whole de-skewed cloud (or the raw one, without de-skew), for the GUI
     /// and for publishing.
     mrpt::maps::CPointsMap::Ptr fullCloudForVizAndPublish;
+    /// Optional near returns for the registered scan, outside the ICP input.
+    mrpt::maps::CPointsMap::Ptr navigationNearReturns;
     /// Whether the early de-skew ran.
     bool usedEarlyDeskew = false;
   };

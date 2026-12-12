@@ -1241,6 +1241,9 @@ void LidarOdometry::processLidarScan(  // NOLINT
     }
 
     in.icp_params = params_.icp[in.align_kind].icp_parameters;
+    if (p1_budget_supported_) {
+      in.icp_params.maxIterations = p1_budget_.iterations;
+    }
     in.last_keyframe_pose = state_.last_lidar_pose.mean;
 
     if (state_.last_icp_timestamp) {
@@ -1358,6 +1361,7 @@ void LidarOdometry::processLidarScan(  // NOLINT
       icpCase.icp->align(
         *observation, *state_.local_map, current_solution, icp_params, icp_result, in.prior);
 #endif
+      exposeP1Applied();
 
       // A hook stop leaves the loop before its counter increments, so the
       // stopped iteration is not included in nIterations: count it here, or a
@@ -2094,6 +2098,14 @@ std::optional<LidarOdometry::PreprocessedScan> LidarOdometry::preprocessScan(
     observation->layers["deskewed"] = it->second;
   }
 
+  // The track pipeline excludes this layer from registration and keyframes.
+  mrpt::maps::CPointsMap::Ptr navigationNearReturns;
+  if (const auto it = observation->layers.find("deskewed_navigation_near");
+      it != observation->layers.end()) {
+    navigationNearReturns = std::dynamic_pointer_cast<mrpt::maps::CPointsMap>(it->second);
+    observation->layers.erase(it);
+  }
+
   // Keep reference to the deskewed or raw cloud for viz/publish:
   // (shallow copy, just the shared_ptr)
   mrpt::maps::CPointsMap::Ptr fullCloudForVizAndPublish;
@@ -2147,6 +2159,7 @@ std::optional<LidarOdometry::PreprocessedScan> LidarOdometry::preprocessScan(
   out.observation = std::move(observation);
   out.observationRawForViz = std::move(observationRawForViz);
   out.fullCloudForVizAndPublish = std::move(fullCloudForVizAndPublish);
+  out.navigationNearReturns = std::move(navigationNearReturns);
   out.usedEarlyDeskew = use_early_deskew;
   return out;
 }
@@ -2566,6 +2579,9 @@ void LidarOdometry::publishScanResults(
     // Publish a transformed cloud to avoid imperfect positioning in RViz / FoxGlove due to latency between /tf and scans:
     auto tfCloud = mrpt::maps::CGenericPointsMap::Create();
     tfCloud->insertAnotherMap(scan.fullCloudForVizAndPublish.get(), state_.last_lidar_pose.mean);
+    if (scan.navigationNearReturns && !scan.navigationNearReturns->empty()) {
+      tfCloud->insertAnotherMap(scan.navigationNearReturns.get(), state_.last_lidar_pose.mean);
+    }
     state_.last_deskewed_scan_for_publishing = tfCloud;
   }
 

@@ -5222,6 +5222,7 @@ void OBCameraNode::setupTopics() {
     setupCameraInfo();
     selectBaseStream();
     setupCameraCtrlServices();
+    setupP1RgbServices();
     setupPublishers();
     setupDiagnosticUpdater();
     exportConfigJsonIfRequested();
@@ -6767,6 +6768,12 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
   }
   if (frame_set == nullptr) {
     return;
+  }
+  if (frame_set->getFrame(OB_FRAME_COLOR)) {
+    p1_color_frame_us_.store(getSteadyNowUs());
+  }
+  if (frame_set->getFrame(OB_FRAME_DEPTH)) {
+    p1_depth_frame_us_.store(getSteadyNowUs());
   }
   if (timestamp_csv_logger_ && timestamp_csv_logger_->imageEnabled()) {
     const auto frame_set_arrival_system_us = getSystemNowUs();

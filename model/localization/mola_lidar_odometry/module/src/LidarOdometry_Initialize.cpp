@@ -28,6 +28,7 @@
 // MP2P_ICP:
 #include <mp2p_icp/IcpPrepareCapable.h>
 #include <mp2p_icp/icp_pipeline_from_yaml.h>
+#include <mrpt/core/get_env.h>
 #include <mrpt/system/filesystem.h>
 
 // Std:
@@ -490,7 +491,22 @@ void LidarOdometry::initialize_frontend(const Yaml & c)
           "filter stage will have no effect.");
       }
 
+      p1_budget_supported_ = false;
+      p1_observed_token_.clear();
       if (c.has("observations_filter_1st_pass")) {
+        std::stringstream filter_config;
+        filter_config << c["observations_filter_1st_pass"];
+        const auto filter_text = filter_config.str();
+        p1_budget_supported_ = filter_text.find("P1_MAP_POINTS") != std::string::npos &&
+                               filter_text.find("P1_ICP_POINTS") != std::string::npos;
+        if (p1_budget_supported_) {
+          p1_budget_ = {
+            mrpt::get_env<int>("MOLA_MAX_ICP_ITERATIONS", 16),
+            mrpt::get_env<int>("MOLA_DECIMATED_POINTS_MAP", 10000),
+            mrpt::get_env<int>("MOLA_DECIMATED_POINTS_ICP", 3000), "startup"};
+          state_.parameter_source.updateVariable("P1_MAP_POINTS", p1_budget_.map_points);
+          state_.parameter_source.updateVariable("P1_ICP_POINTS", p1_budget_.icp_points);
+        }
         // Create, and copy my own verbosity level:
         state_.pc_filter1 = mp2p_icp_filters::filter_pipeline_from_yaml(
           c["observations_filter_1st_pass"], this->getMinLoggingLevel());

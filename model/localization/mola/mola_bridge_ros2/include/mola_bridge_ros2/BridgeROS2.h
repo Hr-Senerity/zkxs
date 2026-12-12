@@ -40,6 +40,8 @@
 // ROS & others
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <nav_msgs/msg/odometry.hpp>
 #include <optional>
@@ -386,17 +388,12 @@ class BridgeROS2 : public RawDataSourceBase,
   {
     auto lck = mrpt::lockHelper(rosPubsMtx_);
 
-    // Create the publisher the first time an observation arrives:
-    const bool is_1st_pub = rosPubs_.find(topic) == rosPubs_.end();
-    auto&      pub        = rosPubs_[topic];
-
-    if (is_1st_pub)
+    auto it = rosPubs_.find(topic);
+    if (it == rosPubs_.end())
     {
-      pub = rosNode()->create_publisher<MSG_TYPE>(topic, qos);
+      it = rosPubs_.emplace(topic, rosNode()->create_publisher<MSG_TYPE>(topic, qos)).first;
     }
-    lck.unlock();
-
-    auto ret = std::dynamic_pointer_cast<rclcpp::Publisher<MSG_TYPE>>(pub);
+    auto ret = std::dynamic_pointer_cast<rclcpp::Publisher<MSG_TYPE>>(it->second);
     ASSERT_(ret);
     return ret;
   }
@@ -455,6 +452,18 @@ class BridgeROS2 : public RawDataSourceBase,
   std::mutex                                                              lastMapMtx_;
   std::multimap<std::string /*map_name*/, mola::MapSourceBase::MapUpdate> lastMaps_;
 
+  // Bounded separately from the periodic map queue. The worker can also own one in-flight scan.
+  static constexpr std::size_t DESKEWED_QUEUE_CAPACITY = 2;
+  std::mutex deskewedMtx_;
+  std::condition_variable deskewedReady_;
+  std::deque<MapSourceBase::MapUpdate> deskewedScans_;
+  bool deskewedStopping_ = false;
+  std::uint64_t deskewedEnqueued_ = 0;
+  std::uint64_t deskewedDropped_ = 0;
+  std::uint64_t deskewedPublishErrors_ = 0;
+
+  void publishDeskewedScans();
+
   // The latest georef info received from any state estimator / SLAM method.
   std::mutex                    georefInfoMtx_;
   std::optional<Georeferencing> georeferencingInfo_;
@@ -510,7 +519,9 @@ class BridgeROS2 : public RawDataSourceBase,
 
   // Different publish map parts:
   void timerPubMap();
-  void timerPubMapLayer(const std::string& layerName, const MapSourceBase::MapUpdate& mu);
+  void publishMapLayer(
+      const std::string& layerName, const MapSourceBase::MapUpdate& mu,
+      bool preserveObservationStamp = false);
 
   double lastTimeCheckMolaSubs_ = 0;
   void   doLookForNewMolaSubs();
@@ -541,7 +552,7 @@ class BridgeROS2 : public RawDataSourceBase,
 
   void internalOn(
       const mrpt::obs::CObservationPointCloud& obs, bool isSensorTopic,
-      const std::string& sSensorFrameId);
+      const std::string& sSensorFrameId, bool preserveObservationStamp = false);
 
   void internalPublishGridMap(
       const mrpt::maps::COccupancyGridMap2D& m, const std::string& sMapTopicName,
