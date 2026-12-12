@@ -2,7 +2,7 @@
   log-base: log/vision
 
 build:
-  base-paths: [model/vision, model/launch/track_launch, model/control/zkxs_velocity_arbiter, docker/vision/interfaces]
+  base-paths: [model/vision, model/launch, model/control/zkxs_velocity_arbiter, docker/vision/interfaces]
   packages-up-to: [track_launch, zkxs_vision_control]
   packages-skip: []
   symlink-install: true

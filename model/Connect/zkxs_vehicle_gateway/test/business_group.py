@@ -7,8 +7,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 import uuid
 
@@ -17,6 +19,41 @@ import yaml
 from client import Client, EventStream
 from live_gateway import clean_identity, eventually, fixture_session, setup_identity, wait_https
 from track_p1 import Board, MODEL, RADIUS, TRACK
+
+
+def isolated_track_launch(prefix, board, env):
+    # Only use the verified slave itself, never follow a later serial symlink change.
+    serial = Path(os.ttyname(board.slave))
+    if (serial.parent != Path('/dev/pts') or not serial.name.isdecimal()
+            or not serial.samefile(board.path)):
+        raise RuntimeError('Expected the test Board PTY')
+
+    def find_share():
+        return Path(subprocess.check_output(
+            ['ros2', 'pkg', 'prefix', '--share', 'track_launch'], env=env, text=True).strip())
+
+    share = prefix / 'share/track_launch'
+    # Dereference symlink-install entries before editing either YAML file.
+    shutil.copytree(find_share(), share, symlinks=False)
+    marker = prefix / 'share/ament_index/resource_index/packages/track_launch'
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    config = share / 'robot_core/config'
+    (config / 'startup.yaml').write_text(yaml.safe_dump({'devices': {
+        'track_drive': {'startup': 'auto'},
+        'lidar': {'startup': 'disabled'},
+        'orbbec': {'startup': 'disabled'},
+        'sensor_kit': {'startup': 'disabled'},
+    }}))
+    (config / 'devices/track_sdk.yaml').write_text(yaml.safe_dump({'track_sdk': {'ros__parameters': {
+        'serial_device': str(serial), 'model_code': MODEL, 'wheel_radius_m': RADIUS,
+        'wheel_track_m': TRACK, 'body_estop_configured': 1,
+    }}}))
+    env['AMENT_PREFIX_PATH'] = os.pathsep.join([str(prefix), env['AMENT_PREFIX_PATH']])
+    launch = share / 'robot_core/robot_core.launch.py'
+    if find_share() != share or not launch.is_file():
+        raise RuntimeError('Core and its children must resolve the private track_launch copy')
+    return launch
 
 
 def stop_core(process):
@@ -93,20 +130,14 @@ def main():
         cleanup.callback(clean_identity, identity)
         board = Board(directory)
         cleanup.callback(board.close)
-        track_config = directory / 'track.yaml'
-        track_config.write_text(yaml.safe_dump({'track_sdk': {'ros__parameters': {
-            'serial_device': str(board.path), 'model_code': MODEL, 'wheel_radius_m': RADIUS,
-            'wheel_track_m': TRACK, 'body_estop_configured': 1,
-        }}}))
-        share = subprocess.check_output(['ros2', 'pkg', 'prefix', '--share', 'track_launch'],
-                                        text=True).strip()
-        launch = Path(share) / 'robot_core/robot_core.launch.py'
         env = dict(os.environ, ZKXS_GATEWAY_IDENTITY=str(identity), ZKXS_VEHICLE_ID=vehicle,
                    ZKXS_GATEWAY_NAME='P0 isolated business', ZKXS_GATEWAY_PORT=str(port),
-                   ZKXS_GATEWAY_ADDRESSES=client_host, ZKXS_TRACK_CONFIG=str(track_config),
+                   ZKXS_GATEWAY_ADDRESSES=client_host,
                    ZKXS_TASK_STATE_FILE=str(directory / 'task.cbor'),
-                   ZKXS_NX_SNAPSHOT_PATH=str(snapshot), ZKXS_ORBBEC_ENABLED='false',
-                   ZKXS_AIRY_CONFIG='', ZKXS_NAVIGATION_MAP_FILE='')
+                   ZKXS_NX_SNAPSHOT_PATH=str(snapshot),
+                   ZKXS_NAVIGATION_MAP_FILE='')
+        prefix = cleanup.enter_context(TemporaryDirectory(dir=directory))
+        launch = isolated_track_launch(Path(prefix), board, env)
         log = cleanup.enter_context((directory / 'core.log').open('w'))
         process = subprocess.Popen(['ros2', 'launch', str(launch)], env=env,
                                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)

@@ -13,8 +13,20 @@ unset FASTRTPS_DEFAULT_PROFILES_FILE
 
 launch_vision() {
     source "$vision_setup"
-    export ZKXS_VEHICLE_ID=p2-isolated-vision ZKXS_APRILTAG_SIDE_M=0.16 ZKXS_QR_SIDE_M=0.0
-    exec ros2 launch "$(ros2 pkg prefix --share track_launch)/vision/vision.launch.py"
+    export ZKXS_VEHICLE_ID=p2-isolated-vision
+    # Overlay only fixture resources. Never edit the installed vehicle or algorithm files.
+    local pkg=zkxs_vision_control
+    local index="$trial/share/ament_index/resource_index/packages"
+    mkdir -p "$index" "$trial/share/$pkg" "$trial/share/track_launch"
+    touch "$index/$pkg" "$index/track_launch"
+    ln -s "$(ros2 pkg prefix "$pkg")/lib" "$trial/lib"
+    cp -rL "$(ros2 pkg prefix --share "$pkg")/config" "$trial/share/$pkg/"
+    cp -rL "$(ros2 pkg prefix --share track_launch)/vision" "$trial/share/track_launch/"
+    sed -i 's/apriltag_side_m:.*/apriltag_side_m: 0.16/' "$trial/share/$pkg/config/apriltag.yaml"
+    printf 'vision:\n  allowed_features: %s\n' "${P0_TEST_IDS:-[1, 2]}" \
+        > "$trial/share/track_launch/vision/config/capabilities.yaml"
+    export AMENT_PREFIX_PATH="$trial:$AMENT_PREFIX_PATH"
+    exec ros2 launch "$trial/share/track_launch/vision/vision.launch.py"
 }
 
 launch_arbiter() {

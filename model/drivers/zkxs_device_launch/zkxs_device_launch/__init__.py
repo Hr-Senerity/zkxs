@@ -1,0 +1,123 @@
+"""One owner per vehicle and device, including standalone debug launches."""
+import atexit
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+from threading import Lock
+from time import monotonic
+from uuid import uuid4
+
+import yaml
+
+DEVICES = ('track_drive', 'lidar', 'orbbec', 'sensor_kit')
+
+
+class StrictLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep)
+        if len(result) != len(node.value):
+            raise ValueError(f'Duplicate YAML key at {node.start_mark}')
+        return result
+
+
+def policies(path):
+    with open(path, encoding='utf-8') as stream:
+        data = yaml.load(stream, Loader=StrictLoader)
+    items = data.get('devices') if isinstance(data, dict) else None
+    if not isinstance(items, dict) or set(items) != set(DEVICES):
+        raise ValueError(f'{path}: expected devices {DEVICES}')
+    result = {}
+    for name, entry in items.items():
+        mode = entry.get('startup') if isinstance(entry, dict) else None
+        if mode not in ('manual', 'auto', 'disabled'):
+            raise ValueError(f'{path}: invalid devices.{name}.startup')
+        result[name] = mode
+    return result
+
+
+def enabled(path, name):
+    if policies(path)[name] == 'disabled':
+        raise RuntimeError(f'{name} disabled in {path}')
+
+
+def lock_path(device):
+    vehicle = os.environ.get('ZKXS_VEHICLE_ID', 'standalone')
+    if device not in DEVICES or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', vehicle):
+        raise ValueError('Invalid device or vehicle id')
+    folder = Path('/tmp') / f'zkxs-devices-{os.getuid()}'
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if folder.is_symlink() or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
+        raise RuntimeError(f'Unsafe device lock directory {folder}')
+    return folder / f'{vehicle}.{device}.lock'
+
+
+class Owner:
+    def __init__(self, device):
+        self.session = uuid4().hex
+        self.path = lock_path(device)
+        # One immutable lock inode across UIDs in this container. Only the
+        # deployed user reads/writes its private diagnostics directory.
+        lock = Path('/tmp') / ('zkxs-' + self.path.name)
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            fd = os.open(lock, flags | os.O_CREAT | os.O_EXCL, 0o444)
+        except FileExistsError:
+            fd = os.open(lock, flags)
+        self.file = os.fdopen(fd, 'rb')
+        try:
+            fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.file.close()
+            raise RuntimeError(f'{device} already running or shutting down') from None
+        self.guard = Lock()
+        self.failed = False
+        # OnShutdown runs before children drain. Retain ownership until launch exits.
+        atexit.register(self.finish)
+        self.report('STARTING')
+
+    def report(self, detail):
+        with self.guard:
+            self._publish(detail)
+
+    def _publish(self, detail):
+        if self.failed:
+            return
+        temp = self.path.with_suffix('.tmp')
+        temp.write_text(json.dumps([self.session, monotonic(), detail, os.getpid()]), encoding='utf-8')
+        temp.replace(self.path.with_suffix('.json'))
+        self.failed = detail.startswith('NOT_READY:')
+
+    def finish(self):
+        if not self.file.closed:
+            try:
+                self.report('STOPPED')
+            finally:
+                self.file.close()
+
+
+def claim(context, device):
+    Owner(device)
+    return []
+
+
+def lidar_detail(policy, since):
+    if policy == 'disabled':
+        return 'DISABLED'
+    waiting = 'WAITING_MANUAL' if policy == 'manual' else 'STARTING: automatic launch'
+    path = lock_path('lidar')
+    try:
+        _, stamp, detail, pid = json.loads(path.with_suffix('.json').read_text())
+    except (FileNotFoundError, ValueError):
+        return waiting
+    # A reader must never acquire even a shared flock against a simultaneous start.
+    if detail == 'STOPPED' or detail.startswith('NOT_READY:'):
+        return waiting if stamp < since else detail
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return waiting if stamp < since else 'NOT_READY: device supervisor exited'
+    if monotonic() - stamp > 2:
+        return 'STALE: supervisor'
+    return detail

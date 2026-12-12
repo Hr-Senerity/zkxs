@@ -1,3 +1,6 @@
+host_network:
+  ipv4_cidr: 192.168.1.102/24
+
 common:
   msg_source: 1
   send_packet_ros: false

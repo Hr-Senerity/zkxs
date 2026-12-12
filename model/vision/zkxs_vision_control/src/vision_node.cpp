@@ -1,10 +1,12 @@
 #include "zkxs_vision_control/vision_node.hpp"
 
 #include <cv_bridge/cv_bridge.hpp>
+#include <rcl_interfaces/msg/parameter_descriptor.hpp>
 #include <tf2/LinearMath/Matrix3x3.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 #include <ranges>
 #include <stdexcept>
@@ -15,6 +17,13 @@ namespace
 {
 using namespace std::chrono_literals;
 constexpr int64_t frame_age = 150000000;
+
+rcl_interfaces::msg::ParameterDescriptor startup_only()
+{
+  rcl_interfaces::msg::ParameterDescriptor descriptor;
+  descriptor.read_only = true;
+  return descriptor;
+}
 
 int64_t ns(const builtin_interfaces::msg::Time & stamp)
 {
@@ -35,28 +44,43 @@ bool aligned(const sensor_msgs::msg::Image & depth, const sensor_msgs::msg::Imag
 
 VisionNode::VisionNode()
 : Node("zkxs_vision_control"),
-  vehicle_(declare_parameter<std::string>("vehicle_id", "zkxs-001")),
-  tag_side_(declare_parameter("apriltag_side_m", 0.0)),
-  qr_side_(declare_parameter("qr_side_m", 0.0)),
-  tag_distance_(declare_parameter("apriltag_stop_m", 0.60)),
-  qr_distance_(declare_parameter("qr_follow_m", 0.60)),
+  vehicle_(declare_parameter<std::string>("vehicle_id", "zkxs-001", startup_only())),
+  tag_side_(declare_parameter("apriltag_side_m", -1.0, startup_only())),
+  qr_side_(declare_parameter("qr_side_m", -1.0, startup_only())),
+  tag_distance_(declare_parameter("apriltag_stop_m", -1.0, startup_only())),
+  qr_distance_(declare_parameter("qr_follow_m", -1.0, startup_only())),
   tf_(get_clock()), listener_(tf_)
 {
-  if (vehicle_.empty() || !(tag_side_ >= 0 && tag_side_ <= 2.0) ||
-    !(qr_side_ >= 0 && qr_side_ <= 2.0) ||
-    !(tag_distance_ >= 0.25 && tag_distance_ <= 3.0) ||
-    !(qr_distance_ >= 0.25 && qr_distance_ <= 3.0))
-  {
-    throw std::invalid_argument("Invalid Vision vehicle ID, marker size, or distance");
+  if (vehicle_.empty()) {
+    throw std::invalid_argument("Empty Vision vehicle ID");
   }
   std::random_device random;
   for (int i = 0; i < 4; ++i) {
     endpoint_ += std::to_string(random()) + "-";
   }
-  if (tag_side_ > 0) {
+  // Launch omits an empty array because ROS YAML cannot infer its element type.
+  const auto allowed = declare_parameter(
+    "vision.allowed_features", std::vector<int64_t>{}, startup_only());
+  const bool valid = std::ranges::all_of(allowed, [](int64_t id) {
+    return id > 0 && id <= std::numeric_limits<int32_t>::max();
+  });
+  if (!valid) {
+    RCLCPP_ERROR(get_logger(), "Invalid vision.allowed_features: expected IDs in 1..2147483647");
+  }
+  const auto enabled = [&](Feature feature, double side, double distance) {
+    if (!(side >= 0 && side <= 2.0 && distance >= 0.25 && distance <= 3.0)) {
+      RCLCPP_ERROR(get_logger(), "Vision feature %u disabled: invalid side [0,2] or distance [0.25,3] m",
+        static_cast<uint32_t>(feature));
+      return false;
+    }
+    return valid && std::ranges::find(allowed, static_cast<int64_t>(feature)) != allowed.end();
+  };
+  if (enabled(Feature::april_tag, tag_side_, tag_distance_) && tag_side_ > 0) {
     ids_.push_back(static_cast<uint32_t>(Feature::april_tag));
   }
-  ids_.push_back(static_cast<uint32_t>(Feature::qr));
+  if (enabled(Feature::qr, qr_side_, qr_distance_)) {
+    ids_.push_back(static_cast<uint32_t>(Feature::qr));
+  }
   const auto reliable = rclcpp::QoS(1).reliable().durability_volatile();
   endpoint_pub_ = create_publisher<Endpoint>("/vision/control/status", reliable);
   velocity_pub_ = create_publisher<Twist>(

@@ -146,19 +146,54 @@ def active_shm_segments(project, host_shm):
         return []
 
 
-def check_dds_shm(services, project=None):
-    mixed_profile = '/etc/zkxs/fastdds/shm/profiles.xml'
-    roles = ('robot_core', 'vision')
-    profile_key = 'FASTRTPS_DEFAULT_PROFILES_FILE'
-    for role in roles:
+def check_dds_profiles(services, mode):
+    import xml.etree.ElementTree as ET
+    if mode not in ('mixed', 'udp'):
+        raise ValueError('Expected mixed or udp')
+    relative = 'shm/profiles.xml' if mode == 'mixed' else 'profiles.xml'
+    folder = '/etc/zkxs/fastdds'
+    domain = services['robot_core']['environment'].get('ROS_DOMAIN_ID', '')
+    if not re.fullmatch(r'[0-9]{1,3}', str(domain)) or int(domain) > 232:
+        report('BLOCK', 'Expected ROS_DOMAIN_ID in 0..232.')
+    paths = set()
+    for role in ('robot_core', 'vision'):
         service = services[role]
-        if service.get('environment', {}).get(profile_key) != mixed_profile:
-            report('BLOCK', f'{role} must load the same mixed Fast DDS profile.')
-        dds_mount = next((item for item in service.get('volumes', [])
-                          if item.get('target') == '/etc/zkxs/fastdds'), {})
-        relative_profile = Path(mixed_profile).relative_to('/etc/zkxs/fastdds')
-        if not dds_mount.get('source') or not (Path(dds_mount['source']) / relative_profile).is_file():
-            report('BLOCK', f'{role} is missing {relative_profile} in its mounted Fast DDS config.')
+        env = service['environment']
+        for key, expected in (('ROS_DOMAIN_ID', domain), ('RMW_IMPLEMENTATION', 'rmw_fastrtps_cpp'),
+                              ('ZKXS_DDS_MODE', mode),
+                              ('FASTRTPS_DEFAULT_PROFILES_FILE', f'{folder}/{relative}')):
+            if env.get(key) != expected:
+                report('BLOCK', f'{role}: expected {key}={expected}')
+        mount = next((v for v in service.get('volumes', []) if v.get('target') == folder), {})
+        if service.get('network_mode') != 'host' or not mount.get('source') or not mount.get('read_only'):
+            report('BLOCK', f'{role}: expected host network and read-only {folder} mount')
+            continue
+        paths.add((Path(mount['source']) / relative).resolve())
+    if len(paths) != 1:
+        report('BLOCK', 'Both roles must mount the same Fast DDS XML.')
+        return
+    path = paths.pop()
+    try:
+        xml = ET.parse(path)
+        for tag in xml.iter():
+            tag.tag = tag.tag.split('}')[-1]
+        rtps, = xml.findall(".//participant[@is_default_profile='true']/rtps")
+        if mode == 'mixed':
+            types = {item.findtext('transport_id'): item.findtext('type')
+                     for item in xml.findall('.//transport_descriptor')}
+            used = {types[item.text] for item in rtps.findall('userTransports/transport_id')}
+            if used != {'SHM', 'UDPv4'} or rtps.findtext('useBuiltinTransports') != 'false':
+                raise ValueError('expected SHM and UDPv4')
+        elif rtps.findtext('builtinTransports') != 'UDPv4' or rtps.find('userTransports') is not None:
+            raise ValueError('expected only UDPv4')
+    except (OSError, ET.ParseError, ValueError, KeyError) as exc:
+        report('BLOCK', f'Invalid {mode} Fast DDS XML {path}: {exc}')
+
+
+def check_dds_shm(services, project=None):
+    check_dds_profiles(services, 'mixed')
+    for role in ('robot_core', 'vision'):
+        service = services[role]
         if service.get('network_mode') != 'host' or service.get('ipc') != 'host':
             report('BLOCK', f'{role} needs host networking and host IPC in mixed DDS mode.')
         if any(mount.split(':', 1)[0] == '/dev/shm' for mount in (service.get('tmpfs') or ())):
@@ -210,6 +245,8 @@ def check_preview_topic(environment):
 def check_configuration(services, running, build_images, dds_mode, project=None):
     if dds_mode == 'mixed':
         check_dds_shm(services, project)
+    else:
+        check_dds_profiles(services, dds_mode)
     core = services['robot_core']
     environment = core['environment']
     check_preview_topic(environment)
@@ -222,11 +259,9 @@ def check_configuration(services, running, build_images, dds_mode, project=None)
     account = pwd.getpwnam(user)
     if not account.pw_uid or not re.fullmatch(r'/[A-Za-z0-9_./-]+', account.pw_dir):
         raise ValueError('Deployment requires a non-root user with an absolute home path.')
-    for key in ('ZKXS_GATEWAY_CONFIG', 'ZKXS_TASK_EXECUTOR_CONFIG', 'ZKXS_TRACK_CONFIG',
-                'ZKXS_AIRY_CONFIG', 'ZKXS_NAVIGATION_MAP_FILE'):
-        value = environment.get(key)
-        if value and not Path(value).is_absolute():
-            raise ValueError(f'{key} must be an absolute container path.')
+    value = environment.get('ZKXS_NAVIGATION_MAP_FILE')
+    if value and not Path(value).is_absolute():
+        raise ValueError('ZKXS_NAVIGATION_MAP_FILE must be an absolute container path.')
     port = int(environment['ZKXS_GATEWAY_PORT'])
     if not 1024 <= port <= 65535:
         raise ValueError('Gateway port must be between 1024 and 65535.')
@@ -283,6 +318,15 @@ def check_configuration(services, running, build_images, dds_mode, project=None)
 
 def main():
     try:
+        if sys.argv[1:2] == ['--runtime']:
+            from vehicle_config import validate
+            model = json.load(sys.stdin)
+            validate(model['services'], installed=True)
+            if sys.argv[2] == 'mixed':
+                check_dds_shm(model['services'], model.get('name'))
+            else:
+                check_dds_profiles(model['services'], sys.argv[2])
+            return bool(errors)
         if sys.argv[1:] == ['--shm-only']:
             model = json.load(sys.stdin)
             check_dds_shm(model['services'], model.get('name'))
@@ -290,8 +334,10 @@ def main():
         _, config, build_images, dds_mode, *running = sys.argv
         with open(config) as stream:
             model = json.load(stream)
+        from vehicle_config import validate
+        validate(model['services'])
         check_configuration(model['services'], running, build_images, dds_mode, model.get('name'))
-    except (OSError, KeyError, ValueError, StopIteration, subprocess.SubprocessError) as error:
+    except (OSError, KeyError, ValueError, OverflowError, TypeError, StopIteration, subprocess.SubprocessError) as error:
         report('BLOCK', f'Could not validate deployment configuration: {error}')
     if not (shutil.which('avahi-daemon') or Path('/usr/sbin/avahi-daemon').is_file()) or subprocess.run(
         ['/usr/bin/python3', '-c', 'import dbus'], stderr=subprocess.DEVNULL

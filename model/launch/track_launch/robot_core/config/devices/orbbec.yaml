@@ -1,5 +1,6 @@
 /camera/camera:
   ros__parameters:
+    serial_number: ""
     uvc_backend: v4l2
     enable_color: true
     color_width: 1280

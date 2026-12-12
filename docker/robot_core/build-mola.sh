@@ -115,6 +115,7 @@ fi
 export COLCON_DEFAULTS_FILE="$locks/colcon-defaults.yaml"
 export MAKEFLAGS="${MAKEFLAGS:--j4}"
 
+source "$root/docker/vehicle-package.sh"
 model_paths=()
 for path in model/* model/localization/* "$mola_root"/*; do
     if [[ -d "$path" && "$path" != model/localization &&
@@ -132,7 +133,7 @@ if [[ ! -r "$cache_stamp" || "$(<"$cache_stamp")" != "$config_key" ]]; then
 fi
 colcon build --base-paths "${model_paths[@]}" "$sources" "$bridge_source/mola_bridge_ros2" "$odometry_source" \
     --build-base "$build/_mola_build" --executor parallel --parallel-workers 2 \
-    --packages-up-to track_launch date_adapter zkxs_mola_grid \
+    --packages-up-to "$vehicle_package" date_adapter zkxs_mola_grid \
         mola_lidar_odometry mola_bridge_ros2 mola_launcher mola_metric_maps \
     "${cmake_cache_args[@]}" --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
         '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG' \

@@ -3,19 +3,20 @@ name: "${ROBOT_COMPOSE_PROJECT:-zkxs}"
 # Host deployment settings, resolved by Compose without exposing them to the containers.
 x-zkxs-airy:
   interface: "${ZKXS_AIRY_HOST_INTERFACE:-}"
-  cidr: "${ZKXS_AIRY_HOST_CIDR:-}"
 
 services:
   robot_core:
     command: [bash, /workspace/zkxs/docker/run-launch.sh, robot_core]
     user: "${ZKXS_CONNECT_UID:-1000}:${ZKXS_CONNECT_GID:-1000}"
     labels:
-      org.zkxs.launch-package: track_launch
+      org.zkxs.launch-package: "${ZKXS_VEHICLE_TYPE-track}_launch"
     working_dir: /workspace/zkxs
     restart: "on-failure:3"
     stop_signal: SIGINT
     stop_grace_period: 25s
     environment:
+      ZKXS_VEHICLE_TYPE: "${ZKXS_VEHICLE_TYPE-track}"
+      ZKXS_DDS_MODE: "${ZKXS_DDS_MODE:-mixed}"
       COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/robot_core/colcon-defaults.yaml
       ZKXS_DEPLOY_USER: "${ZKXS_DEPLOY_USER:-nvidia}"
       ZKXS_VEHICLE_ID: "${ZKXS_VEHICLE_ID:-zkxs-001}"
@@ -25,15 +26,8 @@ services:
       ZKXS_GATEWAY_ADDRESSES: "${ZKXS_GATEWAY_ADDRESSES:-auto}"
       ZKXS_GATEWAY_INTERFACES: "${ZKXS_GATEWAY_INTERFACES:-}"
       ZKXS_GATEWAY_IDENTITY: /var/lib/zkxs/gateway
-      ZKXS_GATEWAY_CONFIG: "${ZKXS_GATEWAY_CONFIG:-}"
-      ZKXS_TASK_EXECUTOR_CONFIG: "${ZKXS_TASK_EXECUTOR_CONFIG:-}"
       ZKXS_NX_SNAPSHOT_PATH: /run/zkxs-nx-resources/snapshot.json
       ZKXS_GATEWAY_LEGACY_DIR: "${ZKXS_GATEWAY_LEGACY_DIR:-}"
-      ZKXS_ORBBEC_ENABLED: "${ZKXS_ORBBEC_ENABLED:-false}"
-      ZKXS_ORBBEC_SERIAL: "${ROBOT_ORBBEC_SERIAL:-}"
-      ZKXS_SENSOR_KIT_ENABLED: "${ZKXS_SENSOR_KIT_ENABLED:-true}"
-      ZKXS_TRACK_CONFIG: "${ZKXS_TRACK_CONFIG:-}"
-      ZKXS_AIRY_CONFIG: "${ZKXS_AIRY_CONFIG:-}"
       ZKXS_TASK_STATE_FILE: "${ZKXS_TASK_STATE_FILE:-/workspace/zkxs/maps/task_executor/state.cbor}"
       ZKXS_NAVIGATION_MAP_TOPIC: "${ZKXS_NAVIGATION_MAP_TOPIC:-/map}"
       ZKXS_NAVIGATION_MAP_FILE: "${ZKXS_NAVIGATION_MAP_FILE:-}"
@@ -57,12 +51,14 @@ services:
       - robot_core
     command: [bash, /workspace/zkxs/docker/run-launch.sh, vision]
     labels:
-      org.zkxs.launch-package: track_launch
+      org.zkxs.launch-package: "${ZKXS_VEHICLE_TYPE-track}_launch"
     working_dir: /workspace/zkxs
     restart: "on-failure:3"
     stop_signal: SIGINT
     stop_grace_period: 25s
     environment:
+      ZKXS_VEHICLE_TYPE: "${ZKXS_VEHICLE_TYPE-track}"
+      ZKXS_DDS_MODE: "${ZKXS_DDS_MODE:-mixed}"
       COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/vision/colcon-defaults.yaml
     volumes:
       - type: bind

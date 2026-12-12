@@ -49,9 +49,9 @@ COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
 
 ## Orbbec 设备权限与恢复
 
-联合部署会在 Jetson 宿主安装并加载 `/etc/udev/rules.d/99-zkxs-usb.rules`。非集线器 USB 设备的总线节点由规则设为 `0660`，属组为 Core 的 `ROBOT_USB_SERIAL_GID`，默认是 `dialout`（20）。规则覆盖已插入和后续热插拔的设备。USB 串口和 V4L2 节点沿用宿主各自的设备权限。需要从多台相机中选择一台时，可在 [docker/zkxs.env](../zkxs.env) 设置 `ROBOT_ORBBEC_SERIAL`，相机 USB 授权不依赖此设置。独立 Compose 调试时，在宿主提供同等的 USB 总线节点授权。
+联合部署会在 Jetson 宿主安装并加载 `/etc/udev/rules.d/99-zkxs-usb.rules`。非集线器 USB 设备的总线节点由规则设为 `0660`，属组为 Core 的 `ROBOT_USB_SERIAL_GID`，默认是 `dialout`（20）。规则覆盖已插入和后续热插拔的设备。USB 串口和 V4L2 节点沿用宿主各自的设备权限。需要从多台相机中选择一台时，可在[车型相机配置](../../model/launch/track_launch/robot_core/config/devices/orbbec.yaml)设置 `serial_number`，相机 USB 授权不依赖此设置。独立 Compose 调试时，在宿主提供同等的 USB 总线节点授权。
 
-core 主 launch 只待命。调试相机时，在 core 容器内加载 `/workspace/zkxs/install/robot_core/setup.bash` 后，运行 `ros2 launch track_launch orbbec.launch.py`。独立入口使用 V4L2，保留 `/camera` 命名空间。子进程退出时独立入口最多重试两次，每次间隔两秒。用 Ctrl+C 停止独立入口。验证恢复时，订阅彩色和深度话题确认收到新帧。 [相机启动参数](../../model/launch/track_launch/README.md)
+Core 依车型 startup.yaml 启动设备，默认相机手动启动。调试相机时，在 core 容器内加载 `/workspace/zkxs/install/robot_core/setup.bash` 后，运行 `ros2 launch track_launch orbbec.launch.py`。独立入口使用 V4L2，保留 `/camera` 命名空间。子进程退出时独立入口最多重试两次，每次间隔两秒。用 Ctrl+C 停止独立入口。验证恢复时，订阅彩色和深度话题确认收到新帧。 [相机启动参数](../../model/launch/track_launch/README.md)
 
 Fast DDS 在进程启动时从只读挂载的 `config/fastdds` 加载配置。正式部署的传输模式见下文。编辑已挂载的 XML 后重启相关 ROS 2 进程即可。切换传输模式需要按部署配置重建受影响的容器。
 

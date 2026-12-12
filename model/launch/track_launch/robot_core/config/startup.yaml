@@ -1,0 +1,9 @@
+devices:
+  track_drive:
+    startup: manual
+  lidar:
+    startup: manual
+  orbbec:
+    startup: manual
+  sensor_kit:
+    startup: auto

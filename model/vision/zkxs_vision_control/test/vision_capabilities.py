@@ -1,0 +1,120 @@
+"""Run after sourcing Vision setup in an isolated localhost-only ROS domain."""
+
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import rclpy
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from rclpy.node import Node
+from zkxs_task_executor.msg import VisionCommand, VisionEndpoint
+
+
+def verify(root, name, contents, expected, tag="0.16", qr="0.0", follow="0.60", direct=False):
+    vehicle = root / "share/track_launch/vision"
+    config = root / "share/zkxs_vision_control/config"
+    caps = vehicle / "config/capabilities.yaml"
+    if contents is None:
+        caps.unlink(missing_ok=True)
+    else:
+        caps.write_text(contents)
+    for key, side, distance in (("apriltag", tag, "stop"), ("qr", qr, "follow")):
+        metres = follow if key == "qr" else "0.60"
+        (config / f"{key}.yaml").write_text(
+            f"/zkxs_vision_control:\n  ros__parameters:\n    {key}_side_m: {side}\n"
+            f"    {key}_{distance}_m: {metres}\n")
+    node = Node("capability_test")
+    statuses = []
+    node.create_subscription(VisionEndpoint, "/vision/control/status", statuses.append, 1)
+    pub = node.create_publisher(VisionCommand, "/vision/control/command", 1)
+    command = ["ros2", "launch", "track_launch", "vision.launch.py"]
+    if direct:
+        command = [str(root / "lib/zkxs_vision_control/vision_control_node"), "--ros-args",
+                   "-p", "vehicle_id:=vision-test", "-p", "qr_side_m:=0.0", "-p", "qr_follow_m:=0.60"]
+    process = subprocess.Popen(command, start_new_session=True)
+
+    def wait(predicate, send=None):
+        deadline = time.monotonic() + 6
+        while not predicate():
+            assert process.poll() is None and time.monotonic() < deadline, (name, statuses[-1:])
+            if send:
+                send.stamp = node.get_clock().now().to_msg()
+                pub.publish(send)
+            rclpy.spin_once(node, timeout_sec=0.04)
+
+    try:
+        wait(lambda: len(statuses) >= 3)
+        assert node.get_node_names().count("zkxs_vision_control") == 1
+        if name == "qr":
+            def param(action, *args):
+                return subprocess.run(["ros2", "param", action, "/zkxs_vision_control",
+                                       "vision.allowed_features", *args],
+                                      capture_output=True, text=True, timeout=8)
+            result = param("set", "[1, 2]")
+            print(result.stdout, result.stderr)
+            assert "read-only" in (result.stdout + result.stderr).lower()
+            assert "[2]" in param("get").stdout
+        for generation, feature, state in (
+            (1, 0, VisionEndpoint.STOPPED),
+            (2, 1 if 1 not in expected else 99, VisionEndpoint.FAILED),
+            (3, 0, VisionEndpoint.STOPPED),
+        ):
+            request = VisionCommand(vehicle_id="vision-test", controller_id="fixture",
+                                    generation=generation, vision_id=feature)
+            wait(lambda: statuses[-1].generation == generation, request)
+            assert statuses[-1].status == state
+            for topic in ("/camera/color/image_raw", "/camera/depth/image_raw",
+                          "/camera/color/camera_info"):
+                assert node.count_subscribers(topic) == 0
+        assert all(list(msg.available_vision_ids) == expected for msg in statuses), statuses[-1]
+        print("PASS", name, expected, flush=True)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGINT)
+        process.wait(timeout=8)
+        node.destroy_node()
+
+
+def main():
+    assert os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") == "LOCALHOST"
+    os.environ["ZKXS_VEHICLE_ID"] = "vision-test"
+    rclpy.init()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        index = root / "share/ament_index/resource_index/packages"
+        index.mkdir(parents=True)
+        for pkg, folder in (("track_launch", "vision"), ("zkxs_vision_control", "config")):
+            (index / pkg).touch()
+            shutil.copytree(Path(get_package_share_directory(pkg)) / folder,
+                            root / "share" / pkg / folder)
+        (root / "lib").symlink_to(Path(get_package_prefix("zkxs_vision_control")) / "lib")
+        os.environ["AMENT_PREFIX_PATH"] = tmp + ":" + os.environ["AMENT_PREFIX_PATH"]
+        prefix = "vision:\n  allowed_features: "
+        both = prefix + "[1, 2]"
+        verify(root, "both", both, [1, 2])
+        verify(root, "qr", prefix + "[2]", [2])
+        verify(root, "empty", prefix + "[]", [])
+        verify(root, "unknown", prefix + "[2, 99]", [2])
+        verify(root, "max-id", prefix + "[2, 2147483647]", [2])
+        verify(root, "missing", None, [])
+        verify(root, "missing-field", "vision: {}", [])
+        verify(root, "duplicate", both + "\n  allowed_features: [2]", [])
+        for invalid in ("true", "0", "-1", "2147483648", "2.0", "'1'"):
+            verify(root, invalid, prefix + f"[2, {invalid}]", [])
+        verify(root, "zero-tag", both, [2], tag="0.0")
+        verify(root, "invalid-tag", both, [2], tag="2.1")
+        verify(root, "invalid-qr", both, [1], qr="-0.1")
+        verify(root, "nan-qr", both, [1], qr=".nan")
+        verify(root, "distance-low", both, [1], follow="0.249")
+        verify(root, "distance-high", both, [1], follow="3.01")
+        verify(root, "invalid-yaml", prefix + "[2,", [])
+        verify(root, "direct-no-list", both, [], direct=True)
+    rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

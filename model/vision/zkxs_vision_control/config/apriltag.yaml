@@ -1,0 +1,4 @@
+/zkxs_vision_control:
+  ros__parameters:
+    apriltag_side_m: 0.0  # Measure the black square before enabling AprilTag.
+    apriltag_stop_m: 0.60

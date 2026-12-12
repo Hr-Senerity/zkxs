@@ -7,7 +7,7 @@ find_path(APRILTAG_INCLUDE_DIR apriltag/apriltag.h REQUIRED)
 find_library(APRILTAG_LIBRARY NAMES apriltag REQUIRED)
 find_package(ZXing 2 REQUIRED CONFIG)
 find_package(Threads REQUIRED)
-set(dependencies cv_bridge geometry_msgs rclcpp sensor_msgs tf2_ros
+set(dependencies cv_bridge geometry_msgs rcl_interfaces rclcpp sensor_msgs tf2_ros
   zkxs_task_executor zkxs_velocity_arbiter)
 foreach(dependency IN LISTS dependencies)
   find_package(${dependency} REQUIRED)
@@ -26,6 +26,7 @@ add_executable(vision_control_node src/main.cpp src/vision_node.cpp)
 ament_target_dependencies(vision_control_node ${dependencies})
 target_link_libraries(vision_control_node marker_vision Threads::Threads)
 install(TARGETS vision_control_node DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)

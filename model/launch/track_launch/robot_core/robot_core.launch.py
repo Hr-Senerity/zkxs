@@ -1,22 +1,18 @@
 import asyncio
 import os
 import re
-from pathlib import Path
 from time import monotonic
-from uuid import uuid4
 
 from ament_index_python.packages import get_package_share_path
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
-from std_msgs.msg import String
 from rclpy.clock import Clock, ClockType
-from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from launch import LaunchDescription
 from launch.actions import (
-    ExecuteProcess, GroupAction, IncludeLaunchDescription, LogInfo, OpaqueFunction,
+    ExecuteProcess, LogInfo, OpaqueFunction,
     RegisterEventHandler,
 )
 from launch.event_handlers import OnProcessExit, OnShutdown
-from launch.launch_description_sources import PythonLaunchDescriptionSource
+from zkxs_device_launch import policies, lidar_detail
 from launch_ros.actions import Node
 from launch_ros.ros_adapters import get_ros_node
 
@@ -39,11 +35,14 @@ def generate_launch_description():
     identity = os.environ.get('ZKXS_GATEWAY_IDENTITY')
     if not identity:
         return LaunchDescription([OpaqueFunction(function=standby)])
-    core = Path(__file__).resolve().parent / 'launch'
-    gateway_config = (os.environ.get('ZKXS_GATEWAY_CONFIG') or
-                      get_package_share_path('zkxs_vehicle_gateway') / 'config/gateway.yaml')
-    executor_config = (os.environ.get('ZKXS_TASK_EXECUTOR_CONFIG') or
-                       get_package_share_path('zkxs_task_executor') / 'config/task_executor.yaml')
+    core = get_package_share_path('track_launch') / 'robot_core'
+    startup = policies(core / 'config/startup.yaml')
+
+    def parameters(package, filename):
+        defaults = get_package_share_path(package) / 'config' / filename
+        overlay = core / 'config/function' / filename
+        return [str(defaults)] + ([str(overlay)] if overlay.is_file() else [])
+
     gateway_addresses = os.environ.get('ZKXS_GATEWAY_ADDRESSES', 'auto').strip()
     auto_bind = gateway_addresses == 'auto'
     interface_setting = os.environ.get('ZKXS_GATEWAY_INTERFACES', '')
@@ -59,7 +58,7 @@ def generate_launch_description():
         package='zkxs_vehicle_gateway', executable='vehicle_gateway_node',
         name='zkxs_vehicle_gateway', output='screen',
         remappings=[('/rslidar_points', preview_topic)],
-        parameters=[str(gateway_config), {
+        parameters=[*parameters('zkxs_vehicle_gateway', 'gateway.yaml'), {
             'identity_directory': identity,
             'vehicle_id': os.environ['ZKXS_VEHICLE_ID'],
             'vehicle_name': os.environ['ZKXS_GATEWAY_NAME'],
@@ -76,7 +75,7 @@ def generate_launch_description():
     executor = Node(
         package='zkxs_task_executor', executable='task_executor_node',
         name='zkxs_task_executor', output='screen',
-        parameters=[str(executor_config), {
+        parameters=[*parameters('zkxs_task_executor', 'task_executor.yaml'), {
             'vehicle_id': os.environ['ZKXS_VEHICLE_ID'],
             'state_file': os.environ.get('ZKXS_TASK_STATE_FILE',
                                          '/workspace/zkxs/maps/task_executor/state.cbor'),
@@ -89,12 +88,8 @@ def generate_launch_description():
     )
     arbiter = Node(
         package='zkxs_velocity_arbiter', executable='velocity_arbiter_node', output='screen',
-        parameters=[str(get_package_share_path('zkxs_velocity_arbiter') / 'config/velocity_arbiter.yaml')],
+        parameters=parameters('zkxs_velocity_arbiter', 'velocity_arbiter.yaml'),
     )
-
-    def include(path, **arguments):
-        return GroupAction([IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(str(path)), launch_arguments=arguments.items())])
 
     def critical_exit(event, context):
         if not context.is_shutdown:
@@ -106,65 +101,41 @@ def generate_launch_description():
                for node in critical]
     actions.extend(warnings)
     actions.extend(critical)
-    track = get_package_share_path('track_sdk')
-    config = os.environ.get('ZKXS_TRACK_CONFIG') or str(track / 'config/track_sdk.yaml')
-    actions.append(include(track / 'launch/track_sdk.launch.py', config=config))
-    if os.environ.get('ZKXS_SENSOR_KIT_ENABLED', 'true').lower() == 'true':
-        actions.append(include(core / 'devices/sensor_kit.launch.py'))
-    if os.environ.get('ZKXS_ORBBEC_ENABLED', 'false').lower() == 'true':
-        actions.append(include(core / 'devices/orbbec.launch.py'))
-    # Monitor both the composed and external/replay paths without a cloud reader.
-    lidar_config = os.environ.get('ZKXS_AIRY_CONFIG')
-    failure = None
-    # Only consume terminal failures from this Core session, including its child launch.
-    fault_topic = f'/lidar_pipeline/_adapter_failure_{uuid4().hex}'
+    started = monotonic()
+    auto_failure = None
+
+    def supervise(device):
+        process = ExecuteProcess(
+            cmd=['ros2', 'launch', 'track_launch', device + '.launch.py'],
+            name=device + '_supervisor', output='screen', sigterm_timeout='15')
+
+        def exited(event, context):
+            nonlocal auto_failure
+            if context.is_shutdown:
+                return []
+            reason = f'{device} supervisor exited ({event.returncode})'
+            if device == 'lidar' and event.returncode:
+                auto_failure = 'NOT_READY: ' + reason
+            return [LogInfo(msg=reason + '; Core remains active')]
+
+        return [RegisterEventHandler(OnProcessExit(target_action=process, on_exit=exited)), process]
 
     def monitor(context):
         node = get_ros_node(context)
         diagnostics = node.create_publisher(DiagnosticArray, '/diagnostics', 10)
-        started = monotonic()
-        last = dict.fromkeys(('pointcloud_filter', 'airy_imu_adapter'))
-
-        failed_adapters = set()
-
-        def adapter_failed(message):
-            if message.data in last:
-                failed_adapters.add(message.data)
-
-        node.create_subscription(
-            String, fault_topic, adapter_failed,
-            QoSProfile(depth=2, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-
-        def pulse(name):
-            def received(message):
-                last[name] = (monotonic(), message.data)
-            return received
-
-        for name in last:
-            node.create_subscription(String, f'/{name}/output_pulse', pulse(name),
-                                     qos_profile_sensor_data)
 
         def report():
-            now = monotonic()
-            stale = [name for name, sample in last.items()
-                     if sample is None or now - sample[0] >= 1.0 or sample[1] == 'STALE']
-            if failure:
-                level, reason = DiagnosticStatus.ERROR, failure
-            elif failed_adapters:
+            reason = lidar_detail(startup['lidar'], started)
+            if auto_failure and reason == 'STARTING: automatic launch':
+                reason = auto_failure
+            if reason == 'READY':
+                level = DiagnosticStatus.OK
+            elif reason.startswith(('NOT_READY:', 'STALE:')):
                 level = DiagnosticStatus.ERROR
-                reason = 'NOT_READY: adapter retries exhausted: ' + ', '.join(sorted(failed_adapters))
-            elif lidar_config == '' and all(stamp is None for stamp in last.values()):
-                level, reason = DiagnosticStatus.WARN, 'STARTING: waiting for external data'
-            elif now - started < 5.0 and any(last[name] is None for name in stale):
-                level, reason = DiagnosticStatus.WARN, 'STARTING'
-            elif stale:
-                level, reason = DiagnosticStatus.ERROR, 'STALE: ' + ', '.join(stale)
-            elif last['pointcloud_filter'][1] == 'EMPTY':
-                level, reason = DiagnosticStatus.WARN, 'EMPTY: pointcloud_filter'
-            elif all(sample[1] == 'READY' for sample in last.values()):
-                level, reason = DiagnosticStatus.OK, 'READY'
+            elif reason in ('DISABLED', 'WAITING_MANUAL', 'STOPPED'):
+                level = DiagnosticStatus.OK
             else:
-                level, reason = DiagnosticStatus.WARN, 'STARTING'
+                level = DiagnosticStatus.WARN
             status = DiagnosticStatus(level=level, name='zkxs/lidar_pipeline',
                                       message=reason, hardware_id='airy_lidar')
             message = DiagnosticArray(status=[status])
@@ -175,28 +146,8 @@ def generate_launch_description():
         return []
 
     actions.append(OpaqueFunction(function=monitor))
-    if lidar_config == '':
-        actions.append(include(core / 'function/date_adapter.launch.py', adapter_failure_topic=fault_topic))
-    else:
-        default_config = core.parent / 'config/devices/airy.yaml'
-        # Keep the child launch shutdown local to the LiDAR processes.
-        lidar = ExecuteProcess(
-            cmd=['ros2', 'launch', str(core / 'function/lidar_pipeline.launch.py'),
-                 f'config_path:={lidar_config or default_config}', f'adapter_failure_topic:={fault_topic}'],
-            name='lidar_pipeline_supervisor', output='screen',
-            sigterm_timeout='12',
-        )
-
-        def lidar_exit(event, context):
-            nonlocal failure
-            if context.is_shutdown:
-                return []
-            reason = f'LiDAR NOT_READY: pipeline stopped (exit {event.returncode})'
-            failure = reason
-            return [LogInfo(msg=reason + '; Core gateway, Task and velocity arbiter remain active')]
-
-        actions.extend([
-            RegisterEventHandler(OnProcessExit(target_action=lidar, on_exit=lidar_exit)),
-            lidar,
-        ])
+    for name, mode in startup.items():
+        actions.append(LogInfo(msg=f'{name}: {mode}'))
+        if mode == 'auto':
+            actions.extend(supervise(name))
     return LaunchDescription(actions)

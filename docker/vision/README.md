@@ -21,7 +21,7 @@ Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加�
 ## P2 标记控制
 
 - 正式 Vision launch 启动 `zkxs_vision_control`，初始待命。只有选定功能后订阅彩色、对齐深度和同戳彩色内参，停止后释放订阅。Core 的 Task 负责既有启停和速度源授权，Vision 只发布既有端点状态和 `/vision/cmd_vel`。Vision 角色单独生成 `2c44995` 的 `VisionCommand` 与 `VisionEndpoint`，构建范围不包含 Nav2 或 MOLA。
-- `ZKXS_VEHICLE_ID` 与 Core 使用同一值。功能 1 是 AprilTag 36h11 一次对正，给 `ZKXS_APRILTAG_SIDE_M` 填实测黑边外缘的边长（米）后才声明可用。功能 2 是 QR 定距跟随，`ZKXS_QR_SIDE_M` 可选，按码区边长填写，零表示只用对齐深度。停车／跟随距离默认 0.60 m。配置可在联合部署的 `docker/zkxs.env` 或独立 Compose 环境中传入。
+- 两角色共用车辆 ID 和车型。车型 vision/config/capabilities.yaml 决定允许的功能。通用包 model/vision/zkxs_vision_control/config/ 中的 apriltag.yaml 与 qr.yaml 维护米制边长和距离，空名单不开放功能。
 - AprilTag 到位且确认停稳后锁存零速，既有端点仍报告 `READY`。QR 到距零速并持续观察同一内容。两项均在 Vision 内完成锁定、丢标停车和原目标重锁。跟踪细分状态与识别内容留在 Vision 内。
 
 本机隔离验证用 `ros:jazzy-ros-base-noble`。安装 `libopencv-dev libapriltag-dev libzxing-dev ros-jazzy-cv-bridge ros-jazzy-tf2-ros ros-jazzy-ament-cmake-gtest`。源码从同一工作树只读挂载到 `/src`，在空的可写目录执行以下命令。

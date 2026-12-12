@@ -17,19 +17,13 @@ NM = 'org.freedesktop.NetworkManager'
 
 def parse_config(config):
     settings = config['x-zkxs-airy']
-    iface, cidr = settings['interface'], settings['cidr']
-    if iface == '' and cidr == '':
+    iface = settings['interface']
+    if iface == '':
         return None
-    if not (re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}', iface) and
-            re.fullmatch(r'[0-9.]+/[0-9]{1,2}', cidr)):
-        raise ValueError('Set both ZKXS_AIRY_HOST_INTERFACE and ZKXS_AIRY_HOST_CIDR (IPv4/prefix).')
-    address = ipaddress.IPv4Interface(cidr)
-    net, ip = address.network, address.ip
-    if (net.prefixlen == 0 or ip.is_loopback or ip.is_multicast or ip.is_reserved or
-            ip.is_link_local or int(ip) >> 24 == 0 or
-            net.prefixlen < 31 and ip in (net.network_address, net.broadcast_address)):
-        raise ValueError(f'Airy requires a usable unicast host address, got {cidr}.')
-    return iface, address
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}', iface):
+        raise ValueError('Invalid ZKXS_AIRY_HOST_INTERFACE')
+    from vehicle_config import airy_address
+    return iface, airy_address(config['services']['robot_core'])
 
 
 def check_routes(iface, address, links, routes, ipv6_routes):
@@ -143,6 +137,7 @@ def live_address_matches(iface, address, links, routes):
 def configure(mode, config):
     pair = parse_config(config)
     if pair is None:
+        print('[INFO] Airy interface unset, leaving host networking unchanged.')
         return
     iface, address = pair
     if not shutil.which('nmcli'):

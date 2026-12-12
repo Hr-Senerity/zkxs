@@ -1,5 +1,6 @@
-"""Exercise the real Vision launch, Task 2c44995, and arbiter with synthetic input."""
+"""Exercise the installed Vision launch, Task and arbiter with synthetic input."""
 
+import json
 import os
 import signal
 import time
@@ -156,7 +157,7 @@ class Bench(Node):
         return tuple(self.count_subscribers(topic) for topic in (
             '/camera/color/image_raw', '/camera/depth/image_raw', '/camera/color/camera_info'))
 
-    def change(self, vision_id, active=True):
+    def change(self, vision_id, active=True, rejected=False):
         request = SetVision.Request(stamp=self.get_clock().now().to_msg(), vehicle_id=VEHICLE,
                                     principal='fixture', lease_id='isolation-lease', lease_epoch=1,
                                     expected_revision=1, request_id=str(uuid.uuid4()),
@@ -164,6 +165,9 @@ class Bench(Node):
         pending = self.client.call_async(request)
         self.until(pending.done, 'Task service reply')
         reply = pending.result()
+        if rejected:
+            assert reply.error_code == 'INVALID_ARGUMENT', reply
+            return
         assert reply.result == 'PENDING' and not reply.error_code, reply
         self.until(lambda: self.view is not None and self.view.result == 'SUCCEEDED' and
                    self.view.request_id == request.request_id and
@@ -179,8 +183,23 @@ class Bench(Node):
         os.kill(int(nodes[0]), signal.SIGKILL)
 
     def close(self):
+        if 'P0_TEST_IDS' in os.environ:
+            expected = json.loads(os.environ['P0_TEST_IDS'])
+            self.until(lambda: self.client.service_is_ready() and self.endpoint is not None and
+                       list(self.endpoint.available_vision_ids) == expected and self.view is not None and
+                       list(self.view.available_vision_ids) == expected and self.arbiter is not None and
+                       self.arbiter.standstill_confirmed, 'Vision and Task lists')
+            self.hold_zero('passive endpoint')
+            if expected == [2]:
+                self.change(1, rejected=True)
+                self.hold_zero('Task rejected disabled AprilTag')
+            assert not self.wire and self.subscribers() == (0, 0, 0)
+            assert self.arbiter.source == SpeedAuthorization.NONE
+            print('Vision and Task list verified', expected)
+            return
         self.until(lambda: self.client.service_is_ready() and self.endpoint is not None and
-                   set(self.endpoint.available_vision_ids) == {1, 2} and self.arbiter is not None and
+                   set(self.endpoint.available_vision_ids) == {1, 2} and self.view is not None and
+                   set(self.view.available_vision_ids) == {1, 2} and self.arbiter is not None and
                    self.arbiter.standstill_confirmed, 'production endpoints')
         self.hold_zero('startup is passive')
         assert not self.wire

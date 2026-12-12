@@ -15,5 +15,6 @@
   <depend>zkxs_velocity_arbiter</depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>zkxs_device_launch</exec_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>

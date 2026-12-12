@@ -4,7 +4,7 @@
 
 当前设计由 STM32 执行运动学逆解，将 NX目标速度分配给左右履带。NX 的 `track_sdk` 用实测轮速做运动学正解。**TODO** 后续将正解移到 STM32，迁移前双方确认新的反馈协议及切换方式，运行时只保留一个正解来源。里程计积分及 `odom → base_link` 仍归 NX，若需调整另行确认。
 
-包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 D6 的车型码、轮速换算和 BMI088 量程。主动轮半径为 22 mm，履带中心距为 200 mm，独立车身急停适用性为未知。部署时按本车板卡填写 `serial_device`，整车通过 `ZKXS_TRACK_CONFIG` 指向该车辆的配置。独立启动和隔离测试可通过 `config:=/absolute/path/to/track_sdk.yaml` 指定实车或伪串口配置。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
+包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 D6 的车型码、轮速换算和 BMI088 量程。主动轮半径为 22 mm，履带中心距为 200 mm，独立车身急停适用性为未知。整车在[车型配置](../../launch/track_launch/robot_core/config/devices/track_sdk.yaml)中按本车板卡填写 `serial_device`。独立启动和隔离测试可通过 `config:=/absolute/path/to/track_sdk.yaml` 指定实车或伪串口配置。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
 
 | 输出接口 | 约定 |
 | --- | --- |

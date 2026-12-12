@@ -4,9 +4,17 @@ set -eo pipefail
 role=${1:?Usage: build-workspace.sh robot_core or vision}
 case "$role" in robot_core|vision) ;; *) exit 2 ;; esac
 cd /workspace/zkxs
+source docker/vehicle-package.sh
 source /opt/ros/jazzy/setup.bash
 export COLCON_DEFAULTS_FILE="$PWD/docker/$role/colcon-defaults.yaml"
 export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-2}
+python3 - "$COLCON_DEFAULTS_FILE" "$vehicle_package" <<'PY'
+import sys, yaml
+with open(sys.argv[1]) as stream:
+    targets = yaml.safe_load(stream)['build']['packages-up-to']
+if sys.argv[2] not in targets:
+    sys.exit(f'{sys.argv[1]}: missing launch package {sys.argv[2]}')
+PY
 paths=()
 cmake_options=()
 if [[ "$role" == robot_core ]]; then
@@ -47,7 +55,25 @@ if [[ "$role" == robot_core ]]; then
     bash docker/robot_core/build-mola.sh
 fi
 test -r "install/$role/setup.bash"
-test -r "install/$role/track_launch/share/track_launch/$role/$role.launch.py"
+share="install/$role/$vehicle_package/share/$vehicle_package"
+test -r "$share/$role/$role.launch.py"
+# Old symlink-install entries can outlive the source. Only unlink within this install tree.
+python3 - "$share" "$role" <<'PY'
+from pathlib import Path
+import sys
+share = Path(sys.argv[1])
+root = Path.cwd() / 'install' / sys.argv[2]
+for retired in ('track.launch.py', 'vision/launch/function/inference.launch.py',
+                'robot_core/launch/function/lidar_pipeline.launch.py'):
+    path = share / retired
+    if path.is_symlink() or path.exists():
+        if not path.parent.resolve().is_relative_to(root):
+            sys.exit(f'Refusing cleanup outside {root}: {path}')
+        path.unlink()
+PY
+for entry in robot_core/config/startup.yaml vision/config/capabilities.yaml; do
+    test -r "$share/$entry"
+done
 # Preserve the retired package for rollback and remove it from active discovery.
 legacy="zkxs_${role}_bringup"
 prefix="install/$role/$legacy"

@@ -22,6 +22,7 @@
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
 
+  <exec_depend>zkxs_device_launch</exec_depend>
   <export>
      <build_type condition="$ROS_VERSION == 2">ament_cmake</build_type>
   </export>

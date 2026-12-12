@@ -17,9 +17,7 @@ esac
 source "$root/docker/deploy-compose.sh"
 if [[ "$mode" != stop ]]; then
     select_dds_mode
-    if [[ "$dds_mode" == mixed ]]; then
-        compose config --format json | python3 "$root/scripts/preflight_deploy.py" --shm-only
-    fi
+    compose config --format json | /usr/bin/python3 -B "$root/scripts/preflight_deploy.py" --runtime "$dds_mode"
 fi
 
 case "$mode" in
@@ -39,7 +37,8 @@ for role in ("robot_core", "vision"):
     mount = next(v["source"] for v in config["services"][role]["volumes"]
                  if v["target"] == "/workspace/zkxs")
     prefix = pathlib.Path(mount) / "install" / role
-    for asset in ("setup.bash", f"track_launch/share/track_launch/{role}/{role}.launch.py"):
+    package = service["labels"]["org.zkxs.launch-package"]
+    for asset in ("setup.bash", f"{package}/share/{package}/{role}/{role}.launch.py"):
         # A symlink-install target may only resolve inside the container.
         path = prefix / asset
         if not (path.is_file() or path.is_symlink()):
