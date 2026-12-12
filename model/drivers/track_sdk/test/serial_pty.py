@@ -1,0 +1,131 @@
+"""Run only inside a dedicated, network-isolated ROS domain. No physical serial port."""
+import binascii
+import os
+from pathlib import Path
+import pty
+import signal
+import struct
+import subprocess
+import time
+
+import rclpy
+from ament_index_python.packages import get_package_prefix
+from diagnostic_msgs.msg import DiagnosticArray
+from nav_msgs.msg import Odometry
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Imu
+from zkxs_velocity_arbiter.msg import DriveSafety
+
+
+def packet(kind, seq, payload):
+    body = struct.pack('<BBH', 1, kind, seq & 0xffff) + payload
+    return b'\xa5\x5a' + body + struct.pack('<H', binascii.crc_hqx(body, 65535))
+
+
+def heartbeat(seq):
+    return packet(0x23, seq, struct.pack('<II', 1, 0x5A4B00D6))
+
+
+def state(seq, mode=4, speed=0.0):
+    data = bytearray(34)
+    struct.pack_into('<ff', data, 0, speed, speed)
+    struct.pack_into('<HBB', data, 20, 15, mode, 5)
+    data[33] = 63
+    return packet(0x22, seq, data)
+
+
+def main():
+    if os.environ.get('ROS_DOMAIN_ID') != '167' or os.listdir('/sys/class/net') != ['lo']:
+        raise RuntimeError('Requires isolated test container and ROS_DOMAIN_ID=167')
+    master, slave = pty.openpty()
+    rclpy.init()
+    node = rclpy.create_node('track_sdk_pty_test')
+    safety, odom, imu, diag = [], [], [], []
+    for topic, message, records in [
+        ('/control/drive_safety', DriveSafety, safety),
+        ('/odom', Odometry, odom), ('/track_sdk/imu', Imu, imu),
+        ('/diagnostics', DiagnosticArray, diag),
+    ]:
+        node.create_subscription(message, topic, records.append, qos_profile_sensor_data)
+
+    def pump(seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=max(0, end - time.monotonic()))
+
+    def send(data, wait=0.015):
+        assert os.write(master, data) == len(data)
+        pump(wait)
+
+    prefix = Path(get_package_prefix('track_sdk'))
+    driver = subprocess.Popen([
+        str(prefix / 'lib/track_sdk/track_sdk_node'), '--ros-args', '--params-file',
+        str(prefix / 'share/track_sdk/config/track_sdk.yaml'),
+        '-p', 'serial_device:=' + os.ttyname(slave), '-p', 'body_estop_configured:=0'])
+    try:
+        for i in range(100):
+            send(heartbeat(i) + state(i), .02)
+            if safety and safety[-1].healthy and odom and imu:
+                break
+        assert safety and safety[-1].healthy and odom and imu
+        print('PASS heartbeat / STATE / odom / IMU')
+        k = i + 1
+        frame = state(k)
+        send(frame[:19], .004)
+        send(frame[19:])
+        send(state(k + 1, speed=1.0))
+        send(state(k + 2, speed=1.0))
+        pose = odom[-1].pose.pose.position.x
+        assert pose > 0
+        send(state(k + 3, speed=1.0) + state(k + 4, speed=1.0))
+        assert safety[-1].healthy and odom[-1].pose.pose.position.x == pose
+        send(state(k + 6, speed=1.0))
+        assert odom[-1].pose.pose.position.x == pose
+        print('PASS split / continuous integration / double frame and gap do not add distance')
+        start = len(safety)
+        send(state(k + 7) + state(k + 8, 5) + state(k + 9), .03)
+        assert any(s.emergency_stop for s in safety[start:])
+        assert not safety[-1].healthy
+        send(state(k + 10))
+        assert safety[-1].healthy
+        send(b''.join(state(k + j) for j in range(11, 16)))
+        assert not safety[-1].healthy
+        send(state(k + 16))
+        assert safety[-1].healthy
+        print('PASS transient stop / excessive batch / fresh recovery')
+        send(heartbeat(i + 1), .14)
+        assert not safety[-1].state_fresh and safety[-1].board_online
+        send(state(k + 17, speed=1.0))
+        assert safety[-1].healthy and odom[-1].pose.pose.position.x == pose
+        send(state(k + 18)[:-2] + b'\x00\x00')
+        send(state(k + 19))
+        assert safety[-1].healthy
+        print('PASS heartbeat alone cannot extend STATE / recovery / CRC')
+        send(heartbeat(i + 2))
+        for j in range(20, 128):
+            send(state(k + j), .01)
+        fields = {v.key: v.value for v in diag[-1].status[0].values}
+        print(fields)
+        for field in ('state_retained_batch_events', 'batch_over_four', 'batch_safety_change',
+                      'state_timeout_events', 'frame_reject_crc', 'state_missing_sequences'):
+            assert int(fields[field]) > 0, field
+        assert not int(fields['motion_queue_overflow_events'])
+        os.close(master)
+        master = -1
+        pump(.09)
+        assert not safety[-1].healthy and not safety[-1].board_online
+        print('PASS diagnostics and unplug')
+    finally:
+        driver.send_signal(signal.SIGINT)
+        driver.wait(timeout=5)
+        if master >= 0:
+            os.close(master)
+        os.close(slave)
+        node.destroy_node()
+        rclpy.shutdown()
+    assert driver.returncode == 0
+    print('PASS clean shutdown')
+
+
+if __name__ == '__main__':
+    main()

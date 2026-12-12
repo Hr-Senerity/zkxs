@@ -1,7 +1,7 @@
-# STM32 D6 车型参数。串口设备由车辆部署配置指定。
+# STM32 D6 实车参数。更换车辆时核对串口与独立车身急停配置。
 track_sdk:
   ros__parameters:
-    serial_device: ""
+    serial_device: "/dev/ttyACM0"
     baud_rate: 115200
     model_code: 1514864854  # D6 心跳上报的 0x5A4B00D6。
     # NX 实车配置使用驻留卷上的车辆专属文件，独立启动时按需设置。
@@ -14,8 +14,8 @@ track_sdk:
     max_navigation_reverse_mps: 0.60
     max_navigation_moving_yaw_rad_s: 2.00
     max_navigation_track_rpm: 450.0
-    # 独立车身急停的适用性尚未验收。保留未知，允许观测轮速，禁止上位机驱动授权。
-    body_estop_configured: -1
+    # 本车未安装独立车身急停。0 表示未安装，1 表示已安装，-1 表示待确认。
+    body_estop_configured: 0
     accel_lsb_per_g: 5461.333333333333  # C 板 BMI088：±6 g。
     gyro_lsb_per_deg_s: 65.536           # C 板 BMI088：±500 °/s。
     imu_frame: "imu_link"  # C 板自身 IMU 的传感器坐标系，安装外参待实车标定。

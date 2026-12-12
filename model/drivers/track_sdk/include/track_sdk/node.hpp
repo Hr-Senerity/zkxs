@@ -1,6 +1,9 @@
 #pragma once
 
+#include <array>
+#include <mutex>
 #include <optional>
+#include <thread>
 #include <unordered_set>
 
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
@@ -28,15 +31,41 @@ private:
   using Status = zkxs_velocity_arbiter::msg::ArbiterStatus;
   using Twist = geometry_msgs::msg::TwistStamped;
 
-  void poll();
+  struct Sample
+  {
+    State state;
+    Clock::time_point received;
+    builtin_interfaces::msg::Time stamp{};
+    bool continuous{};
+  };
+  struct Inbox
+  {
+    Status::ConstSharedPtr status;
+    Twist::ConstSharedPtr command;
+  };
+  struct Output
+  {
+    Safety feedback;
+    Clock::time_point received{};
+    std::optional<Safety> interruption;
+    std::array<Sample, 16> samples{};
+    size_t count{};
+    std::optional<diagnostic_msgs::msg::DiagnosticArray> diagnostic;
+  };
+
+  void run();
+  void serial_loop(std::stop_token stop);
+  void serial_step(bool readable);
+  void receive(Clock::time_point time, const rclcpp::Time & stamp);
+  static void remember(std::optional<Safety> & event, const Safety & feedback);
   void open_serial(Clock::time_point time);
   void disconnect();
   void reset_samples();
   void handle_heartbeat(const Frame & frame, Clock::time_point time);
   bool handle_state(const Frame & frame, Clock::time_point time);
-  void publish_motion(Clock::time_point time, const rclcpp::Time & stamp);
+  void publish_motion(const Sample & sample);
   Safety safety(Clock::time_point time, const rclcpp::Time & stamp) const;
-  void publish_diagnostics(const Safety & feedback);
+  diagnostic_msgs::msg::DiagnosticArray diagnostics(const Safety & feedback);
   void update_command(const Safety & feedback, const rclcpp::Time & stamp);
   bool send(float forward, float yaw);
 
@@ -46,6 +75,7 @@ private:
   double acceleration_scale_, angular_scale_, standstill_limit_, max_pivot_yaw_rad_s_;
   double nav_forward_limit_, nav_reverse_limit_, nav_moving_yaw_limit_;
   double nav_track_speed_limit_, half_track_;
+  // Solely owned by the serial worker after construction.
   int fd_{-1};
   Parser parser_;
   ParseRejects parse_rejects_;
@@ -54,7 +84,11 @@ private:
   uint64_t state_timeouts_{}, heartbeat_timeouts_{}, serial_disconnects_{};
   int64_t max_state_interval_us_{};
   Clock::time_point retry_at_{}, heartbeat_at_{}, state_at_{}, diagnostics_at_{};
-  std::optional<Clock::time_point> odometry_at_;
+  bool discontinuity_{true};
+  uint64_t state_frames_{}, long_batches_{}, large_batches_{}, gap_batches_{}, changed_batches_{};
+  uint64_t queue_overflows_{}, commands_sent_{};
+  int64_t max_io_interval_us_{};
+  std::optional<Safety> interruption_;
   std::optional<uint64_t> generation_;
   std::unordered_set<uint64_t> retired_;
   std::optional<uint16_t> heartbeat_sequence_, state_sequence_;
@@ -67,9 +101,17 @@ private:
   int64_t permit_stamp_{}, sent_stamp_{}, last_poll_stamp_{};
 
   std::optional<odom_all_model::DifferentialDrive> drive_;
-  odom_all_model::Pose2D pose_;
+
   Status::ConstSharedPtr status_;
   Twist::ConstSharedPtr command_;
+  // No ROS publication, file access or serial I/O under this mutex.
+  std::mutex exchange_mutex_;
+  Inbox inbox_;
+  Output output_;
+
+  // ROS executor only.
+  std::optional<Clock::time_point> odometry_at_;
+  odom_all_model::Pose2D pose_;
   rclcpp::Subscription<Status>::SharedPtr status_sub_;
   rclcpp::Subscription<Twist>::SharedPtr command_sub_;
   rclcpp::Publisher<Safety>::SharedPtr safety_pub_;
@@ -78,5 +120,6 @@ private:
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostic_pub_;
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_;
   rclcpp::TimerBase::SharedPtr timer_;
+  std::jthread serial_;
 };
 }
