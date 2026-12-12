@@ -20,5 +20,7 @@ track_sdk:
     gyro_lsb_per_deg_s: 65.536           # C 板 BMI088：±500 °/s。
     imu_frame: "imu_link"  # C 板自身 IMU 的传感器坐标系，安装外参待实车标定。
     standstill_wheel_rad_s: 0.02
+    # 仅过滤里程计输入，两侧轮缘线速度分别判定，单位 m/s。0 关闭死区。
+    odom_wheel_deadband_mps: 0.001
     odom_frame: "odom"
     base_frame: "base_link"

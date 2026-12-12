@@ -337,8 +337,17 @@ Driver::Driver()
   }
   const auto radius = param("wheel_radius_m", 0.0);
   const auto track = param("wheel_track_m", 0.0);
+  const auto deadband = param("odom_wheel_deadband_mps", 0.001);
+  if (!std::isfinite(deadband) || deadband < 0.0) {
+    throw std::invalid_argument("odom_wheel_deadband_mps must be finite and non-negative");
+  }
   if (radius != 0.0 || track != 0.0) {
     drive_.emplace(odom_all_model::DifferentialDriveParams{radius, track});
+    // Use the same precision as the D6 wheel samples at the inclusive boundary.
+    if (deadband / radius > std::numeric_limits<float>::max()) {
+      throw std::invalid_argument("odom_wheel_deadband_mps exceeds the wheel feedback range");
+    }
+    odom_wheel_deadband_rad_s_ = static_cast<float>(deadband / radius);
   }
   nav_forward_limit_ = param("max_navigation_forward_mps", 0.50);
   nav_reverse_limit_ = param("max_navigation_reverse_mps", 0.25);
@@ -550,11 +559,18 @@ void Driver::process_motion(const Sample & sample, bool publish)
     odometry_at_.reset();
   }
   if (drive_ && wheels_valid(state)) {
-    const auto twist = drive_->forward({state.left, state.right});
-    if (odometry_at_ && time > *odometry_at_ && time - *odometry_at_ < state_timeout) {
-      const auto dt = std::chrono::duration<double>(time - *odometry_at_).count();
-      pose_ = odom_all_model::integrate_odometry(pose_, twist, dt);
+    // Filter only odometry inputs. DriveSafety continues to use raw wheel speeds.
+    const float left = std::abs(state.left) <= odom_wheel_deadband_rad_s_ ? 0.0f : state.left;
+    const float right = std::abs(state.right) <= odom_wheel_deadband_rad_s_ ? 0.0f : state.right;
+    odom_all_model::Twist2D twist{};
+    if (left != 0.0f || right != 0.0f) {
+      twist = drive_->forward({left, right});
+      if (odometry_at_ && time > *odometry_at_ && time - *odometry_at_ < state_timeout) {
+        const auto dt = std::chrono::duration<double>(time - *odometry_at_).count();
+        pose_ = odom_all_model::integrate_odometry(pose_, twist, dt);
+      }
     }
+    // Account for stationary time so the first moving sample cannot integrate it.
     odometry_at_ = time;
     if (!publish) {
       return;

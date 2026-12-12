@@ -79,6 +79,7 @@ private:
   double acceleration_scale_, angular_scale_, standstill_limit_, max_pivot_yaw_rad_s_;
   double nav_forward_limit_, nav_reverse_limit_, nav_moving_yaw_limit_;
   double nav_track_speed_limit_, half_track_;
+  float odom_wheel_deadband_rad_s_{};
   // Solely owned by the serial worker after construction.
   int fd_{-1};
   Parser parser_;

@@ -26,9 +26,9 @@ def heartbeat(seq):
     return packet(0x23, seq, struct.pack('<II', 1, 0x5A4B00D6))
 
 
-def state(seq, mode=4, speed=0.0):
+def state(seq, mode=4, speed=0.0, right=None):
     data = bytearray(34)
-    struct.pack_into('<ff', data, 0, speed, speed)
+    struct.pack_into('<ff', data, 0, speed, speed if right is None else right)
     struct.pack_into('<HBB', data, 20, 15, mode, 5)
     data[33] = 63
     return packet(0x22, seq, data)
@@ -110,6 +110,26 @@ def main():
                       'state_timeout_events', 'frame_reject_crc', 'state_missing_sequences'):
             assert int(fields[field]) > 0, field
         assert not int(fields['motion_queue_overflow_events'])
+
+        # D6, 22 mm radius. Reproduce measured vx=0.000179987 and wz=0.00179987.
+        edge = 0.001 / 0.022
+        noise = 2 * 0.00017998708412051198 / 0.022
+        resting = odom[-1].pose.pose
+        for j, (left, right) in enumerate(((0, noise), (-noise, 0), (edge, -edge)), 128):
+            stamp = odom[-1].header.stamp
+            send(state(k + j, speed=left, right=right), .03)
+            assert odom[-1].header.stamp != stamp
+            assert odom[-1].pose.pose == resting
+            assert odom[-1].twist.twist.linear.x == odom[-1].twist.twist.angular.z == 0.0
+        assert safety[-1].standstill_valid and not safety[-1].standstill  # raw wheels > 0.02 rad/s
+        send(state(k + 131, speed=-0.1, right=0.1), .03)
+        assert odom[-1].twist.twist.linear.x == 0 and odom[-1].twist.twist.angular.z > 0
+        send(state(k + 132, speed=noise, right=0.1), .03)
+        assert abs(odom[-1].twist.twist.linear.x - 0.0011) < 1e-8
+        assert abs(odom[-1].twist.twist.angular.z - 0.011) < 1e-8
+        send(state(k + 133, speed=-0.1), .03)
+        assert odom[-1].twist.twist.linear.x < 0 and odom[-1].twist.twist.angular.z == 0
+        print('PASS wheel deadband / pose hold / raw standstill / pivot / single wheel / reverse')
         os.close(master)
         master = -1
         pump(.09)
