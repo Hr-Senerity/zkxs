@@ -1,12 +1,3 @@
-[submodule "model/localization/mola"]
-	path = model/localization/mola
-	url = https://github.com/MOLAorg/mola.git
-[submodule "model/localization/mola_lidar_odometry"]
-	path = model/localization/mola_lidar_odometry
-	url = https://github.com/MOLAorg/mola_lidar_odometry.git
-[submodule "model/localization/mola_state_estimation"]
-	path = model/localization/mola_state_estimation
-	url = https://github.com/MOLAorg/mola_state_estimation.git
 [submodule "model/planning/navigation2"]
 	path = model/planning/navigation2
 	url = https://github.com/ros-navigation/navigation2.git
