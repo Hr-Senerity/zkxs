@@ -39,10 +39,14 @@ class AiryNetworkTest(unittest.TestCase):
         self.manager = Mock()
         self.manager.GetDeviceByIpIface.return_value = DEVICE
         self.manager.CheckpointRollback.return_value = {DEVICE: 0}
+        self.settings = Mock()
+        self.settings.ListConnections.side_effect = lambda: list(self.profiles)
+        self.settings.AddConnection.side_effect = self.add_connection
         self.owner = Mock()
         self.owner.GetSettings.return_value = self.project
         bus = SimpleNamespace(get_object=lambda nm, path: path)
-        dbus = SimpleNamespace(SystemBus=lambda: bus, Interface=self.interface, PROPERTIES_IFACE='props')
+        dbus = SimpleNamespace(SystemBus=lambda: bus, Interface=self.interface, PROPERTIES_IFACE='props',
+                               Int32=int, UInt32=int, Int64=int, Array=lambda items, signature: items)
         self.enter(patch.dict('sys.modules', dbus=dbus))
         self.enter(patch.object(airy.Path, 'exists', lambda path: path.name == 'device'))
         self.enter(patch.object(airy.shutil, 'which', return_value='nmcli'))
@@ -68,7 +72,7 @@ class AiryNetworkTest(unittest.TestCase):
         if name == airy.NM:
             return self.manager
         if name.endswith('.Settings'):
-            return SimpleNamespace(ListConnections=lambda: list(self.profiles))
+            return self.settings
         if name.endswith('.Settings.Connection'):
             return self.owner if path == 'project' else SimpleNamespace(GetSettings=lambda: self.profiles[path])
         props = {DEVICE: {'DeviceType': 1, 'Real': True, 'Managed': True, 'Carrier': self.carrier,
@@ -76,14 +80,25 @@ class AiryNetworkTest(unittest.TestCase):
                  'active': {'Connection': self.active}, 'dhcp': self.meta, 'project': self.saved}
         return SimpleNamespace(GetAll=lambda kind: props[path])
 
+    def add_connection(self, profile):
+        self.assertNotIn('project', self.profiles)
+        self.assertEqual(profile['connection']['uuid'], airy.UUID)
+        self.assertEqual(profile['connection']['id'], airy.NAME)
+        self.assertEqual(profile['connection']['interface-name'], IFACE)
+        self.assertEqual(profile['connection']['type'], '802-3-ethernet')
+        self.assertTrue(profile['connection']['autoconnect'])
+        self.assertTrue(airy.same_settings(profile, ADDRESS))
+        self.profiles['project'] = self.owner.GetSettings.return_value = profile
+        return 'project'
+
     def nmcli(self, args, check):
         self.assertTrue(check)
         self.assertIn(airy.UUID, args)
         self.assertNotIn('other', args)
         self.assertNotIn('wlP1p1s0', args)
-        if 'add' in args:
-            self.profiles['project'] = self.project
-        elif 'up' in args:
+        self.assertNotIn('add', args)
+        self.assertNotIn('connection.uuid', args)
+        if 'up' in args:
             self.active = 'project'
             self.links[0]['addr_info'] = [{'family': 'inet', 'local': str(ADDRESS.ip), 'prefixlen': 24}]
             self.routes.append({'dst': '192.168.1.0/24', 'dev': IFACE, 'metric': 32760})
@@ -93,10 +108,12 @@ class AiryNetworkTest(unittest.TestCase):
     def test_generated_dhcp_read_only_check_then_apply_twice(self):
         airy.configure('check', {})
         self.run.assert_not_called()
+        self.settings.AddConnection.assert_not_called()
         self.manager.CheckpointCreate.assert_not_called()
         airy.configure('apply', {})
         airy.configure('apply', {})
-        self.assertEqual(self.run.call_count, 2)
+        self.settings.AddConnection.assert_called_once()
+        self.assertEqual(self.run.call_count, 1)
         self.manager.CheckpointCreate.assert_called_once_with([DEVICE], 90, 0)
         self.manager.CheckpointDestroy.assert_called_once()
         self.assertEqual(self.active, 'project')
@@ -159,8 +176,31 @@ class AiryNetworkTest(unittest.TestCase):
         self.carrier = False
         self.active = None
         airy.configure('apply', {})
-        self.assertEqual(self.run.call_count, 1)
+        self.settings.AddConnection.assert_called_once()
+        self.run.assert_not_called()
         self.assertIn('project', self.profiles)
+
+    def test_failed_create_rolls_back_without_deleting_another_profile(self):
+        self.settings.AddConnection.side_effect = RuntimeError('UUID already in use')
+        with self.assertRaisesRegex(ValueError, 'UUID already in use.*device rolled back'):
+            airy.configure('apply', {})
+        self.run.assert_not_called()
+        self.manager.CheckpointRollback.assert_called_once()
+        self.manager.CheckpointDestroy.assert_not_called()
+
+    def test_existing_profile_is_updated_without_replacing_uuid(self):
+        self.profiles['project'] = self.project
+        self.project['ipv4']['route-metric'] = 44
+        def modify(args, check):
+            self.nmcli(args, check)
+            if 'modify' in args:
+                self.assertEqual(args[3:5], ['uuid', airy.UUID])
+                self.project['ipv4']['route-metric'] = int(args[args.index('ipv4.route-metric') + 1])
+        self.run.side_effect = modify
+        airy.configure('apply', {})
+        self.settings.AddConnection.assert_not_called()
+        self.assertEqual(self.active, 'project')
+        self.manager.CheckpointDestroy.assert_called_once()
 
     def test_activation_failure_rolls_back_only_own_profile(self):
         def fail(args, check):

@@ -68,6 +68,7 @@ class Port(NamedTuple):
     carrier: bool
     takeover: str | None
     manager: object
+    settings: object
     device: str
     connection: object
 
@@ -168,7 +169,7 @@ def network_manager(iface, address, links, routes, ipv6_routes):
         elif not transient:
             raise ValueError(f'{iface} is assigned to persistent profile {con["id"]}.')
     carrier = bool(props(device, '.Device.Wired')['Carrier'])
-    return Port(owned, active_owned, carrier, takeover, manager, device, owner)
+    return Port(owned, active_owned, carrier, takeover, manager, settings, device, owner)
 
 
 def same_settings(profile, address):
@@ -208,17 +209,41 @@ def default_routes(routes, ipv6_routes):
                   if r.get('dst', 'default') in ('default', '0.0.0.0/0', '::/0'))
 
 
+def new_profile(iface, address):
+    # Jammy's nmcli rejects connection.uuid even on "connection add".
+    # Supply the immutable UUID in the original, persistent D-Bus profile.
+    import dbus
+
+    return {
+        'connection': {
+            'id': NAME, 'uuid': UUID, 'type': '802-3-ethernet', 'interface-name': iface,
+            'autoconnect': True, 'autoconnect-priority': dbus.Int32(999),
+        },
+        '802-3-ethernet': {},
+        'ipv4': {
+            'method': 'manual', 'never-default': True,
+            'route-table': dbus.UInt32(254), 'route-metric': dbus.Int64(METRIC),
+            'address-data': dbus.Array([{
+                'address': str(address.ip), 'prefix': dbus.UInt32(address.network.prefixlen),
+            }], signature='a{sv}'),
+        },
+        'ipv6': {'method': 'disabled'},
+    }
+
+
 @contextmanager
-def apply_settings(port, iface, settings, changed):
+def apply_settings(port, iface, address, changed):
     # Checkpoint only the selected device. Never use global DELETE_NEW_CONNECTIONS.
     checkpoint = port.manager.CheckpointCreate([port.device], 90, 0)
     written = False
     try:
         if port.profile is None:
-            subprocess.run(['nmcli', 'connection', 'add', 'type', 'ethernet', 'ifname', iface,
-                            'con-name', NAME, 'connection.uuid', UUID, *settings], check=True)
+            port.settings.AddConnection(new_profile(iface, address))
         elif changed:
-            subprocess.run(['nmcli', 'connection', 'modify', 'uuid', UUID, *settings,
+            subprocess.run(['nmcli', 'connection', 'modify', 'uuid', UUID,
+                            'connection.autoconnect', 'yes', 'connection.autoconnect-priority', '999',
+                            'ipv4.method', 'manual', 'ipv4.addresses', str(address), 'ipv4.never-default', 'yes',
+                            'ipv4.route-table', '254', 'ipv4.route-metric', str(METRIC), 'ipv6.method', 'disabled',
                             'ipv4.gateway', '', 'ipv4.routes', '', 'ipv4.dns', ''], check=True)
         written = changed
         yield
@@ -262,12 +287,9 @@ def configure(mode, config):
               f'carrier {"up" if port.carrier else "down"}.')
         return
     changed = not same_settings(port.profile, address)
-    settings = ['connection.autoconnect', 'yes', 'connection.autoconnect-priority', '999',
-                'ipv4.method', 'manual', 'ipv4.addresses', str(address), 'ipv4.never-default', 'yes',
-                'ipv4.route-table', '254', 'ipv4.route-metric', str(METRIC), 'ipv6.method', 'disabled']
     activate = port.carrier and (not port.active or changed or not live_address_matches(iface, address, links, routes))
     if changed or activate:
-        with apply_settings(port, iface, settings, changed):
+        with apply_settings(port, iface, address, changed):
             if activate:
                 subprocess.run(['nmcli', '--wait', '20', 'connection', 'up', 'uuid', UUID,
                                 'ifname', iface], check=True)
