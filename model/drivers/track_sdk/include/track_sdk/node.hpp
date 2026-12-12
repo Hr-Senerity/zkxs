@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -48,7 +49,10 @@ private:
     Safety feedback;
     Clock::time_point received{};
     std::optional<Safety> interruption;
-    std::array<Sample, 16> samples{};
+    // Keep about 640 ms at 100 Hz. Never use this history for command authorization.
+    std::array<Sample, 64> samples{};
+    size_t head{};
+    bool overflowing{};
     size_t count{};
     std::optional<diagnostic_msgs::msg::DiagnosticArray> diagnostic;
   };
@@ -63,7 +67,7 @@ private:
   void reset_samples();
   void handle_heartbeat(const Frame & frame, Clock::time_point time);
   bool handle_state(const Frame & frame, Clock::time_point time);
-  void publish_motion(const Sample & sample);
+  void process_motion(const Sample & sample, bool publish);
   Safety safety(Clock::time_point time, const rclcpp::Time & stamp) const;
   diagnostic_msgs::msg::DiagnosticArray diagnostics(const Safety & feedback);
   void update_command(const Safety & feedback, const rclcpp::Time & stamp);
@@ -87,6 +91,10 @@ private:
   bool discontinuity_{true};
   uint64_t state_frames_{}, long_batches_{}, large_batches_{}, gap_batches_{}, changed_batches_{};
   uint64_t queue_overflows_{}, commands_sent_{};
+  uint64_t dropped_samples_{}, queue_peak_{};
+  int64_t last_overflow_ms_{}, max_backlog_us_{};
+  const Clock::time_point started_at_{Clock::now()};
+  std::atomic<uint64_t> history_only_{};
   int64_t max_io_interval_us_{};
   std::optional<Safety> interruption_;
   std::optional<uint64_t> generation_;

@@ -530,4 +530,71 @@ TEST_F(ArbiterTest, ClockRewindAndDriveFaultFailClosed)
   zero();
   EXPECT_EQ(out().state, State::locked);
 }
+
+TEST_F(ArbiterTest, FreshHealthyFeedbackClearsOnlyTheDriveFault)
+{
+  health(true, false, false);
+  EXPECT_STREQ(out().reason, "DRIVE_FAULT");
+  advance(20);
+  // A repeated sample cannot clear the fault, even if marked healthy.
+  arbiter.health(time, time.ros - 20 * ms, true, false, true);
+  EXPECT_STREQ(out().reason, "DRIVE_FAULT");
+  health();
+  const auto recovered = out();
+  EXPECT_TRUE(recovered.drive_healthy);
+  EXPECT_TRUE(recovered.health_fresh);
+  EXPECT_TRUE(recovered.standstill);
+  EXPECT_EQ(recovered.source, Source::none);
+  EXPECT_EQ(recovered.state, State::locked);
+  EXPECT_STREQ(recovered.reason, "NO_AUTHORIZATION");
+  zero();
+  advance(20);
+  health(true, false, false);
+  EXPECT_STREQ(out().reason, "DRIVE_FAULT");
+  advance(260);
+  EXPECT_STREQ(out().reason, "HEALTH_TIMEOUT");
+  health();
+  EXPECT_STREQ(out().reason, "HEALTH_TIMEOUT");
+}
+
+TEST_F(ArbiterTest, DriveRecoveryCannotRestoreOldCommandsOrAuthorization)
+{
+  arm(Source::teleop, 7);
+  advance(1);
+  arbiter.command(time, Source::teleop, cmd(7));
+  ASSERT_EQ(out().state, State::driving);
+  advance(20);
+  health(false, false, false);
+  ASSERT_STREQ(out().reason, "DRIVE_FAULT");
+  advance(20);
+  health(false);
+  auth(7, Source::teleop);
+  arbiter.command(time, Source::teleop, cmd(7, 2));
+  EXPECT_STREQ(out().reason, "NO_AUTHORIZATION");
+  EXPECT_FALSE(out().standstill);
+  EXPECT_EQ(out().epoch, 7u);
+  EXPECT_EQ(out().state, State::locked);
+  EXPECT_EQ(out().source, Source::none);
+  zero();
+  advance(20);
+  auth(8, Source::teleop);
+  EXPECT_EQ(out().state, State::waiting_for_stop);
+  zero();
+}
+
+TEST_F(ArbiterTest, DriveRecoveryDoesNotMaskEstopOrResetReason)
+{
+  health(true, false, false);
+  advance(20);
+  health(true, true, false);
+  advance(20);
+  health();
+  EXPECT_TRUE(out().estop_latched);
+  EXPECT_STREQ(out().reason, "ESTOP_LATCHED");
+  ASSERT_TRUE(arbiter.reset_estop(time));
+  advance(20);
+  health();
+  EXPECT_STREQ(out().reason, "ESTOP_RESET_WAITING_FOR_NEW_AUTHORIZATION");
+  zero();
+}
 }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string_view>
 
 namespace zkxs_velocity_arbiter
 {
@@ -154,6 +155,13 @@ void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool
   healthy_ = healthy;
   estop_active_ = estop;
   standstill_ = standstill;
+  // A fresh, strictly newer drive report can clear the old diagnosis only.
+  // Do not re-arm a revoked epoch or replace timeout/reset/stop reasons.
+  if (healthy_ && !estop_active_ && !estop_latched_ && state_ == State::locked &&
+    !authorization_ && source_ == Source::none && std::string_view(reason_) == "DRIVE_FAULT")
+  {
+    reason_ = "NO_AUTHORIZATION";
+  }
   if (!stopped(now) || !zero_ || stamp <= zero_->stamp) {
     stopped_since_.reset();
   } else if (!stopped_since_) {

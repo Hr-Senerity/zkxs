@@ -541,7 +541,7 @@ Driver::Safety Driver::safety(Clock::time_point time, const rclcpp::Time & stamp
   return feedback;
 }
 
-void Driver::publish_motion(const Sample & sample)
+void Driver::process_motion(const Sample & sample, bool publish)
 {
   const auto & state = sample.state;
   const auto & stamp = sample.stamp;
@@ -556,6 +556,9 @@ void Driver::publish_motion(const Sample & sample)
       pose_ = odom_all_model::integrate_odometry(pose_, twist, dt);
     }
     odometry_at_ = time;
+    if (!publish) {
+      return;
+    }
     nav_msgs::msg::Odometry odom;
     odom.header.stamp = stamp;
     odom.header.frame_id = odom_frame_;
@@ -588,7 +591,7 @@ void Driver::publish_motion(const Sample & sample)
     !bit(state.fault_state & state.fault_valid, 2);
   const bool gyro = angular_scale_ > 0 && bit(state.measurement_valid, 3) &&
     !bit(state.fault_state & state.fault_valid, 3);
-  if (imu_frame_.empty() || (!accel && !gyro)) {
+  if (!publish || imu_frame_.empty() || (!accel && !gyro)) {
     return;
   }
   sensor_msgs::msg::Imu imu;
@@ -637,6 +640,9 @@ diagnostic_msgs::msg::DiagnosticArray Driver::diagnostics(const Safety & feedbac
       std::pair{"batch_sequence_gap", gap_batches_},
       std::pair{"batch_safety_change", changed_batches_},
       std::pair{"motion_queue_overflow_events", queue_overflows_},
+      std::pair{"motion_queue_dropped_samples", dropped_samples_},
+      std::pair{"motion_queue_peak_samples", queue_peak_},
+      std::pair{"motion_history_only_samples", history_only_.load(std::memory_order_relaxed)},
       std::pair{"state_missing_sequences", missing_sequences_},
       std::pair{"state_reject_sequence", rejected_sequence_},
       std::pair{"state_reject_no_heartbeat", rejected_no_heartbeat_},
@@ -652,6 +658,8 @@ diagnostic_msgs::msg::DiagnosticArray Driver::diagnostics(const Safety & feedbac
   {
     field(name, std::to_string(count));
   }
+  field("motion_queue_max_backlog_us", std::to_string(max_backlog_us_));
+  field("motion_queue_last_overflow_uptime_ms", std::to_string(last_overflow_ms_));
   field("max_fresh_state_interval_us_in_period", std::to_string(max_state_interval_us_));
   field("max_io_interval_us_in_period", std::to_string(max_io_interval_us_));
   max_io_interval_us_ = 0;
@@ -944,15 +952,33 @@ void Driver::serial_step(bool readable)
   }
   interruption_.reset();
   if (!feedback.state_fresh) {
-    output_.count = 0;
+    output_.head = output_.count = 0;
+    output_.overflowing = false;
     discontinuity_ = true;
   } else if (fresh_sample && model_ != 0 && (*generation_ >> 32) == model_) {
-    if (output_.count == output_.samples.size()) {
-      ++queue_overflows_;
-      output_.count = 0;
-      discontinuity_ = true;
+    auto & q = output_;
+    if (q.count) {
+      const auto age = time - q.samples[q.head].received;
+      max_backlog_us_ = std::max<int64_t>(max_backlog_us_,
+        std::chrono::duration_cast<std::chrono::microseconds>(age).count());
     }
-    output_.samples[output_.count++] = {state_, state_at_, state_stamp_, !discontinuity_};
+    if (q.count == q.samples.size()) {
+      // Drop only the oldest sample. The next one has no continuous predecessor.
+      if (!q.overflowing) {
+        ++queue_overflows_;
+        q.overflowing = true;
+      }
+      ++dropped_samples_;
+      last_overflow_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(
+        time - started_at_).count();
+      q.head = (q.head + 1) % q.samples.size();
+      q.samples[q.head].continuous = false;
+      --q.count;
+    }
+    const size_t next = (q.head + q.count) % q.samples.size();
+    q.samples[next] = {state_, state_at_, state_stamp_, !discontinuity_};
+    ++q.count;
+    queue_peak_ = std::max<uint64_t>(queue_peak_, q.count);
     discontinuity_ = false;
   }
 }
@@ -966,7 +992,11 @@ void Driver::run()
     out.received = output_.received;
     out.interruption = std::exchange(output_.interruption, std::nullopt);
     out.count = std::exchange(output_.count, 0);
-    std::copy_n(output_.samples.begin(), out.count, out.samples.begin());
+    for (size_t i = 0; i < out.count; ++i) {
+      out.samples[i] = output_.samples[(output_.head + i) % output_.samples.size()];
+    }
+    output_.head = 0;
+    output_.overflowing = false;
     out.diagnostic = std::exchange(output_.diagnostic, std::nullopt);
   }
   const auto time = Clock::now();
@@ -986,12 +1016,18 @@ void Driver::run()
     odometry_at_.reset();
   }
   safety_pub_->publish(out.feedback);
+  // Integrate continuous serial samples using their original receive times.
+  // If the executor fell behind, catch up locally and publish just the latest
+  // fresh pose. Never re-stamp history or feed it back into the safety path.
+  bool catching_up = false;
   for (size_t i = 0; i < out.count; ++i) {
-    if (Clock::now() - out.samples[i].received >= state_timeout) {
-      odometry_at_.reset();
-      continue;
+    const bool timely = Clock::now() - out.samples[i].received < state_timeout;
+    catching_up |= !timely;
+    const bool publish = timely && (!catching_up || i + 1 == out.count);
+    if (!publish) {
+      history_only_.fetch_add(1, std::memory_order_relaxed);
     }
-    publish_motion(out.samples[i]);
+    process_motion(out.samples[i], publish);
   }
   if (out.diagnostic) {
     diagnostic_pub_->publish(*out.diagnostic);
