@@ -3,8 +3,9 @@ from pathlib import Path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction, RegisterEventHandler, TimerAction
 from launch.event_handlers import OnProcessExit
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.substitutions import FindPackageShare
 from zkxs_device_launch import Owner
 
 
@@ -40,7 +41,8 @@ def start_camera(context):
 
 
 def generate_launch_description():
+    default_config = PathJoinSubstitution([FindPackageShare('orbbec_drive'), 'config', 'orbbec.yaml'])
     return LaunchDescription([
-        DeclareLaunchArgument('config'),
+        DeclareLaunchArgument('config', default_value=default_config),
         OpaqueFunction(function=start_camera),
     ])

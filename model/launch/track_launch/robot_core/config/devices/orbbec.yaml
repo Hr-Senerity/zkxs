@@ -1,17 +1,401 @@
+# Orbbec RGB-D | OrbbecSDK_ROS2 ffba347
+# track_launch 使用车型 config/devices/orbbec.yaml，orbbec_drive 独立启动默认用驱动 config/orbbec.yaml。
+# config 指向单份完整文件，两份配置互不叠加。启动时读取，修改后重启相机节点。
+# 未注释项会传给驱动。注释项为可选示例，省略时由驱动或设备决定，显式设置可能改写设备属性。
+# 请按固件能力逐项启用。空串和 -1 等值有各自的含义，勿整段取消注释。
 /camera/camera:
   ros__parameters:
+    # 01 设备选择。序列号和 USB 端口保持字符串，空值不指定设备。
     serial_number: ""
-    uvc_backend: v4l2
+    uvc_backend: "v4l2"
+    # usb_port: ""
+    # device_num: 1
+    # device_access_mode: "Default"
+    # connection_delay: 100
+    # retry_on_usb3_detection_failure: false
+
+    # 02 彩色采集。分辨率单位 px，帧率单位 Hz，彩色工作队列单位帧。
     enable_color: true
     color_width: 1280
     color_height: 720
     color_fps: 30
-    color_format: MJPG
+    color_format: "MJPG"
+    color_frame_queue_max_frames: 1
+    # color_mjpeg_quality: -1
+
+    # 03 深度采集与对齐。这里的尺寸是采集档位，对齐后的图像可能与彩色等大。
     enable_depth: true
     depth_width: 640
     depth_height: 480
     depth_fps: 30
-    depth_format: Y16
+    depth_format: "Y16"
     depth_registration: true
     enable_frame_sync: true
+    # align_mode: "HW"
+    # align_target_stream: "COLOR"
+    # frame_aggregate_mode: "ANY"
+    # enable_depth_scale: true
+    # depth_precision: ""
+
+    # 04 深度去噪。两个开关分别对应 SDK 软件与硬件去噪属性。
+    # 仅关闭软件去噪时，单独启用 enable_noise_removal_filter 并设为 false。
+    # 重启后检查 /camera/depth_filters/status，恢复时显式写回原值并核对。
+    # enable_noise_removal_filter: true
+    # noise_removal_filter_min_diff: -1
+    # noise_removal_filter_max_size: -1
+    # enable_hardware_noise_removal_filter: true
+    # hardware_noise_removal_filter_threshold: -1.0
+    # enable_false_positive_filter: false
+
+    # 05 话题 QoS。default 沿用驱动策略，SENSOR_DATA 为传感器配置。
+    # 彩色原图和原生 MJPG 共用 color_qos。history 可选 KEEP_LAST，depth 为正整数或 -1（沿用配置）。
+    # 启用 SENSOR_DATA 前核查所有读者，要求 Reliable 的订阅端不能匹配 Best Effort 发布端。
+    color_qos: "default"
+    color_qos_history: "default"
+    color_qos_depth: -1
+    color_camera_info_qos: "default"
+    depth_qos: "default"
+    depth_qos_history: "default"
+    depth_qos_depth: -1
+    depth_camera_info_qos: "default"
+    point_cloud_qos: "default"
+
+    # 06 相机点云。彩色点云依赖 RGB 和深度配准。
     enable_point_cloud: true
+    # enable_colored_point_cloud: false
+    # point_cloud_decimation_filter_factor: 1
+    # ordered_pc: false
+    # cloud_frame_id: ""
+
+    # 07 彩色曝光与白平衡。手动值需先关闭对应自动控制，取值范围由固件决定。
+    # enable_color_auto_exposure: true
+    # enable_color_auto_exposure_priority: false
+    # color_exposure: -1
+    # color_gain: -1
+    # color_ae_max_exposure: -1
+    # color_ae_max_gain: -1
+    # enable_color_auto_white_balance: true
+    # color_white_balance: -1
+    # color_anti_flicker: false
+    # color_powerline_freq: ""
+    # color_ae_roi_left: -1
+    # color_ae_roi_top: -1
+    # color_ae_roi_right: -1
+    # color_ae_roi_bottom: -1
+
+    # 08 彩色画质与降采样
+    # color_preset: ""
+    # color_brightness: -1
+    # color_roi_brightness: -1
+    # color_sharpness: -1
+    # color_gamma: -1
+    # color_saturation: -1
+    # color_contrast: -1
+    # color_hue: -1
+    # color_backlight_compensation: -1
+    # color_denoising_level: -1
+    # enable_color_decimation_filter: false
+    # color_decimation_filter_scale: -1
+
+    # 09 深度和红外曝光。ROI 按同一画幅填写四个边界。
+    # enable_depth_auto_exposure_priority: false
+    # depth_exposure: -1
+    # depth_gain: -1
+    # depth_brightness: -1
+    # mean_intensity_set_point: -1
+    # depth_ae_roi_left: -1
+    # depth_ae_roi_top: -1
+    # depth_ae_roi_right: -1
+    # depth_ae_roi_bottom: -1
+    # enable_ir_auto_exposure: true
+    # ir_exposure: -1
+    # ir_gain: -1
+    # ir_ae_max_exposure: -1
+    # ir_brightness: -1
+    # enable_ir_long_exposure: true
+    # ae_reference_stream: ""
+    # ae_strategy: ""
+    # exposure_range_mode: ""
+
+    # 10 深度范围、视差和抽样
+    # depth_work_mode: ""
+    # depth_filter_config: ""
+    # min_depth_limit: 0
+    # max_depth_limit: 0
+    # depth_decimation_factor: 1
+    # enable_decimation_filter: false
+    # decimation_filter_scale: -1
+    # enable_threshold_filter: false
+    # threshold_filter_min: -1
+    # threshold_filter_max: -1
+    # enable_disparity_to_depth: true
+    # disparity_to_depth_mode: ""
+    # enable_disp_outliers_filter: false
+    # disp_outliers_filter_search_mode: ""
+    # disparity_range_mode: -1
+    # disparity_search_offset: -1
+    # disparity_offset_config: false
+    # offset_index0: -1
+    # offset_index1: -1
+
+    # 11 空间、时间和边缘滤波。不同算法与参数需按设备能力选择。
+    # enable_spatial_filter: false
+    # spatial_filter_alpha: -1.0
+    # spatial_filter_diff_threshold: -1
+    # spatial_filter_magnitude: -1
+    # spatial_filter_radius: -1
+    # enable_spatial_fast_filter: false
+    # spatial_fast_filter_radius: -1
+    # enable_spatial_moderate_filter: false
+    # spatial_moderate_filter_diff_threshold: -1
+    # spatial_moderate_filter_magnitude: -1
+    # spatial_moderate_filter_radius: -1
+    # enable_temporal_filter: false
+    # temporal_filter_diff_threshold: -1.0
+    # temporal_filter_weight: -1.0
+    # enable_hole_filling_filter: false
+    # hole_filling_filter_mode: ""
+    # enable_edge_noise_removal_filter: false
+    # enable_mgc_noise_removal_filter: false
+    # enable_lut_noise_removal_filter: false
+    # enable_enhanced_depth: false
+    # enhanced_depth_model_path: ""
+    # enhanced_depth_confidence_threshold: 51
+
+    # 12 深度 HDR 和序列筛选
+    # enable_hdr_merge: false
+    # hdr_merge_exposure_1: -1
+    # hdr_merge_gain_1: -1
+    # hdr_merge_exposure_2: -1
+    # hdr_merge_gain_2: -1
+    # enable_sequence_id_filter: false
+    # sequence_id_filter_id: -1
+
+    # 13 图像方向与畸变校正。变更后复核标定和 Vision 对齐。
+    # color_flip: false
+    # color_mirror: false
+    # color_rotation: -1
+    # enable_color_undistortion: false
+    # depth_flip: false
+    # depth_mirror: false
+    # depth_rotation: -1
+    # enable_depth_undistortion: false
+
+    # 14 标定与 TF。改名时同步核对坐标系和订阅话题。
+    # camera_name: "camera"
+    # publish_tf: true
+    # tf_publish_rate: 0.0
+    # enable_publish_extrinsic: false
+    # color_info_url: ""
+    # ir_info_url: ""
+    # camera_color_frame_id: "camera_color_frame"
+    # color_optical_frame_id: "camera_color_optical_frame"
+    # camera_depth_frame_id: "camera_depth_frame"
+    # depth_optical_frame_id: "camera_depth_optical_frame"
+
+    # 15 时钟与同步。保持同车时间基准，改动后核对 RGB-D 时间戳。
+    # time_domain: "global"
+    # timestamp_clock_type: ""
+    # enable_sync_host_time: true
+    # time_sync_period: 60.0
+    # intra_camera_sync_reference: "Middle"
+    # sync_mode: ""
+    # depth_delay_us: 0
+    # color_delay_us: 0
+    # trigger2image_delay_us: 0
+    # trigger_out_delay_us: 0
+    # trigger_out_enabled: true
+    # frames_per_trigger: 1
+    # software_trigger_enabled: true
+    # software_trigger_period: 33
+    # sync_io_voltage_level: -1
+    # enable_ptp_config: false
+    # enable_gmsl_trigger: false
+    # gmsl_trigger_fps: 3000
+
+    # 16 诊断及日志。持续记录帧时间或图像可能增加磁盘负载。
+    # log_level: "info"
+    # log_file_name: ""
+    # diagnostic_period: 0.0
+    # enable_heartbeat: false
+    # monitor_poll_interval_sec: -1
+    # enable_firmware_log: false
+    # show_fps_enable: false
+    # enable_frame_drop_log: false
+    # frame_timestamp_csv_file: ""
+    # max_save_images_count: 10
+    # enable_d2c_viewer: false
+    # depth_colorizer_mode: "none"
+
+    # 17 设备预设、JSON 配置及录制回放。实车不要同时指定录制和回放。
+    # device_preset: ""
+    # device_preset_version: ""
+    # preset_resolution_config: ""
+    # load_config_json_file_path: ""
+    # export_config_json_file_path: ""
+    # bag_filename: ""
+    # bag_loop: false
+    # bag_record_filename: ""
+    # bag_record_compression: true
+
+    # 18 相机 IMU，与底盘、雷达 IMU 分离。
+    # enable_sync_output_accel_gyro: false
+    # enable_accel: false
+    # accel_rate: ""
+    # accel_range: ""
+    # accel_qos: "default"
+    # enable_accel_data_correction: true
+    # linear_accel_cov: 0.0003
+    # enable_gyro: false
+    # gyro_rate: ""
+    # gyro_range: ""
+    # gyro_qos: "default"
+    # enable_gyro_data_correction: true
+    # angular_vel_cov: 0.02
+    # camera_accel_frame_id: "camera_accel_frame"
+    # accel_optical_frame_id: "camera_accel_optical_frame"
+    # camera_gyro_frame_id: "camera_gyro_frame"
+    # gyro_optical_frame_id: "camera_gyro_optical_frame"
+
+    # 红外扩展流，仅支持该流的设备使用。
+    # enable_ir: false
+    # ir_width: 0
+    # ir_height: 0
+    # ir_fps: 0
+    # ir_format: "Y16"
+    # ir_flip: false
+    # ir_mirror: false
+    # ir_rotation: -1
+    # enable_ir_undistortion: false
+    # ir_qos: "default"
+    # ir_qos_history: "default"
+    # ir_qos_depth: -1
+    # ir_camera_info_qos: "default"
+    # camera_ir_frame_id: "camera_ir_frame"
+    # ir_optical_frame_id: "camera_ir_optical_frame"
+
+    # 左红外扩展流，仅支持该流的设备使用。
+    # enable_left_ir: false
+    # left_ir_width: 0
+    # left_ir_height: 0
+    # left_ir_fps: 0
+    # left_ir_format: "Y16"
+    # left_ir_flip: false
+    # left_ir_mirror: false
+    # left_ir_rotation: -1
+    # enable_left_ir_undistortion: false
+    # left_ir_qos: "default"
+    # left_ir_qos_history: "default"
+    # left_ir_qos_depth: -1
+    # left_ir_camera_info_qos: "default"
+    # camera_left_ir_frame_id: "camera_left_ir_frame"
+    # left_ir_optical_frame_id: "camera_left_ir_optical_frame"
+    # left_ir_decimation_factor: 1
+    # enable_left_ir_sequence_id_filter: false
+    # left_ir_sequence_id_filter_id: -1
+
+    # 右红外扩展流，仅支持该流的设备使用。
+    # enable_right_ir: false
+    # right_ir_width: 0
+    # right_ir_height: 0
+    # right_ir_fps: 0
+    # right_ir_format: "Y16"
+    # right_ir_flip: false
+    # right_ir_mirror: false
+    # right_ir_rotation: -1
+    # enable_right_ir_undistortion: false
+    # right_ir_qos: "default"
+    # right_ir_qos_history: "default"
+    # right_ir_qos_depth: -1
+    # right_ir_camera_info_qos: "default"
+    # camera_right_ir_frame_id: "camera_right_ir_frame"
+    # right_ir_optical_frame_id: "camera_right_ir_optical_frame"
+    # right_ir_decimation_factor: 1
+    # enable_right_ir_sequence_id_filter: false
+    # right_ir_sequence_id_filter_id: -1
+
+    # 左彩色扩展流，仅支持该流的设备使用。
+    # enable_left_color: false
+    # left_color_width: 0
+    # left_color_height: 0
+    # left_color_fps: 0
+    # left_color_format: ""
+    # left_color_flip: false
+    # left_color_mirror: false
+    # left_color_rotation: -1
+    # enable_left_color_undistortion: false
+    # left_color_qos: "default"
+    # left_color_qos_history: "default"
+    # left_color_qos_depth: -1
+    # left_color_camera_info_qos: "default"
+    # camera_left_color_frame_id: "camera_left_color_frame"
+    # left_color_optical_frame_id: "camera_left_color_optical_frame"
+    # left_color_frame_queue_max_frames: 1
+    # enable_left_color_decimation_filter: false
+    # left_color_decimation_filter_scale: -1
+
+    # 右彩色扩展流，仅支持该流的设备使用。
+    # enable_right_color: false
+    # right_color_width: 0
+    # right_color_height: 0
+    # right_color_fps: 0
+    # right_color_format: ""
+    # right_color_flip: false
+    # right_color_mirror: false
+    # right_color_rotation: -1
+    # enable_right_color_undistortion: false
+    # right_color_qos: "default"
+    # right_color_qos_history: "default"
+    # right_color_qos_depth: -1
+    # right_color_camera_info_qos: "default"
+    # camera_right_color_frame_id: "camera_right_color_frame"
+    # right_color_optical_frame_id: "camera_right_color_optical_frame"
+    # right_color_frame_queue_max_frames: 1
+    # enable_right_color_decimation_filter: false
+    # right_color_decimation_filter_scale: -1
+
+    # 交替曝光与发射器配置，按设备工作模式选择。
+    # interleave_ae_mode: ""
+    # interleave_frame_enable: false
+    # interleave_skip_enable: false
+    # interleave_skip_index: -1
+    # hdr_index1_laser_control: -1
+    # hdr_index1_depth_exposure: -1
+    # hdr_index1_depth_gain: -1
+    # hdr_index1_ir_brightness: -1
+    # hdr_index1_ir_ae_max_exposure: -1
+    # hdr_index0_laser_control: -1
+    # hdr_index0_depth_exposure: -1
+    # hdr_index0_depth_gain: -1
+    # hdr_index0_ir_brightness: -1
+    # hdr_index0_ir_ae_max_exposure: -1
+    # laser_index1_laser_control: -1
+    # laser_index1_depth_exposure: -1
+    # laser_index1_depth_gain: -1
+    # laser_index1_ir_brightness: -1
+    # laser_index1_ir_ae_max_exposure: -1
+    # laser_index0_laser_control: -1
+    # laser_index0_depth_exposure: -1
+    # laser_index0_depth_gain: -1
+    # laser_index0_ir_brightness: -1
+    # laser_index0_ir_ae_max_exposure: -1
+
+    # 设备专属选项。USB 车型保持注释，另行确认固件支持和设备限制。
+    # enable_laser: true
+    # laser_energy_level: -1
+    # enable_ldp: true
+    # ldp_power_level: -1
+    # enable_fps_boost: false
+    # enable_lrm_obstacle_distance_publish: false
+    # lrm_obstacle_distance_publish_rate: 10.0
+    # device_type: "camera"
+
+    # 仅用于网络相机。强制 IP 选项可能改写设备网络，勿整段启用。
+    # enumerate_net_device: false
+    # net_device_ip: ""
+    # net_device_port: 0
+    # force_ip_enable: false
+    # force_ip_mac: ""
+    # force_ip_address: "192.168.1.10"
+    # force_ip_subnet_mask: "255.255.255.0"
+    # force_ip_gateway: "192.168.1.1"
