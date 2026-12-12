@@ -14,6 +14,7 @@
 #include <sys/file.h>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -166,7 +167,7 @@ public:
   void sent(Clock::time_point now)
   {
     writes_.emplace_back(cursor_++, now);
-    // 定时器按 5 ms 轮询。只需保留能跨过 CMD 看门狗和接收批次余量的一小段记录。
+    // 只需保留能跨过 CMD 看门狗和接收批次余量的一小段记录。
     if (writes_.size() > 128) {
       writes_.pop_front();
     }
@@ -377,14 +378,23 @@ Driver::Driver()
   tf_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
   const auto latest = rclcpp::QoS(1).reliable().durability_volatile();
   status_sub_ = create_subscription<Status>("/control/arbiter_status", latest,
-      [this](Status::ConstSharedPtr status) {status_ = std::move(status);});
+      [this](Status::ConstSharedPtr status) {
+        std::lock_guard lock(exchange_mutex_);
+        inbox_.status = std::move(status);
+      });
   command_sub_ = create_subscription<Twist>("/control/cmd_vel", latest,
-      [this](Twist::ConstSharedPtr command) {command_ = std::move(command);});
-  timer_ = create_wall_timer(5ms, [this] {poll();});
+      [this](Twist::ConstSharedPtr command) {
+        std::lock_guard lock(exchange_mutex_);
+        inbox_.command = std::move(command);
+      });
+  timer_ = create_wall_timer(5ms, [this] {run();});
+  serial_ = std::jthread([this](std::stop_token stop) {serial_loop(stop);});
 }
 
 Driver::~Driver()
 {
+  serial_.request_stop();
+  serial_.join();
   if (fd_ >= 0) {
     close(fd_);
   }
@@ -426,7 +436,7 @@ void Driver::reset_samples()
     sequence_journal_->forget_pending_frames();
   }
   state_sequence_.reset();
-  odometry_at_.reset();
+  discontinuity_ = true;
   state_at_ = {};
   command_.reset();
   was_permitted_ = false;
@@ -486,7 +496,7 @@ bool Driver::handle_state(const Frame & frame, Clock::time_point time)
   }
   if (state_sequence_ && static_cast<uint16_t>(frame.sequence - *state_sequence_) != 1) {
     missing_sequences_ += static_cast<uint16_t>(frame.sequence - *state_sequence_) - 1u;
-    odometry_at_.reset();
+    discontinuity_ = true;
   }
   state_sequence_ = frame.sequence;
   state_ = decode_state(frame);
@@ -531,13 +541,16 @@ Driver::Safety Driver::safety(Clock::time_point time, const rclcpp::Time & stamp
   return feedback;
 }
 
-void Driver::publish_motion(Clock::time_point time, const rclcpp::Time & stamp)
+void Driver::publish_motion(const Sample & sample)
 {
-  if (!generation_ || (*generation_ >> 32) != model_ || model_ == 0) {
-    return;
+  const auto & state = sample.state;
+  const auto & stamp = sample.stamp;
+  const auto time = sample.received;
+  if (!sample.continuous) {
+    odometry_at_.reset();
   }
-  if (drive_ && wheels_valid(state_)) {
-    const auto twist = drive_->forward({state_.left, state_.right});
+  if (drive_ && wheels_valid(state)) {
+    const auto twist = drive_->forward({state.left, state.right});
     if (odometry_at_ && time > *odometry_at_ && time - *odometry_at_ < state_timeout) {
       const auto dt = std::chrono::duration<double>(time - *odometry_at_).count();
       pose_ = odom_all_model::integrate_odometry(pose_, twist, dt);
@@ -571,10 +584,10 @@ void Driver::publish_motion(Clock::time_point time, const rclcpp::Time & stamp)
     odometry_at_.reset();
   }
 
-  const bool accel = acceleration_scale_ > 0 && bit(state_.measurement_valid, 2) &&
-    !bit(state_.fault_state & state_.fault_valid, 2);
-  const bool gyro = angular_scale_ > 0 && bit(state_.measurement_valid, 3) &&
-    !bit(state_.fault_state & state_.fault_valid, 3);
+  const bool accel = acceleration_scale_ > 0 && bit(state.measurement_valid, 2) &&
+    !bit(state.fault_state & state.fault_valid, 2);
+  const bool gyro = angular_scale_ > 0 && bit(state.measurement_valid, 3) &&
+    !bit(state.fault_state & state.fault_valid, 3);
   if (imu_frame_.empty() || (!accel && !gyro)) {
     return;
   }
@@ -590,15 +603,15 @@ void Driver::publish_motion(Clock::time_point time, const rclcpp::Time & stamp)
       target.z = raw[2] * scale;
     };
   if (accel) {
-    fill(imu.linear_acceleration, state_.acceleration, 9.80665 / acceleration_scale_);
+    fill(imu.linear_acceleration, state.acceleration, 9.80665 / acceleration_scale_);
   }
   if (gyro) {
-    fill(imu.angular_velocity, state_.gyro, std::numbers::pi / (180.0 * angular_scale_));
+    fill(imu.angular_velocity, state.gyro, std::numbers::pi / (180.0 * angular_scale_));
   }
   imu_pub_->publish(imu);
 }
 
-void Driver::publish_diagnostics(const Safety & feedback)
+diagnostic_msgs::msg::DiagnosticArray Driver::diagnostics(const Safety & feedback)
 {
   using Diagnostic = diagnostic_msgs::msg::DiagnosticStatus;
   Diagnostic diagnostic;
@@ -616,7 +629,14 @@ void Driver::publish_diagnostics(const Safety & feedback)
       diagnostic.values.push_back(std::move(item));
     };
   for (const auto & [name, count] : {
+      std::pair{"serial_command_frames_sent", commands_sent_},
       std::pair{"state_accepted_samples", accepted_states_},
+      std::pair{"state_decoded_frames", state_frames_},
+      std::pair{"batch_no_recent_predecessor", long_batches_},
+      std::pair{"batch_over_four", large_batches_},
+      std::pair{"batch_sequence_gap", gap_batches_},
+      std::pair{"batch_safety_change", changed_batches_},
+      std::pair{"motion_queue_overflow_events", queue_overflows_},
       std::pair{"state_missing_sequences", missing_sequences_},
       std::pair{"state_reject_sequence", rejected_sequence_},
       std::pair{"state_reject_no_heartbeat", rejected_no_heartbeat_},
@@ -633,6 +653,8 @@ void Driver::publish_diagnostics(const Safety & feedback)
     field(name, std::to_string(count));
   }
   field("max_fresh_state_interval_us_in_period", std::to_string(max_state_interval_us_));
+  field("max_io_interval_us_in_period", std::to_string(max_io_interval_us_));
+  max_io_interval_us_ = 0;
   max_state_interval_us_ = 0;
   if (feedback.board_online) {
     field("board_generation", std::to_string(*generation_));
@@ -655,7 +677,7 @@ void Driver::publish_diagnostics(const Safety & feedback)
   diagnostic_msgs::msg::DiagnosticArray array;
   array.header.stamp = feedback.stamp;
   array.status.push_back(std::move(diagnostic));
-  diagnostic_pub_->publish(array);
+  return array;
 }
 
 bool Driver::send(float forward, float yaw)
@@ -673,6 +695,7 @@ bool Driver::send(float forward, float yaw)
   const auto bytes = track_sdk::command(sequence, forward, yaw);
   const auto count = write(fd_, bytes.data(), bytes.size());
   if (count == static_cast<ssize_t>(bytes.size())) {
+    ++commands_sent_;
     if (sequence_journal_) {
       sequence_journal_->sent(Clock::now());
     } else {
@@ -746,8 +769,115 @@ void Driver::update_command(const Safety & feedback, const rclcpp::Time & stamp)
   }
 }
 
-void Driver::poll()
+void Driver::remember(std::optional<Safety> & event, const Safety & feedback)
 {
+  // Retain the most restrictive observation until the executor has seen it.
+  // A later good sample must not erase an intervening stop.
+  const auto priority = [](const Safety & value) {
+      if (value.emergency_stop) {return 4;}
+      if (value.chassis_fault) {return 3;}
+      if (!value.healthy) {return 2;}
+      return 1;
+    };
+  if (!event || priority(feedback) >= priority(*event)) {
+    event = feedback;
+  }
+}
+
+void Driver::receive(Clock::time_point time, const rclcpp::Time & stamp)
+{
+  std::array<uint8_t, 1024> bytes;
+  const auto count = read(fd_, bytes.data(), bytes.size());
+  if (count <= 0) {
+    if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+      disconnect();
+    }
+    return;
+  }
+  const auto before = state_at_;
+  size_t states = 0;
+  bool gap = false, changed = false;
+  for (const auto & frame : parser_.read(std::span(bytes).first(count), time, parse_rejects_)) {
+    if (frame.type == heartbeat_type) {
+      const auto previous = generation_;
+      handle_heartbeat(frame, time);
+      if (previous && previous != generation_) {
+        parser_ = {};
+        tcflush(fd_, TCIFLUSH);
+        return;
+      }
+      continue;
+    }
+    const auto previous = state_;
+    const auto sequence = state_sequence_;
+    if (!handle_state(frame, time)) {
+      continue;
+    }
+    ++state_frames_;
+    ++states;
+    state_stamp_ = stamp;
+    gap |= sequence && static_cast<uint16_t>(frame.sequence - *sequence) != 1;
+    changed |= states > 1 && !same_drive_safety(previous, state_);
+    const auto sample = safety(time, stamp);
+    if (sample.emergency_stop || sample.chassis_fault) {
+      remember(interruption_, sample);
+    }
+  }
+
+  // One USB read has one host timestamp. Never invent intra-burst sample times.
+  const bool saturated = count == static_cast<ssize_t>(bytes.size());
+  saturated_reads_ += saturated;
+  bool reject = saturated;
+  if (states > 1) {
+    discontinuity_ = true;
+    const bool late = before == Clock::time_point{} || time - before > short_batch_limit;
+    long_batches_ += late;
+    large_batches_ += states > 4;
+    gap_batches_ += gap;
+    changed_batches_ += changed;
+    reject |= late || states > 4 || gap || changed;
+    rejected_batches_ += reject;
+    retained_batches_ += !reject;
+  }
+  if (reject) {
+    reset_samples();
+    parser_ = {};
+    tcflush(fd_, TCIFLUSH);
+  }
+}
+
+void Driver::serial_loop(std::stop_token stop)
+{
+  auto last = Clock::now();
+  while (!stop.stop_requested() && rclcpp::ok()) {
+    // A negative fd is ignored by poll, including during the reconnect backoff.
+    pollfd port{fd_, POLLIN, 0};
+    const int result = ::poll(&port, 1, 5);
+    if (stop.stop_requested() || !rclcpp::ok()) {
+      return;
+    }
+    const auto time = Clock::now();
+    max_io_interval_us_ = std::max<int64_t>(max_io_interval_us_,
+      std::chrono::duration_cast<std::chrono::microseconds>(time - last).count());
+    last = time;
+    if ((result < 0 && errno != EINTR) || (port.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+      disconnect();
+    }
+    serial_step(result > 0 && (port.revents & POLLIN));
+  }
+}
+
+void Driver::serial_step(bool readable)
+{
+  {
+    std::lock_guard lock(exchange_mutex_);
+    if (inbox_.status) {
+      status_ = std::move(inbox_.status);
+    }
+    if (inbox_.command) {
+      command_ = std::move(inbox_.command);
+    }
+  }
   const auto time = Clock::now();
   const auto stamp = now();
   if (last_poll_stamp_ && stamp.nanoseconds() < last_poll_stamp_) {
@@ -763,97 +893,108 @@ void Driver::poll()
     ++heartbeat_timeouts_;
     disconnect();
   }
-  const bool state_expired = fd_ >= 0 && state_sequence_ && time - state_at_ >= state_timeout;
-  if (state_expired) {
+  const auto previous = state_at_;
+  if (fd_ >= 0 && state_sequence_ && time - state_at_ >= state_timeout) {
     ++state_timeouts_;
     reset_samples();
     parser_ = {};
     tcflush(fd_, TCIFLUSH);
-  }
-  const auto previous_state_at = state_at_;
-  if (fd_ >= 0 && !state_expired) {
-    pollfd ready{fd_, POLLIN, 0};
-    if (::poll(&ready, 1, 0) < 0 || (ready.revents & (POLLERR | POLLHUP | POLLNVAL))) {
-      disconnect();
-    } else {
-      std::array<uint8_t, 1024> bytes;
-      const auto count = read(fd_, bytes.data(), bytes.size());
-      if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-        disconnect();
-      } else {
-        auto frames = parser_.read(std::span(bytes).first(count > 0 ? count : 0), time,
-            parse_rejects_);
-        size_t states = 0;
-        bool stable_batch = previous_state_at != Clock::time_point{} &&
-          time - previous_state_at <= short_batch_limit;
-        for (const auto & frame : frames) {
-          if (frame.type == heartbeat_type) {
-            const auto previous = generation_;
-            handle_heartbeat(frame, time);
-            if (previous && previous != generation_) {
-              parser_ = {};
-              tcflush(fd_, TCIFLUSH);
-              break;
-            }
-          } else {
-            const auto previous = state_;
-            const auto sequence = state_sequence_;
-            if (handle_state(frame, time) && ++states > 1) {
-              stable_batch = stable_batch && sequence &&
-                static_cast<uint16_t>(frame.sequence - *sequence) == 1 &&
-                same_drive_safety(previous, state_);
-            }
-          }
-        }
-        if (states > 1) {
-          // Keep short and consistent status bursts without integrating across the queue.
-          odometry_at_.reset();
-        }
-        const bool reject_batch = states > 1 && (!stable_batch || states > 4);
-        const bool saturated = count == static_cast<ssize_t>(bytes.size());
-        rejected_batches_ += reject_batch;
-        saturated_reads_ += saturated;
-        if (reject_batch || saturated) {
-          reset_samples();
-          tcflush(fd_, TCIFLUSH);
-        } else if (states > 1) {
-          ++retained_batches_;
-        }
-      }
-    }
-  }
-  if (state_at_ != previous_state_at && state_at_ != Clock::time_point{}) {
-    state_stamp_ = stamp;
+  } else if (fd_ >= 0 && readable) {
+    receive(time, stamp);
   }
   auto feedback = safety(time, stamp);
+  const bool fresh_sample = feedback.state_fresh && state_at_ != previous;
   if (sequence_journal_ && generation_ && (*generation_ >> 32) == model_) {
-    if (feedback.state_fresh && state_at_ != previous_state_at) {
+    if (fresh_sample) {
       sequence_journal_->observe(*generation_, state_at_,
         bit(state_.fault_valid, 4) && !bit(state_.fault_state, 4));
     }
     feedback.healthy = sequence_journal_->prepare(*generation_, false) && feedback.healthy;
   }
-  if (feedback.state_fresh && state_at_ != previous_state_at) {
+  if (fresh_sample) {
     ++accepted_states_;
-    if (previous_state_at != Clock::time_point{} && time > previous_state_at) {
+    if (previous != Clock::time_point{} && time > previous) {
       const auto interval = std::chrono::duration_cast<std::chrono::microseconds>(
-        time - previous_state_at).count();
+        time - previous).count();
       max_state_interval_us_ = std::max(max_state_interval_us_, interval);
     }
   }
-  if (!feedback.state_fresh) {
-    odometry_at_.reset();
-  }
   if (fd_ >= 0) {
     update_command(feedback, stamp);
+    if (fd_ < 0) {
+      feedback = safety(time, stamp);
+    }
   }
-  if (feedback.state_fresh && state_at_ != previous_state_at) {
-    publish_motion(time, stamp);
+  if (!feedback.healthy || !feedback.automatic_mode || feedback.emergency_stop) {
+    remember(interruption_, feedback);
   }
-  safety_pub_->publish(feedback);
+  std::optional<diagnostic_msgs::msg::DiagnosticArray> diagnostic;
   if (time >= diagnostics_at_) {
     diagnostics_at_ = time + 1s;
-    publish_diagnostics(feedback);
+    diagnostic = diagnostics(feedback);
+  }
+  std::lock_guard lock(exchange_mutex_);
+  output_.feedback = feedback;
+  output_.received = state_at_;
+  if (diagnostic) {
+    output_.diagnostic = std::move(diagnostic);
+  }
+  if (interruption_) {
+    remember(output_.interruption, *interruption_);
+  }
+  interruption_.reset();
+  if (!feedback.state_fresh) {
+    output_.count = 0;
+    discontinuity_ = true;
+  } else if (fresh_sample && model_ != 0 && (*generation_ >> 32) == model_) {
+    if (output_.count == output_.samples.size()) {
+      ++queue_overflows_;
+      output_.count = 0;
+      discontinuity_ = true;
+    }
+    output_.samples[output_.count++] = {state_, state_at_, state_stamp_, !discontinuity_};
+    discontinuity_ = false;
+  }
+}
+
+void Driver::run()
+{
+  Output out;
+  {
+    std::lock_guard lock(exchange_mutex_);
+    out.feedback = output_.feedback;
+    out.received = output_.received;
+    out.interruption = std::exchange(output_.interruption, std::nullopt);
+    out.count = std::exchange(output_.count, 0);
+    std::copy_n(output_.samples.begin(), out.count, out.samples.begin());
+    out.diagnostic = std::exchange(output_.diagnostic, std::nullopt);
+  }
+  const auto time = Clock::now();
+  if (out.interruption && *out.interruption != out.feedback) {
+    safety_pub_->publish(*out.interruption);
+  }
+  if (!out.feedback.board_feedback ||
+    (out.feedback.state_fresh && time - out.received >= state_timeout))
+  {
+    // The producer may itself be delayed. Never refresh old evidence by republishing it.
+    out.feedback = Safety{};
+    out.feedback.board_feedback = true;
+    out.feedback.body_estop_config_known = physical_config_ >= 0;
+    out.feedback.body_estop_configured = physical_config_ == 1;
+    out.feedback.stamp = now();
+    out.count = 0;
+    odometry_at_.reset();
+  }
+  safety_pub_->publish(out.feedback);
+  for (size_t i = 0; i < out.count; ++i) {
+    if (Clock::now() - out.samples[i].received >= state_timeout) {
+      odometry_at_.reset();
+      continue;
+    }
+    publish_motion(out.samples[i]);
+  }
+  if (out.diagnostic) {
+    diagnostic_pub_->publish(*out.diagnostic);
   }
 }
 }

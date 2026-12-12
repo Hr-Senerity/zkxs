@@ -4,7 +4,7 @@
 
 当前设计由 STM32 执行运动学逆解，将 NX目标速度分配给左右履带。NX 的 `track_sdk` 用实测轮速做运动学正解。**TODO** 后续将正解移到 STM32，迁移前双方确认新的反馈协议及切换方式，运行时只保留一个正解来源。里程计积分及 `odom → base_link` 仍归 NX，若需调整另行确认。
 
-包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 D6 的车型码、轮速换算和 BMI088 量程。主动轮半径为 22 mm，履带中心距为 200 mm，独立车身急停适用性为未知。整车在[车型配置](../../launch/track_launch/robot_core/config/devices/track_sdk.yaml)中按本车板卡填写 `serial_device`。独立启动和隔离测试可通过 `config:=/absolute/path/to/track_sdk.yaml` 指定实车或伪串口配置。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
+包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 D6 的车型码、轮速换算和 BMI088 量程。主动轮半径为 22 mm，履带中心距为 200 mm。独立驱动和[整车入口](../../launch/track_launch/robot_core/config/devices/track_sdk.yaml)均按当前实车配置 `serial_device: "/dev/ttyACM0"` 和 `body_estop_configured: 0`。本车未安装独立车身急停，遥控器急停仍参与判定。换车时应复核设备与急停配置，已安装独立车身急停填 `1`，尚未确认填 `-1`。独立启动和隔离测试可通过 `config:=/absolute/path/to/track_sdk.yaml` 指定实车或伪串口配置。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
 
 | 输出接口 | 约定 |
 | --- | --- |
@@ -15,6 +15,16 @@
 | `/diagnostics` | 心跳、车型、STATE 健康，及有效性约束下的电池端 mV、电机电流原值、温度和故障。 |
 
 定位层 MOLA 负责 `map → odom`，车体描述包 `track_sensor_kit` 负责 `base_link → sensor` 的静态安装外参。 [TF 发布归属](../../localization/README.md#tf-发布归属)
+
+## 串口与 ROS 调度
+
+独立线程通过 `poll` 等待串口可读，最长等待 5 ms。它负责收发、组帧、心跳、序号、状态时效及指令校验。ROS 订阅只交接最新仲裁状态和指令。定时器每 5 ms 取走安全反馈与最多 16 个待处理样本，在锁外计算里程计并发布。没有新样本时不重复积分或发布里程计。串口超时和 ROS 发布延迟分别判断。
+
+同一次读取内逐帧解析，共用 NX 接收时间。短批次仅在距前次有效状态不超过 40 ms、最多 4 帧、连续且批内安全状态一致时保留最后一个样本，不跨该批积分。批内出现的急停不会被尾帧覆盖。断序、超时、队列溢出均中断积分。心跳不能代替 100 ms 的 STATE 时效检查。
+
+`/diagnostics` 分别报告解码帧数、保留样本数、批次拒收、前序过久或缺失、超过四帧、批内或入口断序、安全状态变化、读满、队列溢出及串口指令发送数。同一批可命中多个原因。每秒另报最大串口循环间隔和有效状态间隔，单位为微秒。
+
+隔离回归在无网络、无设备的容器内运行。加载构建环境后执行 `ROS_DOMAIN_ID=167 python3 model/drivers/track_sdk/test/serial_pty.py`，脚本自行建立伪串口。
 
 ## D6 指令序号续接
 
