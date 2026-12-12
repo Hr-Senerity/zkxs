@@ -53,7 +53,7 @@ COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
 
 core 主 launch 只待命。调试相机时，在 core 容器内加载 `/workspace/zkxs/install/robot_core/setup.bash` 后，运行 `ros2 launch track_launch orbbec.launch.py`。独立入口使用 V4L2，保留 `/camera` 命名空间。子进程退出时独立入口最多重试两次，每次间隔两秒。用 Ctrl+C 停止独立入口。验证恢复时，订阅彩色和深度话题确认收到新帧。 [相机启动参数](../../model/launch/track_launch/README.md)
 
-Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加载配置。两个容器从同一工作树启动时共用这份文件。若从不同检出目录启动，用同一个绝对目录设置 `ZKXS_FASTDDS_CONFIG_DIR`，该目录须包含 `profiles.xml`。已有容器首次接入挂载需重建一次。之后在宿主编辑 XML，重启相关 ROS 2 进程即可，无需重建容器或镜像。
+Fast DDS 在进程启动时从只读挂载的 `config/fastdds` 加载配置。正式部署的传输模式见下文。编辑已挂载的 XML 后重启相关 ROS 2 进程即可。切换传输模式需要按部署配置重建受影响的容器。
 
 ## USB 设备
 
@@ -116,6 +116,12 @@ docker compose --project-directory . -p zkxs \
   -f docker/vision/compose.yaml up -d
 ```
 
+## 部署时选择 Fast DDS 传输
+
+Jetson 正式部署默认使用 `ZKXS_DDS_MODE=mixed`，让 `robot_core` 与 `vision` 共用宿主 IPC、`/dev/shm` 和 SHM + UDPv4 配置。同机通信可使用 SHM，跨机 DDS 仍可使用 UDPv4。在 `docker/zkxs.env` 设置 `ZKXS_DDS_MODE=udp` 后执行完整部署，可切回 UDPv4。
+
+首次从含此改动的检出运行 `sudo bash scripts/deploy.sh --check`，再执行 `sudo bash scripts/deploy.sh` 安装运行脚本、Compose 覆盖及 XML。执行 `sudo bash scripts/start.sh` 将模式应用到两个服务。在维护窗口使用 `sudo bash scripts/start.sh` 应用安装后的配置，Compose 会重建受影响的容器。systemd 开机启动与 `scripts/start.sh --reload` 都读取此设置。若增量更新发现运行文件缺失或与工作区不一致，先执行完整部署。自定义 `ZKXS_FASTDDS_CONFIG_DIR` 时，该目录需包含相应的 `profiles.xml` 或 `shm/profiles.xml`。
+
 ## NX 实测
 
 L4T 36.4.3、Docker 27.5.1、Compose 2.32.4。复用在 NX 构建的 Jazzy ARM64 镜像。独立容器 `a9f7e233fe0627a4e3a7a78c9360d82c95ee9db7ec8a3f84d6640eda4c6e2e41` 的启动时间为 `2026-11-19T18:26:34.514086369Z`。宿主和容器共享相同网络命名空间及网卡列表。宿主通过回环地址直接访问容器监听端口。容器交互 PTY 和可写的私有 `/dev/shm` 可用。与 `vision` 的 host 覆盖合并通过 NX 原生 Compose 校验。
@@ -127,3 +133,9 @@ L4T 36.4.3、Docker 27.5.1、Compose 2.32.4。复用在 NX 构建的 Jazzy ARM64
 | 物理插回，18:29:13 UTC | 容器用宿主当前的 `/dev/video0` 和新的 `/dev/bus/usb/001/011` 恢复深度取帧与描述符读取。3 帧均含有效深度。 |
 
 各阶段容器 ID 和启动时间一致。NX 当时没有枚举出 `ttyUSB*` 或 `ttyACM*`，因此多串口并行、串口读写和 `/dev/robot-base` 的实物测试待有设备时完成。相机验证覆盖重新打开节点，长期运行的 ROS 2 相机驱动及需 USB 总线写权限的 SDK 需分别验证。
+
+混合 DDS 在部署预检、启动及重载前检查宿主 `/dev/shm`。每个参与者按 64 MiB 传输段加 4 MiB 管理开销估算，另留 64 MiB 公共余量。默认 16 个参与者共需 1152 MiB。增加传感器、导航或监视进程时，按峰值并发数调整 `ZKXS_DDS_SHM_PARTICIPANTS`。重复启动时仅抵扣本项目 Core、Vision 进程持锁的活动段已分配空间，检测到的活动段数量超过计划时按实际数量计算。无法核实归属时按剩余空间检查。空间不足时可设置 `ZKXS_DDS_MODE=udp` 并重跑部署预检。首次更新启动脚本和预检文件需完整部署，不能仅更新源码。
+
+在宿主机用 `python3 scripts/check-dds-host.py` 分别采集启动前、并发运行中和退出后的快照。
+`fastdds_shm` 统计当前版本的共享段文件、实际分配字节和宿主剩余容量。段文件可能残留或来自其他应用，
+不能直接作为在线参与者数。每段的元数据、端口和其他应用也占空间，预检预算只覆盖估算的载荷。

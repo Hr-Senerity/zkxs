@@ -1,3 +1,4 @@
+#include "output_pulse.hpp"
 #include "date_adapter/airy_imu_adapter.hpp"
 
 #include <algorithm>
@@ -205,7 +206,9 @@ private:
     }
 
     auto legacy_message = legacy_publisher_ ? std::make_unique<Imu>(*message) : nullptr;
+    const auto output_stamp = message->header.stamp;
     publisher_->publish(std::move(message));
+    pulse_.sent(output_stamp);
     if (legacy_message) {
       legacy_publisher_->publish(std::move(legacy_message));
     }
@@ -219,6 +222,7 @@ private:
   std::int64_t last_stamp_ = 0;
   OnSetParametersCallbackHandle::SharedPtr validate_parameters_;
   PostSetParametersCallbackHandle::SharedPtr commit_parameters_;
+  OutputPulse pulse_{*this};
   rclcpp::Publisher<Imu>::SharedPtr publisher_;
   rclcpp::Publisher<Imu>::SharedPtr legacy_publisher_;
   rclcpp::Subscription<Imu>::SharedPtr subscription_;

@@ -33,6 +33,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "manager/node_manager.hpp"
 
 #include <rs_driver/macro/version.hpp>
+#include <exception>
 #include <signal.h>
 
 #ifdef ROS_FOUND
@@ -125,9 +126,24 @@ int main(int argc, char** argv)
     return -1;
   }
 
-  std::shared_ptr<NodeManager> demo_ptr = std::make_shared<NodeManager>();
-  demo_ptr->init(config);
-  demo_ptr->start();
+  std::shared_ptr<NodeManager> demo_ptr;
+  try
+  {
+    demo_ptr = std::make_shared<NodeManager>();
+    demo_ptr->init(config);
+    demo_ptr->start();
+  }
+  catch (const std::exception& error)
+  {
+    RS_ERROR << "RSLidar startup failed (" << config_path << "): " << error.what() << RS_REND;
+    demo_ptr.reset();
+#ifdef ROS_FOUND
+    ros::shutdown();
+#elif ROS2_FOUND
+    rclcpp::shutdown();
+#endif
+    return 1;
+  }
 
   RS_MSG << "RoboSense-LiDAR-Driver is running....." << RS_REND;
 

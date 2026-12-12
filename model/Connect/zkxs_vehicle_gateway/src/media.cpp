@@ -286,6 +286,10 @@ Json VehicleMedia::profiles() const
   if (!impl_->enabled) {
     return Json::array();
   }
+  // Keep the legacy source ID. Resolve the same remap as retain() without creating a reader.
+  const auto topic = impl_->ros.get_node_topics_interface()->resolve_topic_name("/rslidar_points");
+  const auto kind = topic == "/rslidar_points_filtered" ? "filtered" :
+    topic == "/rslidar_points" ? "raw" : "custom";
   return Json::array({
     {{"stream_id","front_rgb"},{"source","front_camera"},{"stream","rgb"},{"encoding","jpeg"},
       {"profile","rgb_low"},{"max_fps",5},{"max_width_px",640},{"max_height_px",360},
@@ -294,6 +298,7 @@ Json VehicleMedia::profiles() const
       {"profile","depth_low"},{"max_fps",2},{"max_width_px",320},{"max_height_px",240},
       {"max_frame_bytes",bytes[1]}},
     {{"stream_id","airy_preview"},{"source","airy_raw"},{"stream","cloud"},{"encoding","xyz_i16le_zstd"},
+      {"source_topic",topic},{"source_kind",kind},
       {"profile","cloud_low"},{"max_fps",2},{"max_points",4096},{"max_frame_bytes",bytes[2]}}
   });
 }

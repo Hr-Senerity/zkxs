@@ -2,7 +2,9 @@ import json
 import os
 from pathlib import Path
 
-from ament_index_python.packages import get_package_share_path
+from ament_index_python.packages import (
+    PackageNotFoundError, get_package_prefix, get_package_share_path,
+)
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction,
@@ -11,6 +13,32 @@ from launch.actions import (
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 import yaml
+
+
+def fastdds_preload_environment(config_environment):
+    implementation = config_environment.get(
+        'RMW_IMPLEMENTATION', os.environ.get('RMW_IMPLEMENTATION', ''),
+    ) or 'rmw_fastrtps_cpp'
+    if implementation not in ('rmw_fastrtps_cpp', 'rmw_fastrtps_dynamic_cpp'):
+        return []
+    try:
+        library = Path(get_package_prefix(implementation)) / 'lib' / 'libfastrtps.so'
+    except PackageNotFoundError as exc:
+        raise RuntimeError(f'MOLA requires the Fast DDS RMW package: {implementation}') from exc
+    if not library.is_file() or not os.access(library, os.R_OK):
+        raise RuntimeError(f'MOLA cannot read the Fast DDS preload library: {library}')
+
+    # Initialize Fast DDS before mola-cli loads the BridgeROS2 plugin.
+    preload = config_environment.get('LD_PRELOAD', os.environ.get('LD_PRELOAD', ''))
+    entries = preload.replace(os.pathsep, ' ').split()
+    if library.name in entries:
+        entries = [str(library) if entry == library.name else entry for entry in entries]
+        entries = list(dict.fromkeys(entries))
+    elif str(library) in entries:
+        return []
+    else:
+        entries.append(str(library))
+    return [SetEnvironmentVariable('LD_PRELOAD', os.pathsep.join(entries))]
 
 
 def start_mola(context):
@@ -34,17 +62,18 @@ def start_mola(context):
     share = get_package_share_path('mola_lidar_odometry')
     arguments = {key: str(value) for key, value in config['launch_arguments'].items()}
     arguments.setdefault('mola_lo_pipeline', str(share / 'pipelines/lidar3d-gicp.yaml'))
+    config_environment = {key: str(value) for key, value in config['environment'].items()}
     environment = [
         SetEnvironmentVariable(
             'MOLA_LO_BLOCK_DESKEW_EARLY',
             str(Path(__file__).resolve().parents[2] / 'config/function/mola-navigation-deskew.yaml'),
         ),
     ] + [
-        SetEnvironmentVariable(key, str(value))
-        for key, value in config['environment'].items()
+        SetEnvironmentVariable(key, value) for key, value in config_environment.items()
     ]
     return [GroupAction([
         *environment,
+        *fastdds_preload_environment(config_environment),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 str(share / 'ros2-launchs/ros2-lidar-odometry.launch.py')),

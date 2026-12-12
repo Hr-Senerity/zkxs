@@ -22,7 +22,9 @@
 
 - `enable_map_management: true` 同时在网关和 `zkxs_task_executor` 中开启地图接口及编排。在同一 ROS 域启动 MOLA、`zkxs_mola_grid` 和 Nav2，将网关、任务执行器与栅格节点的 `map_root` 指向同一目录。任务执行器发布 `/task_executor/readiness` 和 `/task_executor/map_view`，网关转发地图作业并按绑定与栅格时间戳匹配预览。采用 `track_launch` 的全量代价地图发布配置，以便机器人静止时仍能核对两张代价地图的更新时间。载图成功后进入等待初始位姿，收到新扫描、融合位姿和同刻 TF 后才报告定位就绪。
 - 无先验图会话由负责启动建图的 ROS 节点声明。它在 `/localization/session_readiness` 发布 `zkxs_task_executor/msg/Readiness`，提供有效的 `LOCALIZATION_SESSION` 绑定、非空会话 ID，以及作为 `coordinate_epoch` 的 ROS 会话启动纳秒值。消息的 `stamp` 是每次状态发送的 ROS 时间。执行器要求状态持续更新，且预览和首存使用会话开始后发布的有效栅格。加载已保存地图后由执行器管理定位绑定。地图包上传、新建图会话及有图退无图没有 V1 接口。
-- `enable_media_preview: true` 启用媒体能力。默认读取 `/camera/color/image_raw`、`/camera/depth/image_raw`、`/rslidar_points`，相机输入可用 `rgb_preview_topic` 和 `depth_preview_topic` 覆盖。最后一个媒体订阅停止后释放对应 ROS 订阅。点云通过扫描时刻的 TF 转到 `base_link`，地图叠加使用同一时刻的变换。
+- `enable_media_preview: true` 启用媒体能力。相机默认读取 `/camera/color/image_raw`、`/camera/depth/image_raw`，可用 `rgb_preview_topic` 和 `depth_preview_topic` 覆盖。独立网关默认读取 `/rslidar_points`，Core 启动时将其重映射到 `/rslidar_points_filtered`，可用 `ZKXS_POINTCLOUD_PREVIEW_TOPIC` 覆盖。最后一个媒体订阅停止后释放对应 ROS 订阅。点云通过扫描时刻的 TF 转到 `base_link`，地图叠加使用同一时刻的变换。
+- 点云预览沿用 `stream_id=airy_preview` 和旧版媒体描述中的 `source=airy_raw` 标识。实际订阅话题见媒体描述和 WSS `subscribed.actual` 的 `source_topic`。`source_kind` 按话题名标为 `filtered`、`raw` 或 `custom`，不推断具体滤波参数。使用默认 Core 预览无需额外订阅管线内部原始点云。
+- 状态快照的 `health.lidar` 和 `health.lidar_detail` 来自 `/diagnostics` 中的 `zkxs/lidar_pipeline`。状态为 `STARTING`、`READY`、`EMPTY`（时间戳前进但连续至少三帧滤波点云为空）、`STALE`（断流或时间戳停滞）或 `NOT_READY`，尚未收到或超过 2 秒未更新时为 `UNKNOWN`。仅供显示，任务与控制授权仍由原有逻辑判断。
 
 ## 急停复位与任务恢复
 

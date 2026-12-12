@@ -15,6 +15,7 @@ find_package(yaml-cpp REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgcodecs imgproc)
 find_library(ZSTD_LIBRARY NAMES zstd REQUIRED)
@@ -40,7 +41,7 @@ add_dependencies(vehicle_gateway_node zkxs_pairing_build)
 target_compile_features(vehicle_gateway_node PRIVATE cxx_std_20)
 target_compile_options(vehicle_gateway_node PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(vehicle_gateway_node PRIVATE include)
-ament_target_dependencies(vehicle_gateway_node rclcpp rcl_interfaces orbbec_camera_msgs mola_msgs nav_msgs geometry_msgs sensor_msgs tf2_ros
+ament_target_dependencies(vehicle_gateway_node rclcpp rcl_interfaces orbbec_camera_msgs mola_msgs nav_msgs geometry_msgs sensor_msgs diagnostic_msgs tf2_ros
   zkxs_task_executor zkxs_velocity_arbiter zkxs_mola_grid)
 target_link_libraries(vehicle_gateway_node Boost::boost OpenSSL::SSL OpenSSL::Crypto
   SQLite::SQLite3 Threads::Threads nlohmann_json::nlohmann_json yaml-cpp ${OpenCV_LIBS} ${ZSTD_LIBRARY}

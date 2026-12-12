@@ -1,6 +1,9 @@
 #pragma once
 
+#include <chrono>
 #include <deque>
+#include <string>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <mutex>
 #include <optional>
 
@@ -50,6 +53,8 @@ public:
 
   struct State
   {
+    std::string lidar{"UNKNOWN"};
+    std::string lidar_detail;
     std::optional<Ready> ready;
     std::optional<Arbiter> arbiter;
     std::optional<Drive> drive;
@@ -88,6 +93,8 @@ public:
 private:
   std::mutex mutex_;
   State state_;
+  std::chrono::steady_clock::time_point lidar_received_{};
+  rclcpp::Subscription<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_;
   rclcpp::Subscription<Ready>::SharedPtr readiness_;
   rclcpp::Subscription<Arbiter>::SharedPtr arbiter_;
   rclcpp::Subscription<Drive>::SharedPtr drive_;
