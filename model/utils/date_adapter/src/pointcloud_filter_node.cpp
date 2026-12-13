@@ -66,6 +66,11 @@ public:
     // The standard parameter services and pipeline processing use the default callback group.
     const auto qos = rclcpp::SensorDataQoS();
     auto input_qos = qos;
+    const auto input_depth = declare_parameter<int>("topics.input_depth", 5, startup_only);
+    if (input_depth < 1 || input_depth > 100) {
+      throw std::invalid_argument("topics.input_depth must be in [1, 100]");
+    }
+    input_qos.keep_last(input_depth);
     publisher_ = create_publisher<sensor_msgs::msg::PointCloud2>(output, qos);
     if (declare_parameter("deskew.enabled", false, startup_only)) {
       deskew_ = std::make_unique<CloudDeskew>(*this, [this](PointCloud2::UniquePtr cloud) {

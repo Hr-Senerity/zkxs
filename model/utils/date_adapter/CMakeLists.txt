@@ -35,6 +35,9 @@ ament_export_dependencies(sensor_msgs)
 add_library(date_adapter_pointcloud_filter STATIC src/pointcloud_filter.cpp)
 set_target_properties(date_adapter_pointcloud_filter PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(date_adapter_pointcloud_filter PUBLIC cxx_std_20)
+# Keep debug builds unchanged. Do not enable fast-math: invalid points must be rejected.
+target_compile_options(date_adapter_pointcloud_filter PRIVATE
+  "$<$<AND:$<CONFIG:RelWithDebInfo>,$<CXX_COMPILER_ID:GNU,Clang>>:-O3>")
 target_include_directories(date_adapter_pointcloud_filter PUBLIC include)
 ament_target_dependencies(date_adapter_pointcloud_filter sensor_msgs)
 add_library(date_adapter_pointcloud_component SHARED src/pointcloud_filter_node.cpp src/cloud_deskew.cpp)

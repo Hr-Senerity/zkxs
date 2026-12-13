@@ -36,6 +36,85 @@
    }
    if (timestamp_csv_logger_ && timestamp_csv_logger_->imageEnabled()) {
      const auto frame_set_arrival_system_us = getSystemNowUs();
+@@ -7511,7 +7518,15 @@
+   if (image.empty() || image.cols != width || image.rows != height) {
+     image.create(height, width, image_format_[stream_index]);
+   }
+-  if (isColorFrameDecodeRequired(frame) && (has_image_subscriber || save_images_[stream_index])) {
++  // Synchronous views only. The published message must own all its pixels.
++  const bool plain_depth = stream_index == DEPTH && frame->getFormat() == OB_FORMAT_Y16 &&
++      colorizer_mode_ == "none" && !save_images_[stream_index] && image.type() == CV_16UC1 &&
++      unit_step_size_[stream_index] == sizeof(uint16_t) &&
++      video_frame->getDataSize() == static_cast<size_t>(width) * height * sizeof(uint16_t);
++  cv::Mat view;
++  if (plain_depth) {
++    view = cv::Mat(height, width, CV_16UC1, video_frame->getData());
++  } else if (isColorFrameDecodeRequired(frame) && (has_image_subscriber || save_images_[stream_index])) {
+     if (frame->getType() == OB_FRAME_COLOR && !is_color_frame_decoded_) {
+       RCLCPP_ERROR(logger_, "color frame is not decoded");
+       record_image_publish_skipped();
+@@ -7528,7 +7543,11 @@
+       return;
+     }
+     if (frame->getType() == OB_FRAME_COLOR) {
+-      memcpy(image.data, rgb_buffer_, video_frame->getWidth() * video_frame->getHeight() * 3);
++      if (stream_index == COLOR && image.type() == CV_8UC3 && !save_images_[stream_index]) {
++        view = cv::Mat(height, width, CV_8UC3, rgb_buffer_);
++      } else {
++        memcpy(image.data, rgb_buffer_, video_frame->getWidth() * video_frame->getHeight() * 3);
++      }
+     } else if (frame->getType() == OB_FRAME_COLOR_LEFT) {
+       memcpy(image.data, rgb_buffer_left_, video_frame->getWidth() * video_frame->getHeight() * 3);
+     } else if (frame->getType() == OB_FRAME_COLOR_RIGHT) {
+@@ -7543,10 +7562,10 @@
+   publishMetadata(frame, stream_index, camera_info.header);
+
+   cv::Mat raw_image = image;
+-  cv::Mat image_to_publish = image;
++  cv::Mat image_to_publish = view.empty() ? image : view;
+   std::string image_encoding = encoding_[stream_index];
+   uint32_t image_step = width * unit_step_size_[stream_index];
+-  if (stream_index == DEPTH) {
++  if (stream_index == DEPTH && !plain_depth) {
+     auto depth_scale = video_frame->as<ob::DepthFrame>()->getValueScale();
+     image = image * depth_scale;
+     image_to_publish = image;
+@@ -7566,14 +7585,32 @@
+   CHECK(image_publishers_.count(stream_index) > 0);
+   if (has_raw_image_subscriber || has_image_transport_subscriber || save_images_[stream_index]) {
+     sensor_msgs::msg::Image::UniquePtr image_msg(new sensor_msgs::msg::Image());
+-    cv_bridge::CvImage(std_msgs::msg::Header(), image_encoding, image_to_publish)
+-        .toImageMsg(*image_msg);
++    if (plain_depth) {
++      const auto scale = video_frame->as<ob::DepthFrame>()->getValueScale();
++      image_msg->width = width;
++      image_msg->height = height;
++      image_msg->encoding = image_encoding;
++      const size_t bytes = static_cast<size_t>(height) * image_step;
++      if (scale == 1.0f) {
++        image_msg->data.assign(view.data, view.data + bytes);
++      } else {
++        image_msg->data.resize(bytes);
++        cv::Mat target(height, width, CV_16UC1, image_msg->data.data());
++        view.convertTo(target, CV_16UC1, scale);
++      }
++    } else {
++      cv_bridge::CvImage(std_msgs::msg::Header(), image_encoding, image_to_publish)
++          .toImageMsg(*image_msg);
++    }
+     CHECK_NOTNULL(image_msg.get());
+     image_msg->header.stamp = timestamp;
+     image_msg->is_bigendian = false;
+     image_msg->step = image_step;
+     image_msg->header.frame_id = frame_id;
+-    saveImageToFile(stream_index, raw_image, image_to_publish, *image_msg, frame);
++    // A save request arriving during the fast path starts on the next frame.
++    if (view.empty()) {
++      saveImageToFile(stream_index, raw_image, image_to_publish, *image_msg, frame);
++    }
+     if (!has_raw_image_subscriber && !has_image_transport_subscriber) {
+       record_image_publish_skipped();
+       return;
 --- a/orbbec_camera/src/ros_service.cpp
 +++ b/orbbec_camera/src/ros_service.cpp
 @@ -17,6 +17,8 @@

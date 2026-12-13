@@ -26,7 +26,7 @@ launch_vision() {
     printf 'vision:\n  allowed_features: %s\n' "${P0_TEST_IDS:-[1, 2]}" \
         > "$trial/share/track_launch/vision/config/capabilities.yaml"
     export AMENT_PREFIX_PATH="$trial:$AMENT_PREFIX_PATH"
-    exec ros2 launch "$trial/share/track_launch/vision/vision.launch.py"
+    exec ros2 launch "$trial/share/track_launch/vision/vision.launch.py" "color_input:=${P2_COLOR_INPUT:-raw}"
 }
 
 launch_arbiter() {

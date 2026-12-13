@@ -117,6 +117,8 @@ private:
   std::mutex exchange_mutex_;
   Inbox inbox_;
   Output output_;
+  std::optional<Safety> last_normal_;
+  Clock::time_point last_received_{};
 
   // ROS executor only.
   std::optional<Clock::time_point> odometry_at_;

@@ -20,6 +20,7 @@ pointcloud_filter:
   ros__parameters:
     topics:
       input_cloud: /rslidar_points
+      input_depth: 2  # Best effort, keep two raw scans; deskew uses one.
       output_cloud: /rslidar_points_filtered
     # MOLA uses the retained per-point timestamps to deskew once.
     deskew:
@@ -42,14 +43,14 @@ pointcloud_filter:
         drop_non_increasing: true
     # Inclusive bounds, in meters and in the input cloud frame.
     box_filter:
-      enabled: false
-      mode: keep_inside  # keep_inside or exclude_inside.
-      min_x_m: -1.0
-      max_x_m: 1.0
-      min_y_m: -1.0
-      max_y_m: 1.0
-      min_z_m: -1.0
-      max_z_m: 1.0
+      enabled: true
+      mode: exclude_inside  # Track body in rslidar: +X rear, +Y right, +Z up.
+      min_x_m: -0.29
+      max_x_m: 0.31
+      min_y_m: -0.20
+      max_y_m: 0.20
+      min_z_m: -0.34
+      max_z_m: 0.05
     voxel_filter:
       enabled: true
-      leaf_size_m: 0.08
+      leaf_size_m: 0.05

@@ -4,6 +4,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
@@ -30,6 +31,7 @@ public:
 private:
   using Clock = std::chrono::steady_clock;
   using Image = sensor_msgs::msg::Image;
+  using Jpeg = sensor_msgs::msg::CompressedImage;
   using Info = sensor_msgs::msg::CameraInfo;
   using Command = zkxs_task_executor::msg::VisionCommand;
   using Endpoint = zkxs_task_executor::msg::VisionEndpoint;
@@ -40,6 +42,7 @@ private:
   struct Job
   {
     Image::ConstSharedPtr color, depth;
+    Jpeg::ConstSharedPtr jpeg;
     Camera camera;
     Mount mount;
     Feature feature;
@@ -78,7 +81,9 @@ private:
   Clock::time_point command_received_{}, arbiter_received_{}, auth_received_{}, color_received_{};
   Arbiter arbiter_;
   Authorization authorization_;
+  const std::string color_input_;
   Image::ConstSharedPtr color_;
+  Jpeg::ConstSharedPtr jpeg_;
   std::deque<Image::ConstSharedPtr> depth_;
   std::deque<Info::ConstSharedPtr> info_;
   Tracker tracker_;
@@ -89,6 +94,7 @@ private:
   rclcpp::Subscription<Arbiter>::SharedPtr arbiter_sub_;
   rclcpp::Subscription<Authorization>::SharedPtr auth_sub_;
   rclcpp::Subscription<Image>::SharedPtr color_sub_, depth_sub_;
+  rclcpp::Subscription<Jpeg>::SharedPtr jpeg_sub_;
   rclcpp::Subscription<Info>::SharedPtr info_sub_;
   rclcpp::Publisher<Endpoint>::SharedPtr endpoint_pub_;
   rclcpp::Publisher<Twist>::SharedPtr velocity_pub_;

@@ -1,4 +1,5 @@
 #include "zkxs_vision_control/vision_node.hpp"
+#include "zkxs_vision_control/jpeg_gray.hpp"
 
 #include <cv_bridge/cv_bridge.hpp>
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
@@ -35,7 +36,7 @@ bool fresh(int64_t now, int64_t stamp, int64_t timeout)
   return stamp > 0 && now - stamp >= -25000000 && now - stamp < timeout;
 }
 
-bool aligned(const sensor_msgs::msg::Image & depth, const sensor_msgs::msg::Image & color)
+bool aligned(const sensor_msgs::msg::Image & depth, const sensor_msgs::msg::CameraInfo & color)
 {
   return depth.header.frame_id == color.header.frame_id && depth.width == color.width &&
     depth.height == color.height && (depth.encoding == "16UC1" || depth.encoding == "32FC1");
@@ -49,8 +50,12 @@ VisionNode::VisionNode()
   qr_side_(declare_parameter("qr_side_m", -1.0, startup_only())),
   tag_distance_(declare_parameter("apriltag_stop_m", -1.0, startup_only())),
   qr_distance_(declare_parameter("qr_follow_m", -1.0, startup_only())),
+  color_input_(declare_parameter<std::string>("color_input", "raw", startup_only())),
   tf_(get_clock()), listener_(tf_)
 {
+  if (color_input_ != "raw" && color_input_ != "mjpg") {
+    throw std::invalid_argument("color_input must be raw or mjpg");
+  }
   if (vehicle_.empty()) {
     throw std::invalid_argument("Empty Vision vehicle ID");
   }
@@ -115,15 +120,28 @@ VisionNode::VisionNode()
 void VisionNode::start_camera()
 {
   const auto sensor_qos = rclcpp::SensorDataQoS().keep_last(2);
-  color_sub_ = create_subscription<Image>(
-    "/camera/color/image_raw", sensor_qos, [this](Image::ConstSharedPtr value) {
-      if (fresh(now().nanoseconds(), ns(value->header.stamp), frame_age) &&
-        (!color_ || ns(value->header.stamp) > ns(color_->header.stamp)))
-      {
-        color_ = std::move(value);
-        color_received_ = Clock::now();
-      }
-    });
+  // Exactly one color reader. Never subscribe to raw just to learn the JPEG dimensions.
+  if (color_input_ == "mjpg") {
+    jpeg_sub_ = create_subscription<Jpeg>(
+      "/camera/color/image_raw/compressed", sensor_qos, [this](Jpeg::ConstSharedPtr value) {
+        if (value->format == "jpeg" && fresh(now().nanoseconds(), ns(value->header.stamp), frame_age) &&
+          (!jpeg_ || ns(value->header.stamp) > ns(jpeg_->header.stamp)))
+        {
+          jpeg_ = std::move(value);
+          color_received_ = Clock::now();
+        }
+      });
+  } else {
+    color_sub_ = create_subscription<Image>(
+      "/camera/color/image_raw", sensor_qos, [this](Image::ConstSharedPtr value) {
+        if (fresh(now().nanoseconds(), ns(value->header.stamp), frame_age) &&
+          (!color_ || ns(value->header.stamp) > ns(color_->header.stamp)))
+        {
+          color_ = std::move(value);
+          color_received_ = Clock::now();
+        }
+      });
+  }
   depth_sub_ = create_subscription<Image>(
     "/camera/depth/image_raw", sensor_qos, [this](Image::ConstSharedPtr value) {
       depth_.push_back(std::move(value));
@@ -143,6 +161,8 @@ void VisionNode::start_camera()
 void VisionNode::stop_camera()
 {
   color_sub_.reset();
+  jpeg_sub_.reset();
+  jpeg_.reset();
   depth_sub_.reset();
   info_sub_.reset();
   color_.reset();
@@ -239,21 +259,23 @@ bool VisionNode::armed(int64_t now_ros, Clock::time_point now_steady)
 
 void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
 {
-  if (!color_) {
+  if (!color_ && !jpeg_) {
     return;
   }
-  const auto stamp = ns(color_->header.stamp);
+  const auto & header = jpeg_ ? jpeg_->header : color_->header;
+  const auto stamp = ns(header.stamp);
   if (stamp <= std::max({arm_stamp_, last_sent_, submitted_}) || !fresh(now_ros, stamp, frame_age)) {
     return;
   }
-  const auto frame = color_->header.frame_id;
-  if (frame.empty() || color_->width > 4096 || color_->height > 4096) {
+  const auto & frame = header.frame_id;
+  if (frame.empty()) {
     return;
   }
   const auto reverse_info = info_ | std::views::reverse;
   const auto calibration = std::ranges::find_if(reverse_info, [&](const auto & value) {
       return ns(value->header.stamp) == stamp && value->header.frame_id == frame &&
-             value->width == color_->width && value->height == color_->height;
+             value->width > 0 && value->height > 0 && value->width <= 4096 && value->height <= 4096 &&
+             (!color_ || (value->width == color_->width && value->height == color_->height));
     });
   if (calibration == reverse_info.end()) {
     return;
@@ -270,7 +292,7 @@ void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
   auto minimum = int64_t{30000001};
   for (const auto & candidate : depth_) {
     const auto difference = std::abs(ns(candidate->header.stamp) - stamp);
-    if (difference < minimum && aligned(*candidate, *color_)) {
+    if (difference < minimum && aligned(*candidate, c)) {
       minimum = difference;
       matched = candidate;
     }
@@ -280,7 +302,7 @@ void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
   }
   geometry_msgs::msg::TransformStamped transform;
   try {
-    transform = tf_.lookupTransform("base_link", frame, rclcpp::Time(color_->header.stamp));
+    transform = tf_.lookupTransform("base_link", frame, rclcpp::Time(header.stamp));
   } catch (const tf2::TransformException &) {
     return;
   }
@@ -303,7 +325,7 @@ void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
   submitted_ = stamp;
   {
     std::scoped_lock lock(mutex_);
-    job_ = Job{color_, matched, std::move(camera), mount, feature_, side, stamp, revision_};
+    job_ = Job{color_, matched, jpeg_, std::move(camera), mount, feature_, side, stamp, revision_};
   }
   pending_.notify_one();
 }
@@ -321,7 +343,20 @@ void VisionNode::work(std::stop_token stop)
     lock.unlock();
     Result result{job.camera, job.mount, job.stamp, job.revision, {}};
     try {
-      const auto mono = cv_bridge::toCvShare(job.color, "mono8");
+      if (!fresh(now().nanoseconds(), job.stamp, frame_age)) {
+        continue;
+      }
+      cv_bridge::CvImageConstPtr raw;
+      cv::Mat mono;
+      if (job.jpeg) {
+        mono = decode_gray_jpeg(job.jpeg->data, job.camera.size);
+      } else {
+        raw = cv_bridge::toCvShare(job.color, "mono8");
+        mono = raw->image;
+      }
+      if (mono.empty() || !fresh(now().nanoseconds(), job.stamp, frame_age)) {
+        continue;
+      }
       std::optional<Depth> depth;
       if (job.depth) {
         try {
@@ -332,7 +367,7 @@ void VisionNode::work(std::stop_token stop)
           // Invalid depth leaves the independent PnP path available.
         }
       }
-      for (auto & observed : detector.detect(job.feature, mono->image)) {
+      for (auto & observed : detector.detect(job.feature, mono)) {
         const auto geometry = estimate_marker(
           observed.corners, job.camera, job.stamp, job.side, depth, job.mount);
         result.observations.push_back({std::move(observed), geometry});

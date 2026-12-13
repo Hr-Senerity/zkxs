@@ -38,27 +38,26 @@
     # depth_precision: ""
 
     # 04 深度去噪。两个开关分别对应 SDK 软件与硬件去噪属性。
-    # 仅关闭软件去噪时，单独启用 enable_noise_removal_filter 并设为 false。
     # 重启后检查 /camera/depth_filters/status，恢复时显式写回原值并核对。
-    # enable_noise_removal_filter: true
+    enable_noise_removal_filter: false
     # noise_removal_filter_min_diff: -1
     # noise_removal_filter_max_size: -1
-    # enable_hardware_noise_removal_filter: true
+    enable_hardware_noise_removal_filter: true
     # hardware_noise_removal_filter_threshold: -1.0
-    # enable_false_positive_filter: false
+    enable_false_positive_filter: false
 
     # 05 话题 QoS。default 沿用驱动策略，SENSOR_DATA 为传感器配置。
     # 彩色原图和原生 MJPG 共用 color_qos。history 可选 KEEP_LAST，depth 为正整数或 -1（沿用配置）。
-    # 启用 SENSOR_DATA 前核查所有读者，要求 Reliable 的订阅端不能匹配 Best Effort 发布端。
-    color_qos: "default"
-    color_qos_history: "default"
-    color_qos_depth: -1
+    # 图像用 Best Effort 保留最近 2 帧，点云沿用 SENSOR_DATA 队列。读者须兼容 Best Effort。
+    color_qos: "SENSOR_DATA"
+    color_qos_history: "KEEP_LAST"
+    color_qos_depth: 2
     color_camera_info_qos: "default"
-    depth_qos: "default"
-    depth_qos_history: "default"
-    depth_qos_depth: -1
+    depth_qos: "SENSOR_DATA"
+    depth_qos_history: "KEEP_LAST"
+    depth_qos_depth: 2
     depth_camera_info_qos: "default"
-    point_cloud_qos: "default"
+    point_cloud_qos: "SENSOR_DATA"
 
     # 06 相机点云。彩色点云依赖 RGB 和深度配准。
     enable_point_cloud: true

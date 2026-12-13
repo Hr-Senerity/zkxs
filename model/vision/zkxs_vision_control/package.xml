@@ -14,6 +14,7 @@
   <depend>tf2_ros</depend>
   <depend>zkxs_task_executor</depend>
   <depend>zkxs_velocity_arbiter</depend>
+  <depend>libjpeg-dev</depend>
   <depend>libopencv-dev</depend>
   <depend>libapriltag-dev</depend>
   <depend>libzxing-dev</depend>

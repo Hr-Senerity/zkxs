@@ -1031,7 +1031,19 @@ void Driver::run()
     out.count = 0;
     odometry_at_.reset();
   }
-  safety_pub_->publish(out.feedback);
+  // Compare both clocks: a new serial frame may share a paused ROS timestamp.
+  // Never coalesce an interruption, an abnormal report or its first recovery.
+  const bool normal = out.feedback.healthy && out.feedback.automatic_mode &&
+    !out.feedback.emergency_stop && !out.interruption;
+  if (!normal || !last_normal_ || last_received_ != out.received || *last_normal_ != out.feedback) {
+    safety_pub_->publish(out.feedback);
+    if (normal) {
+      last_normal_ = out.feedback;
+      last_received_ = out.received;
+    } else {
+      last_normal_.reset();
+    }
+  }
   // Integrate continuous serial samples using their original receive times.
   // If the executor fell behind, catch up locally and publish just the latest
   // fresh pose. Never re-stamp history or feed it back into the safety path.
