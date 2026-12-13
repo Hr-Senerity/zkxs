@@ -4,7 +4,7 @@
 
 当前设计由 STM32 执行运动学逆解，将 NX目标速度分配给左右履带。NX 的 `track_sdk` 用实测轮速做运动学正解。**TODO** 后续将正解移到 STM32，迁移前双方确认新的反馈协议及切换方式，运行时只保留一个正解来源。里程计积分及 `odom → base_link` 仍归 NX，若需调整另行确认。
 
-包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 D6 的车型码、轮速换算和 BMI088 量程。主动轮半径为 22 mm，实测履带中心距为 335 mm。独立驱动和[整车入口](../../launch/track_launch/robot_core/config/devices/track_sdk.yaml)均按当前实车配置 `serial_device: "/dev/ttyACM0"` 和 `body_estop_configured: 0`。本车未安装独立车身急停，遥控器急停仍参与判定。换车时应复核设备与急停配置，已安装独立车身急停填 `1`，尚未确认填 `-1`。独立启动和隔离测试可通过 `config:=/absolute/path/to/track_sdk.yaml` 指定实车或伪串口配置。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
+包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 D6 的车型码、轮速换算和 BMI088 量程。主动轮半径为 22 mm。两份配置均使用左右转数据反算的等效轮距 403 mm，供里程计正解和导航轮速上限校验使用。该值受履带滑移和地面条件影响，机械中心距应单独测量。独立驱动和[整车入口](../../launch/track_launch/robot_core/config/devices/track_sdk.yaml)均按当前实车配置 `serial_device: "/dev/ttyACM0"` 和 `body_estop_configured: 0`。本车未安装独立车身急停，遥控器急停仍参与判定。换车时应复核设备与急停配置，已安装独立车身急停填 `1`，尚未确认填 `-1`。独立启动和隔离测试可通过 `config:=/absolute/path/to/track_sdk.yaml` 指定实车或伪串口配置。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
 
 | 输出接口 | 约定 |
 | --- | --- |
