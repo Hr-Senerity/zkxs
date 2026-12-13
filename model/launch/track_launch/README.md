@@ -9,6 +9,21 @@ Otherwise it supervises the gateway, Task and velocity arbiter. Optional
 `robot_core/config/function/{gateway,task_executor,velocity_arbiter}.yaml`
 files override package defaults before deployment identity, path and binding settings.
 
+## Launch ownership
+
+Run the supported launch entries in the deployed role container. Each logical
+instance is exclusive within that container for a vehicle and ROS domain.
+The manual and Task entries for MOLA, Grid and Nav2 take the same nonblocking
+lock before starting children, including during DDS discovery. A conflicting
+launch exits without stopping or adopting the existing instance. Stop the
+original launcher and wait for its children before retrying. After a killed
+business launcher, a surviving child is identified by PID and start time
+for the deployment user. Do not delete lock files to recover.
+
+Direct executable invocations and other containers with independent /tmp
+are outside this launch guard. Use the normal role user and rebuild both
+roles after upgrading the launch helper.
+
 ## Core devices
 
 [Startup policy](robot_core/config/startup.yaml) accepts `auto`, `manual`, or

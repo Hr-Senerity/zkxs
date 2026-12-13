@@ -51,6 +51,9 @@ def start_adapters(context):
     owner = getattr(context, '_zkxs_lidar', None)
     if owner is None:
         Owner('lidar')  # Standalone replay excludes the hardware pipeline.
+    Owner('airy_imu_adapter')
+    if owner or LaunchConfiguration('start_filter').perform(context) == 'true':
+        Owner('pointcloud_filter')
     actions = supervised_adapter('airy_imu_adapter_buffered', 'airy_imu_adapter', params, topic, owner)
     if LaunchConfiguration('start_filter').perform(context) == 'true':
         actions.extend(supervised_adapter('pointcloud_filter_node', 'pointcloud_filter', params, topic, owner))

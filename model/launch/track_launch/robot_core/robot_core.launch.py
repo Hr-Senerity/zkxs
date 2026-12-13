@@ -12,7 +12,7 @@ from launch.actions import (
     RegisterEventHandler,
 )
 from launch.event_handlers import OnProcessExit, OnShutdown
-from zkxs_device_launch import policies, lidar_detail
+from zkxs_device_launch import claim, policies, lidar_detail
 from launch_ros.actions import Node
 from launch_ros.ros_adapters import get_ros_node
 
@@ -99,6 +99,8 @@ def generate_launch_description():
     critical = [gateway, executor, arbiter]
     actions = [RegisterEventHandler(OnProcessExit(target_action=node, on_exit=critical_exit))
                for node in critical]
+    actions.extend(OpaqueFunction(function=claim, args=[name])
+                   for name in ('gateway', 'task_executor', 'velocity_arbiter'))
     actions.extend(warnings)
     actions.extend(critical)
     started = monotonic()

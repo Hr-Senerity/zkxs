@@ -14,6 +14,10 @@ import yaml
 DEVICES = ('track_drive', 'lidar', 'orbbec', 'sensor_kit')
 
 
+SERVICES = ('gateway', 'task_executor', 'velocity_arbiter', 'vision',
+            'mola', 'mola_grid', 'navigation', 'pointcloud_filter', 'airy_imu_adapter')
+
+
 class StrictLoader(yaml.SafeLoader):
     def construct_mapping(self, node, deep=False):
         result = super().construct_mapping(node, deep)
@@ -44,13 +48,16 @@ def enabled(path, name):
 
 def lock_path(device):
     vehicle = os.environ.get('ZKXS_VEHICLE_ID', 'standalone')
-    if device not in DEVICES or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', vehicle):
+    domain = os.environ.get('ROS_DOMAIN_ID', '0')
+    if not re.fullmatch(r'[0-9]{1,3}', domain) or int(domain) > 232:
+        raise ValueError('Invalid ROS_DOMAIN_ID')
+    if device not in DEVICES + SERVICES or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', vehicle):
         raise ValueError('Invalid device or vehicle id')
     folder = Path('/tmp') / f'zkxs-devices-{os.getuid()}'
     folder.mkdir(mode=0o700, exist_ok=True)
     if folder.is_symlink() or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
         raise RuntimeError(f'Unsafe device lock directory {folder}')
-    return folder / f'{vehicle}.{device}.lock'
+    return folder / f'{vehicle}.{int(domain)}.{device}.lock'
 
 
 class Owner:
@@ -70,7 +77,8 @@ class Owner:
             fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             self.file.close()
-            raise RuntimeError(f'{device} already running or shutting down') from None
+            raise RuntimeError(
+                f'{device} already running or shutting down ({self.path.stem})') from None
         self.guard = Lock()
         self.failed = False
         # OnShutdown runs before children drain. Retain ownership until launch exits.
@@ -100,6 +108,40 @@ class Owner:
 def claim(context, device):
     Owner(device)
     return []
+
+
+def _live_start(pid):
+    # Field 22 distinguishes a surviving child from a recycled PID.
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    return None if fields[0] in ('Z', 'X') else fields[19]
+
+
+def claim_group(context, device):
+    """Guard an entire business launch, including children left by a killed launcher."""
+    from launch.actions import RegisterEventHandler
+    from launch.event_handlers import OnProcessStart
+
+    owner = Owner(device)
+    record = owner.path.with_suffix('.children')
+    if record.exists():
+        for pid, start in json.loads(record.read_text()):
+            if start == _live_start(pid):
+                raise RuntimeError(f'{device} still has a running child (pid {pid})')
+    children = []
+
+    def remember(event, _context):
+        start = _live_start(event.pid)
+        if start is not None:
+            children.append((event.pid, start))
+            temp = record.with_suffix('.new')
+            temp.write_text(json.dumps(children))
+            temp.replace(record)
+        return []
+
+    return [RegisterEventHandler(OnProcessStart(on_start=remember))]
 
 
 def lidar_detail(policy, since):

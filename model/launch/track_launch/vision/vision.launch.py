@@ -5,7 +5,8 @@ from pathlib import Path
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from zkxs_device_launch import claim_group
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch.logging import get_logger
 from launch_ros.actions import Node
@@ -61,6 +62,7 @@ def generate_launch_description():
     params["color_input"] = ParameterValue(LaunchConfiguration("color_input"), value_type=str)
     return LaunchDescription([
         DeclareLaunchArgument("color_input", default_value="raw", choices=["raw", "mjpg"]),
+        OpaqueFunction(function=claim_group, args=['vision']),
         Node(package="zkxs_vision_control", executable="vision_control_node",
              name="zkxs_vision_control", parameters=[params], output="screen"),
     ])
