@@ -15,44 +15,48 @@ with open(sys.argv[1]) as stream:
 if sys.argv[2] not in targets:
     sys.exit(f'{sys.argv[1]}: missing launch package {sys.argv[2]}')
 PY
-paths=()
-cmake_options=()
+options=()
 if [[ "$role" == robot_core ]]; then
-    orbbec=model/drivers/OrbbecSDK_ROS2
-    pin=$(git ls-tree HEAD -- "$orbbec" | awk '{print $3}')
-    test -n "$pin" && test "$(git -C "$orbbec" rev-parse --verify HEAD)" = "$pin"
-    overlay="$PWD/build/robot_core/_p1_orbbec"
-    patch="$PWD/docker/robot_core/orbbec-p1-rgb.patch"
-    source_id="$pin:$(sha256sum "$patch" | cut -d ' ' -f 1)"
-    if [[ ! -r "$overlay/.source-id" || "$(<"$overlay/.source-id")" != "$source_id" ]]; then
-        mkdir -p "$(dirname "$overlay")"
-        stage=$(mktemp -d "$(dirname "$overlay")/_p1_orbbec.XXXXXX")
-        trap 'rm -rf -- "$stage"' EXIT
-        git -C "$orbbec" archive "$pin" | tar -xf - -C "$stage"
-        (cd "$stage"; GIT_CEILING_DIRECTORIES="$(dirname "$overlay")" git apply --no-index "$patch")
-        printf '%s\n' "$source_id" >"$stage/.source-id"
-        rm -rf -- "$overlay"
-        mv -- "$stage" "$overlay"
-        trap - EXIT
-        cmake_options=(--cmake-clean-cache)
-    fi
-    for package in orbbec_camera orbbec_camera_msgs; do
-        cache="$PWD/build/$role/$package/CMakeCache.txt"
-        if [[ -f "$cache" ]] && ! grep -Fxq "CMAKE_HOME_DIRECTORY:INTERNAL=$overlay/$package" "$cache"; then
-            cmake_options=(--cmake-clean-cache)
+    export MAKEFLAGS=${MAKEFLAGS:--j2}
+    build="$PWD/build/robot_core"
+    for path in build install "$build" install/robot_core "$build/_mola-build.lock" "$build/.cmake-inputs"; do
+        if [[ -L "$path" ]]; then
+            echo "Refusing symlink for Core output or metadata: $path" >&2
+            exit 2
         fi
     done
-    paths=(--base-paths "$overlay")
-    for source in model/* model/drivers/*; do
-        [[ -d "$source" && "$source" != model/drivers && "$source" != "$orbbec" ]] &&
-          paths+=("$source")
-    done
+    mkdir -p "$build"
+    exec 9>"$build/_mola-build.lock"
+    flock 9
+    # Old separate builds left symlinks and cache paths pointing at staged sources.
+    # Quarantine the complete pair before the first unified build; never follow links.
+    if [[ -L "$build/_mola_build" || -L "$build/_p1_orbbec" ||
+          -e "$build/_mola_build" || -e "$build/_p1_orbbec" ]]; then
+        backup=$(mktemp -d "$PWD/build/core-legacy.XXXXXX")
+        mkdir "$backup/build"
+        echo "Moving previous Core outputs to $backup"
+        if [[ -d install/robot_core ]]; then
+            mv install/robot_core "$backup/install"
+        fi
+        find "$build" -mindepth 1 -maxdepth 1 ! -name _mola-build.lock -exec mv -t "$backup/build" -- {} +
+    fi
+    inputs=$({ dpkg-query -W -f='${binary:Package} ${Version}\n'
+               sha256sum "$COLCON_DEFAULTS_FILE" docker/robot_core/core-package-options.cmake
+             } | sha256sum | cut -d' ' -f1)
+    if [[ ! -r "$build/.cmake-inputs" || "$(<"$build/.cmake-inputs")" != "$inputs" ]]; then
+        options+=(--cmake-clean-cache)
+    fi
+else
+    options+=(--parallel-workers "${COLCON_PARALLEL_WORKERS:-2}")
 fi
-colcon build --parallel-workers "${COLCON_PARALLEL_WORKERS:-2}" "${paths[@]}" "${cmake_options[@]}"
+colcon build "${options[@]}"
 if [[ "$role" == robot_core ]]; then
-    # The core launch starts the gateway before any localization business is requested.
-    # Build the pinned native overlay during deployment so a later business start can find it.
-    bash docker/robot_core/build-mola.sh
+    install="$PWD/install/robot_core"
+    test -s "$install/mola_bridge_ros2/lib/libmola_bridge_ros2.so"
+    test -s "$install/mola_state_estimation_smoother/lib/libmola_state_estimation_smoother.so"
+    test -x "$install/mola_launcher/lib/mola_launcher/mola-cli"
+    test -r "$install/mola_lidar_odometry/share/mola_lidar_odometry/ros2-launchs/ros2-lidar-odometry.launch.py"
+    test -s "$install/orbbec_camera/lib/liborbbec_camera.so"
 fi
 test -r "install/$role/setup.bash"
 share="install/$role/$vehicle_package/share/$vehicle_package"
@@ -81,4 +85,9 @@ if [[ -d "$prefix" && ! -L "$prefix" ]]; then
     retired=$(mktemp -d "$PWD/build/$role/retired-bringup.XXXXXX")
     mv -- "$prefix" "$retired/"
     echo "Retired $legacy setup saved in $retired"
+fi
+if [[ "$role" == robot_core ]]; then
+    stamp=$(mktemp "$build/.cmake-inputs.XXXXXX")
+    printf '%s\n' "$inputs" >"$stamp"
+    mv -T "$stamp" "$build/.cmake-inputs"
 fi

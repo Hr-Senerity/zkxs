@@ -2387,16 +2387,17 @@ void Api::reconcile()
   }
   const auto ready_age = sample.ready ? ros_.age_ms(sample.ready->stamp) : std::nullopt;
   const auto drive_age = sample.drive ? ros_.age_ms(sample.drive->stamp) : std::nullopt;
-  const bool ready_fresh = ready_age && *ready_age <= 800 && !current_binding().is_null();
+  const auto scope = ready_age && *ready_age <= 800 ? current_binding() : Json(nullptr);
+  const bool ready_fresh = !scope.is_null();
   const bool ready = ready_fresh && sample.ready->localization_ready && sample.ready->tf_ready;
   const bool navigation = ready && sample.ready->costmap_ready && sample.ready->navigation_ready;
   const bool drive_fresh = drive_age && *drive_age <= 250;
-  const auto safety = update_safety(sample);
+  auto safety = update_safety(sample);
   const bool safe_fresh = safety.at("drive_feedback_fresh").get<bool>();
   Json replace = Json::object();
   const auto method = ready ? sample.ready->localization_method : "";
   const bool method_known = method == "MAPLESS" || method == "SLAM" || method == "RTK";
-  Json localization = {{"ready", ready}, {"binding", ready_fresh ? current_binding() : Json(nullptr)},
+  Json localization = {{"ready", ready}, {"binding", scope},
     {"method", method_known ? Json(method) : Json(nullptr)},
     {"confidence", nullptr}, {"rtk_mode", nullptr}};
   if (ready_fresh && binding_ && sample.ready->binding == *binding_) {
@@ -2411,7 +2412,19 @@ void Api::reconcile()
   if (old_control.at("revision") != std::to_string(control_revision_)) {
     replace["control"] = control();
   }
-  auto capabilities = state_.at("capabilities");
+  // Keep probing live services on every tick, even with no WSS peers. Only
+  // copy the full capabilities (including media profiles) on a transition.
+  const auto & capabilities = state_.at("capabilities");
+  Json changed_capabilities;
+  const auto capability = [&](const char * key, bool value) {
+      const auto it = capabilities.find(key);
+      if (it == capabilities.end() || *it != value) {
+        if (changed_capabilities.is_null()) {
+          changed_capabilities = capabilities;
+        }
+        changed_capabilities[key] = value;
+      }
+    };
   const auto program_age = sample.program ? ros_.age_ms(sample.program->stamp) : std::nullopt;
   const bool program_fresh = program_age && *program_age <= 1000 &&
     sample.program->vehicle_id == vehicle_id;
@@ -2424,15 +2437,16 @@ void Api::reconcile()
   const auto vision_age = sample.vision ? ros_.age_ms(sample.vision->stamp) : std::nullopt;
   const auto * vision = vision_age && *vision_age <= 500 && sample.vision->vehicle_id == vehicle_id &&
     ros_.vision_ready() ? &*sample.vision : nullptr;
-  capabilities["program_control"] = program_fresh && ros_.program_ready();
-  capabilities["teleop"] = ros_.teleop_ready();
-  capabilities["vision_control"] = vision && vision->available;
-  capabilities["app_soft_estop"] = ros_.soft_estop_ready();
-  capabilities["task_continue"] = ros_.mutate_ready() && ros_.soft_estop_ready();
-  capabilities["fleet_continuous_follow"] = !fleet_session_.empty() && ros_.fleet_follow_ready();
-  capabilities["localization_mode_control"] = maps_.mode_control();
-  if (capabilities != state_.at("capabilities")) {
-    replace["capabilities"] = std::move(capabilities);
+  const bool soft_estop = ros_.soft_estop_ready();
+  capability("program_control", program_fresh && ros_.program_ready());
+  capability("teleop", ros_.teleop_ready());
+  capability("vision_control", vision && vision->available);
+  capability("app_soft_estop", soft_estop);
+  capability("task_continue", ros_.mutate_ready() && soft_estop);
+  capability("fleet_continuous_follow", !fleet_session_.empty() && ros_.fleet_follow_ready());
+  capability("localization_mode_control", maps_.mode_control());
+  if (!changed_capabilities.is_null()) {
+    replace["capabilities"] = std::move(changed_capabilities);
   }
   const char * chassis = "UNKNOWN";
   if (drive_fresh && sample.drive->board_feedback && sample.drive->board_online &&
@@ -2440,23 +2454,36 @@ void Api::reconcile()
   {
     chassis = sample.drive->chassis_fault ? "FAULT" : "ONLINE";
   }
-  const Json next = {{"localization", localization}, {"safety", safety},
-        {"program", program_json(program_fresh ? &*sample.program : nullptr)},
-        {"vision", vision_json(vision)},
-        {"mode", program_stopped ? "STANDBY" :
-          mode.value_or(!maps_.enabled() && ready ? "LOCALIZING" : "STANDBY")},
-        {"localization_mode_fresh", program_stopped || mode.has_value()},
-        {"navigation_goal_activity", activity_fresh ? sample.navigation_activity->activity : "UNKNOWN"},
-        {"health", {{"navigation", navigation ? "READY" : "UNAVAILABLE"},
-          {"localization", ready ? "READY" : "UNAVAILABLE"},
-          {"drive", !safe_fresh ? "UNKNOWN" : sample.drive->healthy ? "READY" : "DEGRADED"},
-          {"lidar", sample.lidar}, {"lidar_detail", sample.lidar_detail},
-          {"chassis", chassis}, {"battery_pct", nullptr}}}};
-  for (const auto & [key, value] : next.items()) {
-    if (!state_.contains(key) || state_[key] != value) {
-      replace[key] = value;
-    }
+  // Stage only changed fields, retaining a single atomic delta and its history.
+  const auto stage = [&](const char * key, auto && value) {
+      const auto it = state_.find(key);
+      if (it == state_.end() || *it != value) {
+        replace[key] = std::forward<decltype(value)>(value);
+      }
+    };
+  stage("localization", std::move(localization));
+  stage("safety", std::move(safety));
+  static const Json unknown_program = program_json(nullptr);
+  static const Json unknown_vision = vision_json(nullptr);
+  if (program_fresh) {
+    stage("program", program_json(&*sample.program));
+  } else {
+    stage("program", unknown_program);
   }
+  if (vision) {
+    stage("vision", vision_json(vision));
+  } else {
+    stage("vision", unknown_vision);
+  }
+  stage("mode", program_stopped ? "STANDBY" :
+    mode.value_or(!maps_.enabled() && ready ? "LOCALIZING" : "STANDBY"));
+  stage("localization_mode_fresh", program_stopped || mode.has_value());
+  stage("navigation_goal_activity", activity_fresh ? sample.navigation_activity->activity : "UNKNOWN");
+  stage("health", Json{{"navigation", navigation ? "READY" : "UNAVAILABLE"},
+    {"localization", ready ? "READY" : "UNAVAILABLE"},
+    {"drive", !safe_fresh ? "UNKNOWN" : sample.drive->healthy ? "READY" : "DEGRADED"},
+    {"lidar", sample.lidar}, {"lidar_detail", sample.lidar_detail},
+    {"chassis", chassis}, {"battery_pct", nullptr}});
   if (!pose_.is_null() && (binding_changed_ ||
     (replace.contains("localization") && !ready)))
   {
@@ -2509,7 +2536,7 @@ void Api::reconcile()
     {
       const auto yaw = std::atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z));
       pose = {{"x_m", pos.x}, {"y_m", pos.y}, {"yaw_rad", yaw}, {"age_ms", *age},
-        {"stamp", ros_time(sample.pose->header.stamp)}, {"binding", localization.at("binding")}};
+        {"stamp", ros_time(sample.pose->header.stamp)}, {"binding", scope}};
     }
   }
   auto replace_sample = [](Json & previous, Json value, const char * field, std::uint64_t & seq) {

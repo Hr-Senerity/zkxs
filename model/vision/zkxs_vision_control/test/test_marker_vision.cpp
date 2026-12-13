@@ -1,5 +1,7 @@
 #include "zkxs_vision_control/tracker.hpp"
 
+#include "zkxs_vision_control/jpeg_gray.hpp"
+#include <opencv2/imgcodecs.hpp>
 #include <apriltag/apriltag.h>
 #include <apriltag/tag36h11.h>
 #include <gtest/gtest.h>
@@ -84,6 +86,32 @@ TEST(Geometry, PnpDepthPlaneFallbackConflictAndTiming)
   EXPECT_EQ(estimate_marker(corners, camera, stamp, 0, input, mount).source, GeometrySource::invalid);
 }
 
+std::vector<uint8_t> color_jpeg(const cv::Mat & gray)
+{
+  cv::Mat color;
+  cv::cvtColor(gray, color, cv::COLOR_GRAY2BGR);
+  std::vector<uint8_t> bytes;
+  EXPECT_TRUE(cv::imencode(".jpg", color, bytes));
+  return bytes;
+}
+
+TEST(Detection, InvalidJpegNeverBecomesAnImage)
+{
+  cv::Mat gray(camera.size, CV_8UC1, cv::Scalar(128));
+  auto bytes = color_jpeg(gray);
+  EXPECT_TRUE(decode_gray_jpeg({}, camera.size).empty());
+  EXPECT_TRUE(decode_gray_jpeg(bytes, {640, 481}).empty());
+  EXPECT_TRUE(decode_gray_jpeg(bytes, {8192, 8192}).empty());
+  bytes.pop_back();
+  EXPECT_TRUE(decode_gray_jpeg(bytes, camera.size).empty());
+  bytes = {0xff, 0xd8, 0, 0, 0xff, 0xd9};
+  EXPECT_TRUE(decode_gray_jpeg(bytes, camera.size).empty());
+  ASSERT_TRUE(cv::imencode(".jpg", gray, bytes, {cv::IMWRITE_JPEG_PROGRESSIVE, 1}));
+  EXPECT_TRUE(decode_gray_jpeg(bytes, camera.size).empty());
+  ASSERT_TRUE(cv::imencode(".jpg", gray, bytes));
+  EXPECT_EQ(decode_gray_jpeg(bytes, camera.size).size(), camera.size);
+}
+
 TEST(Detection, ReadsActualTagAndRawQrIncludingDuplicateIdentities)
 {
   Detector detector;
@@ -102,6 +130,13 @@ TEST(Detection, ReadsActualTagAndRawQrIncludingDuplicateIdentities)
   EXPECT_EQ(estimate_marker(tags.front().corners, camera, stamp, side, {}, mount).source,
     GeometrySource::pnp);
 
+  const auto mono = decode_gray_jpeg(color_jpeg(canvas), camera.size);
+  ASSERT_FALSE(mono.empty());
+  EXPECT_EQ(mono.type(), CV_8UC1);
+  const auto compressed_tags = detector.detect(Feature::april_tag, mono);
+  ASSERT_EQ(compressed_tags.size(), 1u);
+  EXPECT_EQ(compressed_tags.front().identity, tags.front().identity);
+
   canvas.setTo(255);
   cv::Mat qr;
   cv::QRCodeEncoder::create()->encode("P2-QR-A", qr);
@@ -111,6 +146,12 @@ TEST(Detection, ReadsActualTagAndRawQrIncludingDuplicateIdentities)
   ASSERT_EQ(codes.size(), 2u);
   EXPECT_EQ(codes[0].identity, "P2-QR-A");
   EXPECT_EQ(codes[1].identity, "P2-QR-A");
+  const auto qr_gray = decode_gray_jpeg(color_jpeg(canvas), camera.size);
+  ASSERT_FALSE(qr_gray.empty());
+  const auto compressed_codes = detector.detect(Feature::qr, qr_gray);
+  ASSERT_EQ(compressed_codes.size(), 2u);
+  EXPECT_EQ(compressed_codes[0].identity, codes[0].identity);
+  EXPECT_EQ(compressed_codes[1].identity, codes[1].identity);
 }
 
 TEST(Tracking, AprilSettlesOnceAndQrResumesOnlySameIdentity)

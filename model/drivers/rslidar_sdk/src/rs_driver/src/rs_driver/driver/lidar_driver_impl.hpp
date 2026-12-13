@@ -38,6 +38,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <rs_driver/common/error_code.hpp>
 #include <rs_driver/macro/version.hpp>
 #include <rs_driver/utility/sync_queue.hpp>
+#include <rs_driver/utility/event_queue.hpp>
 #include <rs_driver/utility/buffer.hpp>
 #include <rs_driver/driver/input/input_factory.hpp>
 #include <rs_driver/driver/decoder/decoder_factory.hpp>
@@ -116,11 +117,10 @@ private:
   std::shared_ptr<Input> input_ptr_;
   std::shared_ptr<Decoder<T_PointCloud>> decoder_ptr_;
   SyncQueue<std::shared_ptr<Buffer>> free_pkt_queue_;
-  SyncQueue<std::shared_ptr<Buffer>> pkt_queue_;
+  EventQueue<std::shared_ptr<Buffer>> pkt_queue_;
   std::thread handle_thread_;
   uint32_t pkt_seq_;
   uint32_t point_cloud_seq_;
-  bool to_exit_handle_;
   bool init_flag_;
   bool start_flag_;
 
@@ -285,7 +285,7 @@ inline bool LidarDriverImpl<T_PointCloud>::start()
     return false;
   }
 
-  to_exit_handle_ = false;
+  pkt_queue_.reopen();
   handle_thread_ = std::thread(std::bind(&LidarDriverImpl<T_PointCloud>::processPacket, this));
 
   input_ptr_->start();
@@ -304,7 +304,7 @@ inline void LidarDriverImpl<T_PointCloud>::stop()
 
   input_ptr_->stop();
 
-  to_exit_handle_ = true;
+  pkt_queue_.close();
   handle_thread_.join();
 
   // clear all points before next session
@@ -406,8 +406,7 @@ inline void LidarDriverImpl<T_PointCloud>::packetPut(std::shared_ptr<Buffer> pkt
     pkt->trace_rx_wall=causal_trace::wall();
     pkt->trace_rx_mono=causal_trace::mono();
   }
-  int result = pkt_queue_.push(pkt);
-  if (result == -1)
+  if (!pkt_queue_.push(std::move(pkt)))
   {
     LIMIT_CALL(runExceptionCallback(Error(ERRCODE_PKTBUFOVERFLOW)), 1);
     pkt_queue_.clear();
@@ -456,16 +455,10 @@ inline void LidarDriverImpl<T_PointCloud>::processPacket()
   ThreadCtl(_NTO_TCTL_RUNMASK, (void *)run_mask);
 #endif
   std::vector<std::shared_ptr<Buffer>> pkt_batch;
-  pkt_batch.reserve(50); 
-  
-  while (!to_exit_handle_)
+  constexpr std::size_t batch_limit = 50;
+  pkt_batch.reserve(batch_limit);
+  while (pkt_queue_.waitBatch(pkt_batch, batch_limit))
   {
-    pkt_batch.clear();
-    pkt_queue_.popBatch(pkt_batch, 50, 500000);
-    if (pkt_batch.empty())
-    {
-      continue; 
-    }
     for (auto& pkt : pkt_batch)
     {
       internalProcessPacket(pkt);

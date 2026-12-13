@@ -9,6 +9,7 @@ import subprocess
 import time
 
 import rclpy
+import yaml
 from ament_index_python.packages import get_package_prefix
 from diagnostic_msgs.msg import DiagnosticArray
 from nav_msgs.msg import Odometry
@@ -26,10 +27,10 @@ def heartbeat(seq):
     return packet(0x23, seq, struct.pack('<II', 1, 0x5A4B00D6))
 
 
-def state(seq, mode=4, speed=0.0, right=None):
+def state(seq, mode=4, speed=0.0, right=None, valid=5):
     data = bytearray(34)
     struct.pack_into('<ff', data, 0, speed, speed if right is None else right)
-    struct.pack_into('<HBB', data, 20, 15, mode, 5)
+    struct.pack_into('<HBB', data, 20, 15, mode, valid)
     data[33] = 63
     return packet(0x22, seq, data)
 
@@ -58,9 +59,11 @@ def main():
         pump(wait)
 
     prefix = Path(get_package_prefix('track_sdk'))
+    config = prefix / 'share/track_sdk/config/track_sdk.yaml'
+    track = yaml.safe_load(config.read_text())['track_sdk']['ros__parameters']['wheel_track_m']
     driver = subprocess.Popen([
         str(prefix / 'lib/track_sdk/track_sdk_node'), '--ros-args', '--params-file',
-        str(prefix / 'share/track_sdk/config/track_sdk.yaml'),
+        str(config),
         '-p', 'serial_device:=' + os.ttyname(slave), '-p', 'body_estop_configured:=0'])
     try:
         for i in range(100):
@@ -73,8 +76,16 @@ def main():
         frame = state(k)
         send(frame[:19], .004)
         send(frame[19:])
+        # A 5 ms poll must not repeat a healthy frame. The next identical STATE
+        # still carries new timing evidence and must also feed odometry and IMU.
+        mark = len(safety), len(odom), len(imu)
+        pump(.020)
+        assert mark == (len(safety), len(odom), len(imu))
         send(state(k + 1, speed=1.0))
         send(state(k + 2, speed=1.0))
+        assert (len(safety), len(odom), len(imu)) == tuple(n + 2 for n in mark)
+        assert safety[-1].stamp != safety[-2].stamp
+        print('PASS 5ms duplicate suppression / distinct equal STATE frames / odom / IMU')
         pose = odom[-1].pose.pose.position.x
         assert pose > 0
         send(state(k + 3, speed=1.0) + state(k + 4, speed=1.0))
@@ -123,13 +134,25 @@ def main():
             assert odom[-1].twist.twist.linear.x == odom[-1].twist.twist.angular.z == 0.0
         assert safety[-1].standstill_valid and not safety[-1].standstill  # raw wheels > 0.02 rad/s
         send(state(k + 131, speed=-0.1, right=0.1), .03)
-        assert odom[-1].twist.twist.linear.x == 0 and odom[-1].twist.twist.angular.z > 0
+        # AArch64 fused multiply-add can leave ~4e-20 m/s on opposite wheels.
+        assert abs(odom[-1].twist.twist.linear.x) < 1e-15 and odom[-1].twist.twist.angular.z > 0
         send(state(k + 132, speed=noise, right=0.1), .03)
         assert abs(odom[-1].twist.twist.linear.x - 0.0011) < 1e-8
-        assert abs(odom[-1].twist.twist.angular.z - 0.011) < 1e-8
+        assert abs(odom[-1].twist.twist.angular.z - 0.0022 / track) < 1e-8
         send(state(k + 133, speed=-0.1), .03)
-        assert odom[-1].twist.twist.linear.x < 0 and odom[-1].twist.twist.angular.z == 0
+        assert odom[-1].twist.twist.linear.x < 0 and abs(odom[-1].twist.twist.angular.z) < 1e-15
         print('PASS wheel deadband / pose hold / raw standstill / pivot / single wheel / reverse')
+        for seq, mode, valid in ((134, 0, 5), (135, 4, 1), (136, 5, 5)):
+            start = len(safety)
+            send(state(k + seq, mode=mode, valid=valid), .035)
+            assert len(safety) >= start + 2
+            assert safety[-1].state_fresh and safety[-1].stamp == safety[-2].stamp
+            assert safety[-1].mode_valid == bool(valid & 4)
+            assert safety[-1].automatic_mode == bool(mode & valid & 4)
+            assert safety[-1].emergency_stop == bool(mode & 1)
+        send(state(k + 137), .020)
+        assert safety[-1].healthy and safety[-1].automatic_mode and not safety[-1].emergency_stop
+        print('PASS manual / invalid mode / estop still repeat / automatic recovery')
         os.close(master)
         master = -1
         pump(.09)

@@ -6,10 +6,10 @@ track_sdk:
     model_code: 1514864854  # D6 心跳上报的 0x5A4B00D6。
     # NX 实车配置使用驻留卷上的车辆专属文件，独立启动时按需设置。
     sequence_state_path: ""
-    # 主动轮名义直径 44 mm，中心距沿用设计值。两项均待行驶标定。
+    # 主动轮名义直径 44 mm，实测履带中心距 335 mm。有效半径和等效轮距待行驶标定。
     wheel_radius_m: 0.022
     max_pivot_yaw_rad_s: 2.0
-    wheel_track_m: 0.20
+    wheel_track_m: 0.335
     max_navigation_forward_mps: 1.00
     max_navigation_reverse_mps: 0.60
     max_navigation_moving_yaw_rad_s: 2.00

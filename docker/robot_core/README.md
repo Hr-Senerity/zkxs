@@ -1,12 +1,12 @@
 # robot_core 容器环境
 
-目标为 Jetson Orin NX，容器使用 ARM64 Ubuntu 24.04 和 ROS 2 Jazzy。镜像包含 Nav2 定位、规划和控制组件、SLAM Toolbox、`robot_localization`、Fast DDS、Python 串口库及 `v4l-utils`。Compose 默认运行等待进程，可用 `exec robot_core bash` 进入容器。
+目标为 Jetson Orin NX，容器使用 ARM64 Ubuntu 24.04 和 ROS 2 Jazzy。镜像提供系统库、`robot_localization`、Fast DDS、Python 串口库及 `v4l-utils`。Compose 默认运行等待进程，可用 `exec robot_core bash` 进入容器。
 
 ## Jetson 开发容器
 
 以下独立等待容器供首次构建使用。联合部署的日常常驻由 [main 的双容器 systemd 单元](https://github.com/Hr-Senerity/zkxs/blob/main/README.md#jetson-双容器部署)统一管理。使用同一工作树切换启动方式时，先停止独立实例。
 
-单独调试 Core 时，在 NX 以开发用户检出 `dev/robot_core`，例如 `/home/nvidia/zkxs-dev/robot_core`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖将当前检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 Core 的 colcon 模板。DDS 和设备映射沿用基础配置。
+单独调试 Core 时，在 NX 以开发用户使用已包含本次源码迁移的目标分支，例如本地 `feature/core-source-integration`，不假定远端已经提供此分支。下文假设检出目录为 `/home/nvidia/zkxs-dev/robot_core`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖将当前检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 Core 的 colcon 模板。DDS 和设备映射沿用基础配置。
 
 使用独立的 USB 投影目录和 Compose 项目，便于同时保留其他实例。以下命令假定已有 Jetson 本地镜像，并使用独立的 USB 投影定时器。
 
@@ -29,19 +29,27 @@ docker compose --project-directory "$PWD" -p zkxs-dev-robot-core \
 
 开发实例为 `zkxs-dev-robot-core-robot_core-1`。已存在且运行的开发 USB 定时器可继续使用。独立投影目录和临时定时器在 Jetson 重启后需要重新建立。
 
-### Orbbec 源码
+### Core 一次构建
 
-`model/drivers/OrbbecSDK_ROS2` 使用官方 Git 子模块，跟踪 `v2-main`，实际检出由父仓库的 gitlink 固定。每次切换或拉取分支后，在 Jetson 的检出目录执行：
+OrbbecSDK_ROS2（导入基线 ffba347）和 [MOLA](MOLA.md) 直接随 zkxs 检出。厂商 SDK、模型和符号链接必须完整保留。Nav2 仍是固定提交的官方子模块，在宿主检出后执行 `git submodule update --init --recursive -- model/planning/navigation2`。
 
-```bash
-git submodule update --init --recursive
-```
-
-容器内从 `/workspace/zkxs` 使用 colcon 模板。`packages-up-to` 显式选择 `track_launch`、设备包和 Nav2 实车所需组件，安装在 `install/robot_core`。镜像提供外部依赖，Nav2 由 `model/planning/navigation2` 固定源码提供。
+在 Core 容器的新 shell 里使用以下入口。不要预先加载旧工作区。手动和部署共用 [包选择](colcon-defaults.yaml) 与 [分包参数](core-package-options.cmake)，同一输出目录一次只运行一个构建。
 
 ```bash
-COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
+cd /workspace/zkxs
+source /opt/ros/jazzy/setup.bash
+export COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml"
+export MAKEFLAGS=-j2 CMAKE_BUILD_PARALLEL_LEVEL=2
+colcon build
 ```
+
+部署用 `bash scripts/build-workspace.sh robot_core`，也只调用一次 colcon。脚本加构建锁，跟踪系统包及构建配置变化，并核查安装文件。两个包并行、每包两路编译。Core 产物位于 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。Vision 使用独立模板和产物。Nav2 和驱动沿用 RelWithDebInfo，MOLA 目录树单独设置 Release 与 `CMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG`。沿用上游 mola_common 宏的部分目标仍在末尾追加 `-O3`，与迁移前相同。mp2p 关闭测试、Python 和应用。网关首次构建仍需能获取 Cargo.lock 所列依赖或提供离线源。镜像检查继续要求源码版 Nav2 和 APT 提供的 MOLA 系统库。
+
+### 从旧分离构建升级
+
+1. 先在旧检出用 `git submodule foreach --recursive 'git status --short'` 核对本地修改，另存修改、配置和运行数据。推荐使用新的 Linux 检出，防止旧子模块的 .git 文件和普通目录混杂。部署预检会拦截残留子仓和损坏的 ARM64 SDK 链接。
+2. 停旧 Core 后首次走完整部署。若沿用输出目录，检测到旧相机或 MOLA 暂存标志时，脚本将旧 Core 的 build 内容与 install 整体移到 `build/core-legacy.*` 备查，保留原锁，随后冷编。不得在运行中的旧实例上执行此次升级。独立手动调试先运行一次构建脚本完成迁移，或使用全新的工作区。普通 `colcon build` 不执行迁移和互斥。
+3. 再次改源码直接增量编译。切换系统库或编译选项后走脚本刷新缓存。回退请在对应历史版本的干净检出重建，不要把备份内旧路径链接当作新安装前缀。
 
 ## 网络
 

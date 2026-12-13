@@ -13,7 +13,7 @@ import rclpy
 from geometry_msgs.msg import TransformStamped, TwistStamped
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 from zkxs_task_executor.msg import ControlLease, VisionEndpoint, VisionView
 from zkxs_task_executor.srv import SetVision
@@ -44,7 +44,11 @@ class Bench(Node):
         self.captures = set()
         self.lease = self.create_publisher(ControlLease, '/task_executor/control_lease', 1)
         self.drive = self.create_publisher(DriveSafety, '/control/drive_safety', 10)
-        self.color = self.create_publisher(Image, '/camera/color/image_raw', qos_profile_sensor_data)
+        self.mjpg = os.environ.get('P2_COLOR_INPUT', 'raw') == 'mjpg'
+        self.color = self.create_publisher(
+            CompressedImage if self.mjpg else Image,
+            '/camera/color/image_raw/compressed' if self.mjpg else '/camera/color/image_raw',
+            qos_profile_sensor_data)
         self.depth = self.create_publisher(Image, '/camera/depth/image_raw', qos_profile_sensor_data)
         self.info = self.create_publisher(CameraInfo, '/camera/color/camera_info', qos_profile_sensor_data)
         self.create_subscription(VisionEndpoint, '/vision/control/status', self.on_endpoint, 1)
@@ -113,6 +117,9 @@ class Bench(Node):
                 pattern = cv2.resize(qr, (size, size), interpolation=cv2.INTER_NEAREST)
             top, left = 240 - size // 2, center - size // 2
             canvas[top:top + size, left:left + size] = pattern
+        if self.mjpg:
+            ok, canvas = cv2.imencode('.jpg', cv2.cvtColor(canvas, cv2.COLOR_GRAY2BGR))
+            assert ok
         return canvas.tobytes(), depths.tobytes()
 
     def frame(self):
@@ -129,8 +136,11 @@ class Bench(Node):
         self.info.publish(CameraInfo(header=self.header(stamp), width=640, height=480,
                                      distortion_model='plumb_bob',
                                      k=[420., 0., 320., 0., 420., 240., 0., 0., 1.]))
-        self.color.publish(Image(header=self.header(stamp), width=640, height=480,
-                                 step=640, encoding='mono8', data=color))
+        if self.mjpg:
+            self.color.publish(CompressedImage(header=self.header(stamp), format='jpeg', data=color))
+        else:
+            self.color.publish(Image(header=self.header(stamp), width=640, height=480,
+                                     step=640, encoding='mono8', data=color))
 
     @staticmethod
     def header(stamp):
@@ -155,7 +165,7 @@ class Bench(Node):
 
     def subscribers(self):
         return tuple(self.count_subscribers(topic) for topic in (
-            '/camera/color/image_raw', '/camera/depth/image_raw', '/camera/color/camera_info'))
+            self.color.topic_name, '/camera/depth/image_raw', '/camera/color/camera_info'))
 
     def change(self, vision_id, active=True, rejected=False):
         request = SetVision.Request(stamp=self.get_clock().now().to_msg(), vehicle_id=VEHICLE,
@@ -177,10 +187,19 @@ class Bench(Node):
     @staticmethod
     def crash_vision():
         launch_pid = int(os.environ['P2_VISION_LAUNCH_PID'])
-        children = Path(f'/proc/{launch_pid}/task/{launch_pid}/children').read_text().split()
-        nodes = [pid for pid in children if Path(f'/proc/{pid}/exe').resolve().name == 'vision_control_node']
+        # L4T kernels may omit /proc/PID/task/TID/children. Only target this launch's child.
+        nodes = []
+        for process in Path('/proc').glob('[0-9]*'):
+            try:
+                if (process / 'exe').resolve().name != 'vision_control_node':
+                    continue
+                status = (process / 'status').read_text().splitlines()
+                if any(line.split() == ['PPid:', str(launch_pid)] for line in status):
+                    nodes.append(int(process.name))
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue
         assert len(nodes) == 1, nodes
-        os.kill(int(nodes[0]), signal.SIGKILL)
+        os.kill(nodes[0], signal.SIGKILL)
 
     def close(self):
         if 'P0_TEST_IDS' in os.environ:
@@ -208,6 +227,8 @@ class Bench(Node):
         self.scene = ('tag', ('0', '1'), 1.25)
         self.change(1)
         self.until(lambda: self.subscribers() == (1, 1, 1), 'active camera subscriptions')
+        other = '/camera/color/image_raw' if self.mjpg else '/camera/color/image_raw/compressed'
+        assert self.count_subscribers(other) == 0
         print('camera subscribers idle/active: (0, 0, 0) / (1, 1, 1)', flush=True)
         self.hold_zero('two valid tags are ambiguous')
         self.scene = ('tag', ('0',), 1.25)
@@ -255,13 +276,17 @@ class Bench(Node):
 
         self.change(2)
         self.until(lambda: self.command[0] > 0, 'QR resumes after explicit start')
-        self.camera_on = False
-        self.until(lambda: self.command == (0., 0.), 'camera dropout stops motion')
+        if self.mjpg:
+            self.data = (b'\xff\xd8broken\xff\xd9', self.data[1])
+        else:
+            self.camera_on = False
+        self.until(lambda: self.command == (0., 0.), 'unusable camera input stops motion')
         self.until(lambda: self.view.current_vision_id == 0 and
                    self.arbiter.state == ArbiterStatus.LOCKED and
                    self.arbiter.source == SpeedAuthorization.NONE,
                    'Task revokes after command timeout')
         self.until(lambda: self.subscribers() == (0, 0, 0), 'inactive subscriptions released')
+        self.last_scene = None
         self.camera_on = True
         self.hold_zero('camera recovery after revoke requires new enable')
         self.change(2)

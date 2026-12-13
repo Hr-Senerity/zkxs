@@ -1,19 +1,10 @@
-# 构建并启动锁定版 MOLA
+# MOLA 源码与运行入口
 
-在现有 Ubuntu 24.04 ARM64 / ROS 2 Jazzy core 容器中从工作区根目录执行。先在 Git 宿主工作树检出项目锁定的三个子模块及其嵌套子模块。
+在 Ubuntu 24.04 ARM64 / ROS 2 Jazzy 容器内按 [Core 一次构建](README.md#core-一次构建) 编译。部署入口与手动入口都在同一次依赖解析中选入 LiDAR Odometry、Bridge、launcher、metric maps 和 smoother。它们与其他 Core 包共用 `install/robot_core`。构建不会自行启动建图、导航或相机。
 
-```bash
-git submodule update --init --recursive -- \
-  model/localization/mola model/localization/mola_lidar_odometry \
-  model/localization/mola_state_estimation
-docker exec -w /workspace/zkxs zkxs-dev-robot_core-1 bash docker/robot_core/build-mola.sh
-```
+上游导入版本见 [定位源码](../../model/localization/README.md)。`model/localization/mola/external/` 包含 mola_common 0.7.0、mola_imu_preintegration 3.1.0 和 mp2p_icp 3.2.0。metric maps 与 mp2p 各自保留 robin-map bd14e68，更新时要核对两处。imgui、implot 随可视化包维护。Bridge、近场导航及 GICP 调参改动已在源码中，不再下载 MOLA 源码或重放补丁。[镜像](Dockerfile) 仍提供 libevent、Boost、MRPT、GTSAM 等二进制依赖。
 
-构建入口将 Core、LiDAR Odometry、State Estimation 和所需包安装到 `install/robot_core`。源版本由仓库 gitlink 锁定。额外源码由 [源文件锁](mola-sources.lock) 固定为 mola_common 0.7.0、mola_imu_preintegration 3.1.0、mp2p_icp 3.2.0 和对应 robin-map，下载后比对 SHA-256。[Core 镜像](Dockerfile)在构建时通过 APT 按包名安装系统库与 Jazzy 二进制依赖，包括 libevent、Boost、MRPT、GTSAM。APT 在同一事务中解析依赖及兼容版本。工作区编译和定位运行均使用镜像内的库。
-
-构建脚本从固定子模块提交提取 BridgeROS2 到生成目录，应用 [F1 发布补丁](mola-bridge-deskewed-events.patch)。更新该补丁后重新执行本页构建入口。上游子模块保持原提交。只有 `lidar_odometry/deskewed_scan` 使用事件发布；其积压队列最多保留两帧，另可有一帧正在发送。队列溢出丢弃最旧待发帧，`/diagnostics` 中的 `<bridge>/deskewed_scan` 报告队列深度、溢出丢弃及发布错误累计值。
-
-附加源码归档缓存在 `build/robot_core/_mola_inputs/<源文件锁摘要>/cache`。已有旧 Core 镜像时，从 Jetson 检出根目录执行 `sudo bash scripts/deploy.sh --build-images robot_core`，成功后执行 `sudo bash scripts/start.sh`。首次迁移会重新配置 MOLA 的 CMake 缓存。
+只有 `lidar_odometry/deskewed_scan` 使用事件发布；其积压队列最多保留两帧，另可有一帧正在发送。队列溢出丢弃最旧待发帧，`/diagnostics` 中的 `<bridge>/deskewed_scan` 报告队列深度、溢出丢弃及发布错误累计值。
 
 ```bash
 source /opt/ros/jazzy/setup.bash

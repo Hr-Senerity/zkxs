@@ -379,6 +379,18 @@ def test(client, identity, args, sim, gateway):
     assert client.request('POST', '/tasks', 409, navigation(rev, correct, fields),
                           b)['error']['code'] == 'LEASE_EXPIRED'
     assert client.request('POST', '/tasks', 202, submit, b) == accepted
+    # Change binding faster than the 200 ms pose sampler with no connected client.
+    # A moved-from localization object on a coincident tick would fault the gateway.
+    for epoch in range(3, 35):
+        sim.binding = MapBinding(kind=1, map_id='yard-v1', version='9', coordinate_epoch=epoch)
+        time.sleep(.045)
+    def coherent_pose():
+        snapshot = get_state(observer)
+        binding = snapshot['localization']['binding']
+        return (binding and binding['coordinate_epoch'] == '34' and snapshot['pose'] and
+                snapshot['pose']['binding'] == binding and snapshot['health']['navigation'] == 'READY')
+    eventually(coherent_pose)
+    print('PASS clientless binding changes / fresh pose matches final localization scope', flush=True)
     # Reproduce the crash window after executor accepted but before gateway committed its response.
     stop(gateway[0])
     with sqlite3.connect(identity / 'gateway.sqlite3') as db:

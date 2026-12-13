@@ -5,6 +5,8 @@ from pathlib import Path
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.substitutions import LaunchConfiguration
 from launch.logging import get_logger
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -56,7 +58,9 @@ def generate_launch_description():
         params.update(read_config(common / f"{name}.yaml", "/zkxs_vision_control",
                                   "ros__parameters", keys))
     params["vehicle_id"] = ParameterValue(os.getenv("ZKXS_VEHICLE_ID", "zkxs-001"), value_type=str)
+    params["color_input"] = ParameterValue(LaunchConfiguration("color_input"), value_type=str)
     return LaunchDescription([
+        DeclareLaunchArgument("color_input", default_value="raw", choices=["raw", "mjpg"]),
         Node(package="zkxs_vision_control", executable="vision_control_node",
              name="zkxs_vision_control", parameters=[params], output="screen"),
     ])

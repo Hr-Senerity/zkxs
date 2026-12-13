@@ -1,0 +1,570 @@
+# ============================================================================
+# Configuration for mola::state_estimation_smoother::StateEstimationSmoother
+# ============================================================================
+# This file holds parameters for MOLA State Estimation Smoother that fuses
+# multiple sensor inputs (IMU, odometry, GNSS) for robust pose and velocity
+# estimation.
+#
+# Refer to:
+# https://docs.mola-slam.org/latest/mola_state_estimators.html
+# https://github.com/MOLAorg/mola
+# ============================================================================
+
+params:
+  # --------------------------------------------------------------------------
+  # Reference Frame IDs
+  # --------------------------------------------------------------------------
+
+  # Frame name for the vehicle/robot base
+  # Used to publish timely pose updates:
+  vehicle_frame_name: "${MOLA_TF_BASE_LINK|base_link}"
+
+  # Reference frame for pose publication (typically 'map' or 'odom')
+  # Used to publish timely pose updates.
+  # See docs: https://docs.mola-slam.org/latest/mola_state_estimators.html
+  reference_frame_name: "${MOLA_TF_MAP|map}"
+
+  # The ENU geo-reference frame
+  enu_frame_name: "enu"
+
+  # If true, also advertise the REP-105 correction map->odom taken directly from
+  # the estimator's own T_map_to_odom graph variable (smooth, time-consistent),
+  # so the ROS bridge forwards it to /tf verbatim instead of composing it from
+  # (map->base_link)*(odom->base_link)^-1 (that composition injects jitter). The
+  # extra update uses the method suffix "/map_odom" for independent routing.
+  # Requires the bridge's TF source filter to point at that method. Default off.
+  publish_map_to_odom_tf: ${MOLA_PUBLISH_MAP_TO_ODOM_TF|false}
+  # Which odometry SOURCE frame_id's T_map_to_odom to publish (selects the fused
+  # source to read). Empty = auto-select when exactly one odometry source is
+  # known; required if there are several. A source's frame_id is its sensor
+  # label, not necessarily the ROS odom /tf frame.
+  map_to_odom_frame_name: "${MOLA_MAP_TO_ODOM_FRAME|}"
+  # The /tf child frame the map->odom correction is published under. Empty = use
+  # map_to_odom_frame_name. Set this when the source's frame_id differs from the
+  # REP-105 odom /tf frame the external wheel driver publishes odom->base_link
+  # for (they must match for map->odom->base_link to connect).
+  map_to_odom_child_frame: "${MOLA_MAP_TO_ODOM_CHILD_FRAME|}"
+  # Other odometry source frame_ids (comma or space separated) whose T_map_to_odom is
+  # also published, as reference_frame -> <frame_id> (e.g. "lidar_odom", to draw the
+  # LiDAR odometry local map in the map frame).
+  map_to_odom_extra_frames: "${MOLA_MAP_TO_ODOM_EXTRA_FRAMES|}"
+
+  # If true, also advertise the fused vehicle pose in a distinct child frame
+  # (below) at the module rate: a high-rate fused pose that never collides with
+  # an odom->base_link chain on /tf. Default off.
+  publish_fused_vehicle_tf: ${MOLA_PUBLISH_FUSED_VEHICLE_TF|false}
+  fused_vehicle_frame_name: "${MOLA_TF_BASE_LINK_FUSED|base_link_fused}"
+
+  # If true, publish the estimated IMU attitude yaw bias (imu_attitude_yaw_bias_sigma_deg > 0)
+  # as module diagnostics, once per diagnostics period: the ROS 2 bridge publishes them as
+  # std_msgs/Float32 mola_diagnostics/<module>/imu_yaw_bias_deg and imu_yaw_bias_sigma_deg.
+  publish_imu_yaw_bias: ${MOLA_NAVSTATE_PUBLISH_IMU_YAW_BIAS|false}
+
+  # If true, publish the estimated GNSS receiver biases (gnss_bias_sigma_xy > 0) as module
+  # diagnostics (gnss_bias_<label>_{e,n,u}_m, gnss_bias_<label>_sigma_m).
+  publish_gnss_bias: ${MOLA_NAVSTATE_PUBLISH_GNSS_BIAS|false}
+
+  # If true (and imu_bias_tracking), publish each IMU gyroscope bias as module diagnostics:
+  # mola_diagnostics/<module>/imu_bias_<label>_gyro_{x,y,z}_deg_s and ..._gyro_sigma_deg_s.
+  publish_imu_biases: ${MOLA_NAVSTATE_PUBLISH_IMU_BIASES|false}
+
+  # If true (and estimate_geo_reference), publish the geo-reference convergence as module
+  # diagnostics, once per diagnostics period: georef_pos_sigma_m, georef_ori_sigma_deg,
+  # their thresholds georef_max_pos_sigma_m and georef_max_ori_sigma_deg,
+  # georef_azimuth_pinned and georef_converged (0/1).
+  publish_georef_convergence: ${MOLA_SE_PUBLISH_GEOREF_CONVERGENCE|false}
+
+  # --------------------------------------------------------------------------
+  # Kinematic Model & Motion Factors
+  # --------------------------------------------------------------------------
+
+  # Kinematic model for internal motion model factors
+  # Options: KinematicModel::ConstantVelocity, KinematicModel::Tricycle
+  kinematic_model: "${MOLA_NAVSTATE_KINEMATIC_MODEL|KinematicModel::ConstantVelocity}"
+
+  # Time window to keep past observations in the filter [seconds]
+  sliding_window_length: ${MOLA_NAVSTATE_SLIDING_WINDOW_SEC|6.0}
+
+  # Keep each keyframe's pose as it leaves the window (its final optimized
+  # value) and serve them via estimated_trajectory(). Only keyframes with a pose or
+  # odometry observation (not IMU, twist or GNSS only). Offline instrumentation:
+  # the container grows with the run, so it stays off in a live system.
+  keep_finalized_trajectory: ${MOLA_SMOOTHER_KEEP_TRAJECTORY|false}
+
+  # Minimum time difference between frames to create a new frame [seconds]
+  min_time_difference_to_create_new_frame: 0.01
+
+  # Maximum time to extrapolate velocity model since last observation [seconds]
+  # Valid estimations will be extrapolated only up to this time since the
+  # last incorporated observation. If a request is done farther away, an
+  # empty estimation will be returned.
+  # Beyond this time, empty estimations will be returned.
+  # (KITTI360 test_3 has some blackouts >=1.0 seconds while angular acceleration is high, so
+  #  this threshold must be < 1.0 s for that dataset)
+  max_time_to_use_velocity_model: ${MOLA_MAX_TIME_TO_USE_VELOCITY_MODEL|0.75}
+
+  # Warning threshold: emit warning if time between keyframes exceeds this [seconds]
+  # If the time between two keyframes is larger than this, a warning will be
+  # emitted; but the algorithm will keep trying its best.
+  time_between_frames_to_warning: 3.0
+
+  # When adding GNSS observations, specially with consumer grade receivers with errors larger
+  # than a few centimeters, we may be more permissive in the temporal distance between the GNSS
+  # datum and the associated existing keyframe. This parameter is the extended, alternative value
+  # to use instead of "min_time_difference_to_create_new_frame". [seconds]
+  # The fix goes to the closest keyframe, moved to the fix time with its twist.
+  gnss_nearby_keyframe_stamp_tolerance: 1.0
+
+  # When adding IMU observations, this is the temporal distance between the IMU reading
+  # and the associated existing keyframe. This applies to gravity-oriented (IMU attitude) and
+  # gravity-estimation (accelerometer) only factors, not to high-frequency IMU preintegration.
+  # This parameter is the extended, alternative value
+  # to use instead of "min_time_difference_to_create_new_frame". [seconds]
+  imu_nearby_keyframe_stamp_tolerance: 0.10
+
+  # High-rate same-sensor decimation for wheel odometry [seconds]. If > 0,
+  # readings arriving less than this after the last KEPT one are MERGED (dropped
+  # without advancing the pose anchor, so the next kept reading fuses the whole
+  # accumulated increment + covariance). Caps the keyframe rate a high-rate
+  # odometry stream imposes on the solver without losing motion. 0 = disabled.
+  # Default 0.1 (~10 Hz keyframes): a raw 30-50 Hz odom stream otherwise packs
+  # the sliding window with hundreds of variables. Merging is deterministic, so
+  # this is safe for both real-time and offline/reproducible runs.
+  odometry_min_sample_period: ${MOLA_ODOMETRY_MIN_SAMPLE_PERIOD|0.1}
+
+  # Wheel-odometry motion-model noise (MRPT's mmGaussian model: grows with
+  # the distance traveled / angle turned over each increment, rather than a
+  # fixed per-step sigma). Defaults match MRPT's CActionRobotMovement2D
+  # Gaussian model. Lower a1..a4 for platforms with accurate encoders and no
+  # wheel slip; raise for loose terrain (mud, gravel, vegetation).
+  # Units verified against MRPT's implementation, not its (wrong) docs
+  # comment: a2/a3 multiply CPose2D::phi(), which is radians -- see
+  # Parameters.h's fuller note. min_std_xy/min_std_phi_deg are NOT the
+  # effective floor: fuse_odometry_locked() adds a further +1e-4 to every
+  # diagonal covariance entry afterwards, i.e. sigma >= 0.01 m / ~0.57 deg
+  # regardless of these two values.
+  odom_motion_model_a1: ${MOLA_ODOM_MOTION_MODEL_A1|0.01} # [m/m]
+  odom_motion_model_a2: ${MOLA_ODOM_MOTION_MODEL_A2|0.05729577951} # [m/rad] MRPT default: RAD2DEG(0.001)
+  odom_motion_model_a3: ${MOLA_ODOM_MOTION_MODEL_A3|0.017453292519943295} # [rad/m] MRPT default: DEG2RAD(1.0)
+  odom_motion_model_a4: ${MOLA_ODOM_MOTION_MODEL_A4|0.05} # [rad/rad]
+  odom_motion_model_min_std_xy: ${MOLA_ODOM_MOTION_MODEL_MIN_STD_XY|1e-3} # [m], see effective-floor note above
+  odom_motion_model_min_std_phi_deg: ${MOLA_ODOM_MOTION_MODEL_MIN_STD_PHI_DEG|0.1} # [deg], see effective-floor note above
+
+  # Extra uncertainty of a planar wheel-odometry increment in what it does not
+  # measure (z; pitch and roll), on top of that floor. 0 asserts planar motion
+  # in the vehicle frame: right on even ground, raise both on uneven terrain.
+  odom_out_of_plane_std_z: ${MOLA_ODOM_OUT_OF_PLANE_STD_Z|0} # [m]
+  odom_out_of_plane_std_roll_pitch: ${MOLA_ODOM_OUT_OF_PLANE_STD_ROLL_PITCH|0} # [rad]
+
+  # High-rate same-sensor decimation for IMU [seconds]. If > 0, readings are
+  # averaged over periods of this length and one average per period is fused,
+  # so vibration faster than that does not alias into the factors. 0 = fuse
+  # every reading. Default 0.1.
+  imu_min_sample_period: ${MOLA_IMU_MIN_SAMPLE_PERIOD|0.1}
+
+  # If true, run the iSAM2 window solve in a dedicated backend thread and serve
+  # estimated_navstate() from a lock-free fast predictor (sub-ms queries),
+  # instead of running the solve synchronously on the caller's thread. Default
+  # true here, since this shipped config targets real-time deployments (e.g.
+  # mola_lidar_odometry). NOTE: async serving is NON-deterministic (the result
+  # depends on how far the backend has solved when a query lands). For OFFLINE /
+  # reproducible batch runs (e.g. mola-navstate-cli over a rawlog) set this to
+  # false (MOLA_ASYNC_BACKEND=false) to get the deterministic synchronous path.
+  async_backend: ${MOLA_ASYNC_BACKEND|true}
+
+  # Random walk model for linear acceleration uncertainty [m/s²]. A prior on
+  # the vehicle's acceleration, centripetal included: if tighter than the real
+  # accelerations of the platform, the optimizer cuts turns short and bends an
+  # accurate pose source with it (the source only constrains increments).
+  sigma_random_walk_acceleration_linear: ${MOLA_NAVSTATE_SIGMA_RANDOM_WALK_LINACC|5.0}
+
+  # Random walk model for angular acceleration uncertainty [rad/s²]
+  # Kept loose so the constant-velocity factor does not override the per-keyframe gyro
+  # prior and average genuine fast rotations away. See Parameters.h.
+  sigma_random_walk_acceleration_angular: ${MOLA_NAVSTATE_SIGMA_RANDOM_WALK_ANGACC|10.0}
+
+  # Low-pass the newest keyframe's velocity before using it as the short-term
+  # extrapolation prior. The newest keyframe is the boundary node of the window
+  # (constrained on one side only), so its raw velocity is the noisiest in the
+  # graph; extrapolating it un-damped injects jitter into a front end's motion
+  # prior. On by default (deterministic dt-aware EMA). Keep the time constant
+  # short: a lagging prior at the end of a turn pulls the registration off.
+  # Not applied to a query at the newest keyframe's own stamp.
+  predict_twist_filter_enabled: ${MOLA_NAVSTATE_PREDICT_TWIST_FILTER|true}
+  predict_twist_filter_time_const: ${MOLA_NAVSTATE_PREDICT_TWIST_TAU|0.1}
+
+  # Covariance of a prediction in an odometry source's own frame (the motion
+  # prior a LiDAR odometry front end receives): from that source's measured
+  # one-step prediction errors (running mean, time constant in seconds), not
+  # from the graph's twist marginal, which mostly reflects how loosely the
+  # kinematic factors tie velocities to poses.
+  predict_covariance_from_residuals: ${MOLA_NAVSTATE_PREDICT_COV_FROM_RESIDUALS|true}
+  predict_residual_time_const: ${MOLA_NAVSTATE_PREDICT_RESIDUAL_TAU|10.0}
+
+  # Uncertainty of the kinematic (numerical integration) factors that tie two
+  # consecutive keyframe poses through the twist. NOT scaled by dt: these are
+  # per-link sigmas, so their effective stiffness depends on the keyframe rate.
+  # Integrator uncertainty for position [m]. Loose, so that the velocities
+  # follow the poses and not the other way around.
+  sigma_integrator_position: ${MOLA_NAVSTATE_SIGMA_INTEGRATOR_POS|1.0}
+
+  # Integrator uncertainty for orientation [rad]. Note this ships 10x looser
+  # than the class default (0.1 rad): at 1.0 rad (57 deg) the orientation
+  # integration factor is close to free, leaving attitude constrained only by
+  # the pose and IMU factors.
+  sigma_integrator_orientation: ${MOLA_NAVSTATE_SIGMA_INTEGRATOR_ANG|1.0}
+
+  # Flat, dt-independent floor added to the covariance this estimator reports
+  # from estimated_navstate(). 0 = disabled, which is what every release before
+  # these keys existed did, so the shipped default changes nothing.
+  #
+  # Why a floor at all: a front end may use the reported covariance as a WEIGHT.
+  # mola_lidar_odometry turns a non-zero pose.cov_inv into a prior factor inside
+  # its ICP solve, so what this estimator reports decides how hard the
+  # registration is pinned to the prediction. The GTSAM marginal is the graph's
+  # honest opinion of its own extrapolation, and when the window is well
+  # conditioned that opinion is tight enough to dominate the scan data.
+  #
+  # The lightweight estimator has always had this knob under the same two names
+  # (state-estimation-simple.yaml: 0.5 m / 0.1 rad), which is the single largest
+  # difference between the priors the two estimators hand a front end. Set these
+  # to those values to make the two comparable.
+  #
+  # NOTE the env vars are deliberately NOT the simple estimator's
+  # MOLA_NAVSTATE_SIGMA_POSITION/_ANG: a sweep that runs both estimators in the
+  # same batch must be able to move one without moving the other.
+  sigma_relative_pose_linear: ${MOLA_SMOOTHER_SIGMA_REL_POSE_LIN|0.0} # [m]
+  sigma_relative_pose_angular: ${MOLA_SMOOTHER_SIGMA_REL_POSE_ANG|0.0} # [rad]
+
+  # Uncertainty for linear velocity estimated from consecutive poses [m/s]
+  sigma_twist_from_consecutive_poses_linear: 1.0
+
+  # Uncertainty for angular velocity estimated from consecutive poses [rad/s]
+  sigma_twist_from_consecutive_poses_angular: 1.0
+
+  # If enabled, the estimator will enforce z, pitch, and roll to be always 0:
+  enforce_planar_motion: ${MOLA_NAVSTATE_ENFORCE_PLANAR_MOTION|false}
+
+  # If set, pins the first robot frame to the "reference_frame" origin with the given sigma [m/rad].
+  # If that frame has no pose or odometry reading (e.g. IMU readings arrived first), the pin
+  # moves once to the first frame that has one.
+  #
+  # When to set (use 1e-6):
+  #   - estimate_geo_reference=true with neither odometry nor map-frame pose sources: the map
+  #     frame is defined by where the robot starts; without this anchor the GTSAM graph has a
+  #     rank-deficient null-space in the T_enu_to_map direction and geo-reference estimation
+  #     will not converge.
+  #   - Pure odometry (no GNSS)      : optional. Without it, the map frame is the frame of the
+  #     first odometry source; with it, the map origin is the robot's first pose.
+  #
+  # The pinned pose has identity rotation, so {map} is then as tilted as the robot's first
+  # pose (e.g. a base_link that is not level, or an IMU-defined base_link mounted upside
+  # down). Gravity-dependent factors take gravity from T_enu_to_map, so a tilted {map} is
+  # fine for them.
+  #
+  # When to leave empty:
+  #   - estimate_geo_reference=false with GNSS and a pre-built geo-referenced map: the robot
+  #     may start anywhere in the map; the fixed T_enu_to_map + GNSS directly constrain its
+  #     absolute position without needing an origin anchor.
+  link_first_pose_to_reference_origin_sigma: ${MOLA_LINK_FIRST_POSE_SIGMA|}
+
+  # --------------------------------------------------------------------------
+  # Initial State Estimation
+  # --------------------------------------------------------------------------
+
+  # Optional initial guess for the twist (vx vy vz: m/s, wx wy wz: rad/s):
+  # Initial velocity twist (linear: vx, vy, vz; angular: wx, wy, wz)
+  initial_twist: [ "${MOLA_INITIAL_VX|0.0}", 0.0, 0.0, 0.0, 0.0, 0.0 ]
+
+  # Defaults: somewhat confident that the vehicle is near rest.
+  # Change these if needed to start with the vehicle at high speed.
+  # Initial linear velocity uncertainty [m/s]
+  initial_twist_sigma_lin: ${MOLA_INITIAL_TWIST_SIGMA_LIN|20.0}
+
+  # Initial angular velocity uncertainty [rad/s]
+  initial_twist_sigma_ang: ${MOLA_INITIAL_TWIST_SIGMA_ANG|3.0}
+
+  # --------------------------------------------------------------------------
+  # IMU Related
+  # --------------------------------------------------------------------------
+
+  # When an IMU provides global attitude measurements (azimuth and gravity aligned), this is the
+  # uncertainty or noise sigma [degrees]. 0 ignores IMU attitude (e.g. drivers publishing a
+  # constant placeholder orientation).
+  imu_attitude_sigma_deg: "${MOLA_IMU_ATTITUDE_SIGMA|2.0}"
+
+  # When an IMU provides global attitude measurements (azimuth and gravity aligned), this must
+  # define the angle (in degrees) to add to IMU yaw orientation to obtain azimuth so 0 deg is
+  # North. Note that ENU axes are such vehicle yaw is 0 when pointing East instead.
+  # Example cases:
+  # - IMU absolute yaw=0 points True North ==> offset=0
+  # - IMU absolute yaw=0 points East ==> offset=-90
+  imu_attitude_azimuth_offset_deg: "${MOLA_IMU_ATTITUDE_AZIMUTH_OFFSET|0.0}"
+
+  # Stationary sigma [deg] of an unknown bias of the IMU azimuth (yaw), estimated as a state
+  # shared by all readings, so averaging them never brings the heading sigma below it while
+  # nothing else observes the heading. 0 disables it (readings fused as independent).
+  imu_attitude_yaw_bias_sigma_deg: "${MOLA_IMU_ATTITUDE_YAW_BIAS_SIGMA|0.0}"
+
+  # Correlation time [s] of that bias (first-order Gauss-Markov process).
+  imu_attitude_yaw_bias_time_constant: "${MOLA_IMU_ATTITUDE_YAW_BIAS_TIME_CONSTANT|120.0}"
+
+  # Minimum period [s] between fused attitude readings of each IMU (0 = all, after
+  # imu_min_sample_period). Consecutive readings are strongly correlated: a high rate adds
+  # cost but no information. Gravity and angular velocity are not affected.
+  imu_attitude_min_sample_period: "${MOLA_IMU_ATTITUDE_MIN_SAMPLE_PERIOD|0.5}"
+
+  # When using an IMU with acceleration, use this sigma [deg] to estimate the up-vector, hence
+  # gravity-align the map.
+  # Set to 0 to disable.
+  imu_normalized_gravity_alignment_sigma: "${MOLA_IMU_GRAVITY_ALIGNMENT_SIGMA|2.0}"
+
+  # Accelerometer readings are averaged over periods of about this length [s], one gravity
+  # factor per period (0 = one per imu_min_sample_period reading). Short averages on a
+  # vibrating vehicle tilt by several degrees; vibration averages out over ~1 s.
+  imu_gravity_min_sample_period: "${MOLA_IMU_GRAVITY_MIN_SAMPLE_PERIOD|1.0}"
+
+  # Remove the centripetal acceleration of a turn (gyro x estimated velocity)
+  # from the accelerometer before averaging it: it does not average out over a
+  # turn, and would read as a tilt towards its outside.
+  imu_gravity_compensate_centripetal: ${MOLA_IMU_GRAVITY_COMPENSATE_CENTRIPETAL|true}
+
+  # When an IMU provides angular velocity (gyroscope), add a direct prior on the
+  # corresponding keyframe's body-frame angular-velocity variable [rad/s], instead of
+  # leaving it constrained only by the constant-velocity kinematic factor between
+  # keyframes. Set to 0 to disable. Deliberately loose (~5.7 deg/s): a single raw
+  # sample taken as the keyframe-interval average on a vibrating platform; tighter
+  # values over-constrain and can make the window singular. See Parameters.h.
+  imu_angular_velocity_sigma: "${MOLA_IMU_ANGULAR_VELOCITY_SIGMA|0.10}"
+
+  # IMU bias tracking: gyroscope and accelerometer biases of each IMU, updated at every
+  # standstill (detected from its readings, vetoed by motion hints from the odometry
+  # inputs), offered to other modules (mola::ImuBiasSource, e.g. LiDAR odometry deskew).
+  imu_bias_tracking: ${MOLA_NAVSTATE_IMU_BIAS_TRACKING|false}
+  # IMUs tracked, whether fused or not (do_process_imu_labels_re does not apply):
+  imu_bias_labels_re: "${MOLA_NAVSTATE_IMU_BIAS_LABELS|.*}"
+  # Subtract the tracked gyro bias from the fused angular velocities:
+  imu_bias_correct_angular_velocity: true
+  # Motion hints: "static" below both thresholds (above the inputs' jitter at rest),
+  # over pose increments of at least:
+  imu_bias_hint_max_speed: 0.1  # [m/s]
+  imu_bias_hint_max_angular_speed_deg: 0.1  # [deg/s]
+  imu_bias_hint_min_period: 1.0  # [s]
+  # mola::imu::ImuBiasTracker parameters (defaults if not given):
+  imu_bias_tracker:
+    standstill_window: 1.0  # [s]
+    # [s] how long readings wait for odometry hints: hint period plus odometry latency
+    max_hint_latency: 1.0
+
+  # IMU preintegration between consecutive keyframes (gtsam::ImuFactor on the raw
+  # readings), with gyroscope and accelerometer biases as states. Gravity is along -z
+  # of {enu} (through T_enu_to_map), so {map} need not be level. Noise densities are
+  # per sqrt(Hz). Inert without IMU readings.
+  imu_preintegration:
+    enabled: ${MOLA_SMOOTHER_IMU_PREINTEGRATION|true}
+    sensor_label_re: "${MOLA_SMOOTHER_IMU_PREINT_LABELS|.*}"
+    # Preintegrate the gyroscope only (rotation factors), for accelerometers too
+    # disturbed to integrate, e.g. on a vibrating vehicle:
+    gyro_only: ${MOLA_SMOOTHER_IMU_PREINTEGRATION_GYRO_ONLY|false}
+    # With gyro_only: up to this many IMUs (1-3), each with its own gyro bias:
+    max_imus: ${MOLA_SMOOTHER_IMU_PREINTEGRATION_MAX_IMUS|1}
+    gyro_noise_density: ${MOLA_IMU_GYRO_NOISE_DENSITY|2.4e-4}  # [rad/s/sqrt(Hz)]
+    accel_noise_density: ${MOLA_IMU_ACC_NOISE_DENSITY|1.6e-3}  # [m/s^2/sqrt(Hz)]
+    gyro_bias_random_walk: ${MOLA_IMU_GYRO_BIAS_RW|2e-5}  # [rad/s^2/sqrt(Hz)]
+    accel_bias_random_walk: ${MOLA_IMU_ACC_BIAS_RW|3e-4}  # [m/s^3/sqrt(Hz)]
+    # Multiplier taking the accelerometer readings to m/s^2. 0 = automatic: some
+    # drivers publish them in units of g, told apart once by their mean norm.
+    accel_scale: ${MOLA_IMU_ACC_SCALE|0}
+    # Constant-velocity linear factors are kept, this much weaker, on every link:
+    linear_kinematics_sigma_scale: ${MOLA_SMOOTHER_IMU_PREINT_KIN_SCALE|10.0}
+
+  # --------------------------------------------------------------------------
+  # Geo-referencing
+  # --------------------------------------------------------------------------
+
+  # If true, this estimator will try to estimate the best geo-referencing for {enu} ->
+  # {map} from incoming GNSS readings and other sensors. If false, geo-referencing is
+  # assumed to be given from either these initial parameters or, if not set, from an external
+  # source (e.g. a geo-referenced .mm map loaded in mola_lidar_odometry).
+  estimate_geo_reference: "${MOLA_ESTIMATE_GEO_REF|false}"
+
+  # Lower bounds [m] on the horizontal and vertical sigmas of a GNSS fix. RTK
+  # receivers report ~1 cm, less than time-stamping, lever arm and odometry
+  # errors: below these floors an overconfident fix bends the trajectory.
+  # 0 = use the receiver covariance as is.
+  gnss_min_sigma_floor_xy: ${MOLA_NAVSTATE_GNSS_MIN_SIGMA_XY|0.10}
+  gnss_min_sigma_floor_z: ${MOLA_NAVSTATE_GNSS_MIN_SIGMA_Z|0.30}
+
+  # GNSS robust kernel: huber, or redescending cauchy, geman_mcclure, dcs
+  # (scale: gnss_huber_threshold).
+  gnss_robust_kernel: ${MOLA_NAVSTATE_GNSS_ROBUST_KERNEL|huber}
+  gnss_huber_threshold: ${MOLA_NAVSTATE_GNSS_HUBER|1.5}  # [sigmas]
+
+  # GNSS admission tests and innovation gate (see Parameters.h). Rejected fixes
+  # are logged and counted.
+  gnss_accepted_fix_qualities: "${MOLA_NAVSTATE_GNSS_FIX_QUALITIES|}"  # e.g. "4 5"; empty = any
+  gnss_max_horizontal_sigma: ${MOLA_NAVSTATE_GNSS_MAX_HORIZ_SIGMA|0.0}  # [m], 0 = no limit
+  gnss_max_sigma_ratio: ${MOLA_NAVSTATE_GNSS_MAX_SIGMA_RATIO|0.0}  # vs. the lowest recent sigma, 0 = off
+  gnss_sigma_ratio_window: ${MOLA_NAVSTATE_GNSS_SIGMA_RATIO_WINDOW|300.0}  # [s]
+  gnss_max_height_deviation: ${MOLA_NAVSTATE_GNSS_MAX_HEIGHT_DEV|0.0}  # [m] from the datum, 0 = no limit
+  gnss_gate_chi2: ${MOLA_NAVSTATE_GNSS_GATE_CHI2|25.0}  # 0 = no innovation gate
+  gnss_gate_prediction_sigma: ${MOLA_NAVSTATE_GNSS_GATE_PRED_SIGMA|0.5}  # [m]
+  gnss_gate_drift_per_meter: ${MOLA_NAVSTATE_GNSS_GATE_DRIFT|0.02}  # [m/m]
+  gnss_gate_reacquire_after: ${MOLA_NAVSTATE_GNSS_GATE_REACQUIRE|10}  # fixes, 0 = never
+  gnss_gate_reacquire_min_path: ${MOLA_NAVSTATE_GNSS_GATE_REACQUIRE_PATH|5.0}  # [m]
+  gnss_gate_reacquire_max_sigma: ${MOLA_NAVSTATE_GNSS_GATE_REACQUIRE_MAX_SIGMA|0.2}  # [m], 0 = off
+  gnss_max_plausible_speed: ${MOLA_NAVSTATE_GNSS_MAX_SPEED|50.0}  # [m/s]
+  gnss_datum_min_consistent_fixes: ${MOLA_NAVSTATE_GNSS_DATUM_MIN_FIXES|3}
+
+  # GNSS receiver bias states (see Parameters.h): a slowly varying position offset
+  # per receiver (Gauss-Markov, stationary sigma and correlation time), for low-cost
+  # receivers whose error is mostly bias. The receiver sigmas then stand for the white
+  # part of the error only. With one receiver and an estimated geo-reference,
+  # convergence_max_position_sigma must be above gnss_bias_sigma_xy.
+  gnss_bias_sigma_xy: ${MOLA_NAVSTATE_GNSS_BIAS_SIGMA_XY|0.0}  # [m], 0 = no bias states
+  gnss_bias_sigma_z: ${MOLA_NAVSTATE_GNSS_BIAS_SIGMA_Z|0.0}  # [m], 0 = horizontal only
+  gnss_bias_time_constant: ${MOLA_NAVSTATE_GNSS_BIAS_TIME_CONSTANT|300.0}  # [s]
+  gnss_bias_labels_re: "${MOLA_NAVSTATE_GNSS_BIAS_LABELS|}"  # receivers with a bias state (regex), empty = none
+  # Sigmas of the white part of their error, replacing the reported ones (0 = keep them):
+  gnss_bias_white_sigma_xy: ${MOLA_NAVSTATE_GNSS_BIAS_WHITE_SIGMA_XY|0.0}  # [m]
+  gnss_bias_white_sigma_z: ${MOLA_NAVSTATE_GNSS_BIAS_WHITE_SIGMA_Z|0.0}  # [m]
+  # A bias estimate this many sigmas away restarts its chain (odometry drift), 0 = never:
+  gnss_bias_restart_sigmas: ${MOLA_NAVSTATE_GNSS_BIAS_RESTART_SIGMAS|3.0}
+
+  # If set, the final geo-reference (datum + T_enu_to_map) is written to this YAML
+  # file (mp2p_icp georeferencing format) when the estimator is destroyed.
+  save_final_georef_to_file: "${MOLA_SE_SAVE_GEOREF_FILE|}"
+
+  # If estimate_geo_reference is false and this is set, the geo-referencing will be taken
+  # from this value and never attempted to be optimized or changed.
+  # Other geo-reference information coming from external sources may override this fixed initial
+  # value, though.
+  # Fixed geo-reference to use when estimate_geo_reference is false
+  # fixed_geo_reference: { latitude_deg: 0.0, longitude_deg: 0.0, altitude: 0.0 }
+
+  # Convergence Detection:
+  # Maximum position sigma (m) to consider converged
+  convergence_max_position_sigma: "${MOLA_SE_CONVERGENCE_POS_SIGMA|1.0}"
+
+  # Maximum orientation sigma (deg) to consider converged
+  convergence_max_orientation_sigma_deg: "${MOLA_SE_CONVERGENCE_ORI_SIGMA|5.0}"
+
+  # If true and estimate_geo_reference is true, publish geo-ref on convergence
+  publish_estimated_georef_on_convergence: "${MOLA_SE_PUBLISH_GEOREF_ON_CONV|true}"
+  # Keep following (and re-publishing) T_enu_to_map once converged, even if its
+  # sigmas grow (e.g. no odometry source anchoring {map}):
+  georef_track_after_convergence: ${MOLA_SE_GEOREF_TRACK_AFTER_CONVERGENCE|false}
+  # Convergence from the vehicle pose uncertainty in {enu}, not from the separate
+  # marginals of T_enu_to_map and of the pose in {map}:
+  georef_convergence_in_enu: ${MOLA_SE_GEOREF_CONVERGENCE_IN_ENU|false}
+
+  # --------------------------------------------------------------------------
+  # Nonlinear Optimization
+  # --------------------------------------------------------------------------
+
+  # Each new sensor will become a call to isam2.update(), plus this number of additional
+  # refining steps. In theory, more steps lead to more accurate results.
+  # Extra iSAM2 update() iterations per keyframe, beyond the first. This is the
+  # single largest cost term in the backend: dropping it from 3 to 1 cuts total
+  # wall-clock by about a third, far more than shortening the sliding window
+  # (a 4x shorter window buys only 25%). Exposed so deployments with a
+  # real-time budget can trade relinearization effort for latency.
+  additional_isam2_update_steps: ${MOLA_SMOOTHER_ISAM2_EXTRA_STEPS|3}
+
+  # iSAM2 relinearization threshold for poses [m, rad]: a pose is relinearized
+  # only once its estimate moved this much from its linearization point.
+  # Coarser values leave the solution away from the optimum by more than an
+  # accurate pose source's own error. Velocities and biases use 0.1.
+  isam2_relinearize_threshold: ${MOLA_SMOOTHER_ISAM2_RELIN_THRESHOLD|0.01}
+
+  # Eliminate the newest states last, so they stay at the root of the iSAM2
+  # Bayes tree and each update and query of the current state stays cheap.
+  # Only has an effect with GTSAM 4.2.
+  isam2_newest_keys_last: ${MOLA_SMOOTHER_ISAM2_NEWEST_KEYS_LAST|true}
+
+  # --------------------------------------------------------------------------
+  # Sensor Input Filtering (Regex Patterns)
+  # --------------------------------------------------------------------------
+
+  # Regular expression to filter IMU sensor labels/topics for processing
+  # Default accepts all: ".*". Same variable as mola_lidar_odometry's
+  # state-estimation-simple.yaml, e.g. to leave out an IMU that is only meant
+  # to be stored in simplemap keyframes.
+  do_process_imu_labels_re: "${MOLA_NAVSTATE_IMU_SENSOR_NAME|.*}"
+
+  # Regular expression to filter odometry input labels/topics for processing
+  # Default accepts all: ".*"
+  do_process_odometry_labels_re: ".*"
+
+  # High-rate same-sensor decimation for fuse_pose() sources [seconds]. A pose
+  # source publishing in the hundreds of Hz otherwise packs the sliding window
+  # with keyframes carrying no new information, and the solver pays for each.
+  # Readings arriving less than this after the last KEPT one of the same
+  # frame_id are dropped before reaching the graph. Nothing is lost for
+  # odometry frames: a dropped reading does not advance the source's chain of
+  # increments, so the next kept one asserts the whole merged span as a single
+  # increment. It applies to EVERY fuse_pose() source (LiDAR odometry too):
+  # keep it well below the period of any source that must not be thinned, or
+  # timestamp jitter alone drops every other reading of it.
+  # 0 = disabled, which is the behavior before this key existed.
+  pose_min_sample_period: ${MOLA_POSE_MIN_SAMPLE_PERIOD|0.0}
+
+  # A pose reading stamped more than this after both the previous reading of
+  # its frame_id and the newest reading of the other inputs (those that
+  # delivered readings since then) is dropped (a wrong stamp): kept, the next
+  # correct readings of that source would be dropped as out of order. After 10
+  # in a row, that source is accepted again.
+  # 0 = disabled.
+  pose_max_lead_time: ${MOLA_POSE_MAX_LEAD_TIME|0.5}
+
+  # Poses in any frame other than reference_frame_name (wheel, visual, LiDAR
+  # odometry, e.g. nav_msgs/Odometry topics) drift, so they are fused as a
+  # chain of increments between consecutive keyframes, plus one absolute
+  # factor on the first reading. The covariance such a source publishes is that
+  # of its absolute dead-reckoned pose, which says nothing about one increment,
+  # so the accuracy of ONE INCREMENT is set here instead (sigma_lin >= 0,
+  # sigma_ang > 0).
+  # It describes one increment, whatever it spans; put motion-dependent error
+  # in the *_per_sqrt_* growth terms below, which scale with the increment.
+  # The defaults suit LiDAR odometry; wheel or visual odometry needs its own
+  # (e.g. 0.02 m and 0.005 rad).
+  # sigma_lin 0 = automatic: 0.1 mm once an IMU is being preintegrated (not
+  # gyro_only), 2 cm otherwise (e.g. LiDAR odometry without IMU).
+  relative_pose_increment_sigma_lin: ${MOLA_REL_POSE_INCR_SIGMA_LIN|0}  # [m]
+  relative_pose_increment_sigma_ang: ${MOLA_REL_POSE_INCR_SIGMA_ANG|1e-5}  # [rad]
+
+  # Growth of the per-increment uncertainty with the size of the increment,
+  # as a random walk: variance = sigma_lin^2 + k^2 * distance (and likewise
+  # for the rotated angle). Slips and skids happen while moving, independently
+  # along the path; growing the VARIANCE linearly keeps the total asserted over
+  # a path independent of how it is split into increments. The flat sigmas
+  # above act as the stationary floor. 0 = disabled.
+  relative_pose_increment_sigma_per_sqrt_meter: ${MOLA_REL_POSE_INCR_SIGMA_PER_SQRT_M|0.0}  # [m/sqrt(m)]
+  relative_pose_increment_sigma_per_sqrt_rad: ${MOLA_REL_POSE_INCR_SIGMA_PER_SQRT_RAD|0.0}  # [rad/sqrt(rad)]
+
+  # If true, odometry-frame increments take the covariance the source publishes with
+  # each reading (right for LiDAR registration against a local map), instead of the
+  # relative_pose_increment_sigma_* values above.
+  relative_pose_increment_from_source_covariance: ${MOLA_REL_POSE_INCR_FROM_SOURCE_COV|false}
+
+  # Huber m-estimator threshold for fuse_pose() factors ("map" priors and
+  # odometry increments alike), in whitened units (sigmas of the covariance given for each factor,
+  # so only meaningful with calibrated covariances). A dead-reckoning source
+  # produces occasional gross errors, a slipped foot or a skidded wheel, and
+  # under a plain Gaussian each one pulls with unbounded weight. 0 = disabled.
+  pose_robust_huber_threshold: ${MOLA_POSE_ROBUST_HUBER|0.0}
+  # The same for wheel odometry increments, in sigmas of its motion model. 0 disables it.
+  odometry_robust_huber_threshold: ${MOLA_ODOM_ROBUST_HUBER|0.0}
+
+  # Fusing a dataset's own reference trajectory (a CObservationRobotPose
+  # labeled "ground_truth") would invalidate any accuracy number measured
+  # against it. Opt-in only.
+  fuse_ground_truth_label: ${MOLA_FUSE_GROUND_TRUTH|false}
+
+  # Regular expression to filter GNSS (GPS) labels/topics for processing
+  # (MOLA_NAVSTATE_GNSS_SENSOR_NAME is a regex too). Default accepts all: ".*"
+  do_process_gnss_labels_re: "${MOLA_NAVSTATE_GNSS_SENSOR_NAME|.*}"
+
+# ============================================================================
+# End of Configuration
+# ============================================================================

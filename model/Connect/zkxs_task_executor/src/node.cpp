@@ -110,16 +110,6 @@ TaskExecutor::TaskExecutor()
     "/task_executor/view", rclcpp::QoS(64).reliable().transient_local());
   navigation_activity_ = create_publisher<msg::NavigationActivity>(
     "/task_executor/navigation_activity", reliable);
-  readiness_sub_ = create_subscription<msg::Readiness>(
-    "/task_executor/readiness", reliable, [this](msg::Readiness::ConstSharedPtr data) {
-      if (maps_) {
-        return;
-      }
-      if (readiness_ && data->binding.coordinate_epoch < readiness_->message.binding.coordinate_epoch) {
-        return;
-      }
-      update(readiness_, *data, readiness_timeout_);
-    });
   lease_sub_ = create_subscription<msg::ControlLease>(
     "/task_executor/control_lease", reliable, [this](msg::ControlLease::ConstSharedPtr data) {
       if (lease_ && data->revision < lease_->message.revision) {
@@ -132,6 +122,9 @@ TaskExecutor::TaskExecutor()
     [this](Drive::ConstSharedPtr data) {
       update(drive_, *data, drive_timeout_);
       observe_estop();
+      if (maps_) {
+        maps_->observe_drive(data);
+      }
     });
   arbiter_sub_ = create_subscription<Arbiter>(
     "/control/arbiter_status", reliable, [this](Arbiter::ConstSharedPtr data) {
@@ -140,6 +133,9 @@ TaskExecutor::TaskExecutor()
         highest_epoch_ = std::max(highest_epoch_, arbiter_->message.lease_epoch);
       }
       observe_estop();
+      if (maps_) {
+        maps_->observe_arbiter(data);
+      }
     });
   mutate_server_ = create_service<Mutate>(
     "~/mutate", [this](Mutate::Request::SharedPtr req, Mutate::Response::SharedPtr out) {
@@ -181,6 +177,14 @@ TaskExecutor::TaskExecutor()
 void TaskExecutor::configure_maps()
 {
   if (!declare_parameter("enable_map_management", false)) {
+    readiness_sub_ = create_subscription<msg::Readiness>(
+      "/task_executor/readiness", rclcpp::QoS(1).reliable().durability_volatile(),
+      [this](msg::Readiness::ConstSharedPtr data) {
+        if (readiness_ && data->binding.coordinate_epoch < readiness_->message.binding.coordinate_epoch) {
+          return;
+        }
+        update(readiness_, *data, readiness_timeout_);
+      });
     return;
   }
   maps_ = std::make_unique<MapCoordinator>(*this);
