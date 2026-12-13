@@ -6,7 +6,7 @@
 
 以下独立等待容器供首次构建使用。联合部署的日常常驻由 [main 的双容器 systemd 单元](https://github.com/Hr-Senerity/zkxs/blob/main/README.md#jetson-双容器部署)统一管理。使用同一工作树切换启动方式时，先停止独立实例。
 
-单独调试 Core 时，在 NX 以开发用户检出 `dev/robot_core`，例如 `/home/nvidia/zkxs-dev/robot_core`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖将当前检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 Core 的 colcon 模板。DDS 和设备映射沿用基础配置。
+单独调试 Core 时，在 NX 以开发用户使用已包含本次源码迁移的目标分支，例如本地 `feature/core-source-integration`，不假定远端已经提供此分支。下文假设检出目录为 `/home/nvidia/zkxs-dev/robot_core`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖将当前检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 Core 的 colcon 模板。DDS 和设备映射沿用基础配置。
 
 使用独立的 USB 投影目录和 Compose 项目，便于同时保留其他实例。以下命令假定已有 Jetson 本地镜像，并使用独立的 USB 投影定时器。
 
@@ -43,7 +43,7 @@ export MAKEFLAGS=-j2 CMAKE_BUILD_PARALLEL_LEVEL=2
 colcon build
 ```
 
-部署用 `bash scripts/build-workspace.sh robot_core`，也只调用一次 colcon。脚本加构建锁，跟踪系统包及构建配置变化，并核查安装文件。两个包并行、每包两路编译。Core 产物位于 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。Vision 使用独立模板和产物。Nav2 和驱动沿用 RelWithDebInfo，MOLA 目录树单独使用 Release 与 `-O1 -DNDEBUG`，mp2p 关闭测试、Python 和应用。网关首次构建仍需能获取 Cargo.lock 所列依赖或提供离线源。镜像检查继续要求源码版 Nav2 和 APT 提供的 MOLA 系统库。
+部署用 `bash scripts/build-workspace.sh robot_core`，也只调用一次 colcon。脚本加构建锁，跟踪系统包及构建配置变化，并核查安装文件。两个包并行、每包两路编译。Core 产物位于 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。Vision 使用独立模板和产物。Nav2 和驱动沿用 RelWithDebInfo，MOLA 目录树单独设置 Release 与 `CMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG`。沿用上游 mola_common 宏的部分目标仍在末尾追加 `-O3`，与迁移前相同。mp2p 关闭测试、Python 和应用。网关首次构建仍需能获取 Cargo.lock 所列依赖或提供离线源。镜像检查继续要求源码版 Nav2 和 APT 提供的 MOLA 系统库。
 
 ### 从旧分离构建升级
 
