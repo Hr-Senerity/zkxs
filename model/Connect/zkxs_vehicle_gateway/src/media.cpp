@@ -1,3 +1,6 @@
+#ifdef ZKXS_HEVC
+#include "zkxs_vehicle_gateway/hevc_preview.hpp"
+#endif
 #include "zkxs_vehicle_gateway/media.hpp"
 #include "zkxs_vehicle_gateway/depth_rvl.hpp"
 
@@ -9,7 +12,6 @@
 #include <thread>
 #include <unordered_set>
 
-#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -42,15 +44,13 @@ Json header(const Header & value)
     {"frame_id", value.frame_id}};
 }
 
-constexpr std::array<std::size_t,3> bytes{61440,depth_rvl_limit,25600};
+constexpr std::array<std::size_t,3> bytes{0,depth_rvl_limit,25600};
 
-cv::Mat image_pixels(const Img & input, bool depth)
+cv::Mat depth_pixels(const Img & input)
 {
   const auto encoding = std::string_view(input.encoding);
   int format{};
-  if (!depth && (encoding == "rgb8" || encoding == "bgr8" || encoding == "mono8")) {
-    format = encoding == "mono8" ? CV_8UC1 : CV_8UC3;
-  } else if (depth && (encoding == "16UC1" || encoding == "mono16" || encoding == "32FC1")) {
+  if (encoding == "16UC1" || encoding == "mono16" || encoding == "32FC1") {
     format = encoding == "32FC1" ? CV_32FC1 : CV_16UC1;
   } else {
     return {};
@@ -58,19 +58,16 @@ cv::Mat image_pixels(const Img & input, bool depth)
   if (!input.width || !input.height || input.width > 4096 || input.height > 4096 ||
     static_cast<std::uint64_t>(input.width) * CV_ELEM_SIZE(format) > input.step ||
     static_cast<std::uint64_t>(input.step) * input.height > input.data.size() ||
-    (depth && input.is_bigendian != (std::endian::native == std::endian::big)))
+    (input.is_bigendian != (std::endian::native == std::endian::big)))
   {
     return {};
   }
   cv::Mat raw(input.height,input.width,format,const_cast<unsigned char *>(input.data.data()),input.step);
-  const double ratio = std::min({1., (depth ? 320. : 640.)/input.width,
-    (depth ? 180. : 360.)/input.height});
+  const double ratio = std::min({1., 320./input.width,
+    180./input.height});
   cv::Mat result;
   cv::resize(raw, result, cv::Size(std::max(1,int(input.width*ratio)),
-      std::max(1,int(input.height*ratio))), 0., 0., depth ? cv::INTER_NEAREST : cv::INTER_AREA);
-  if (encoding == "rgb8") {
-    cv::cvtColor(result,result,cv::COLOR_RGB2BGR);
-  }
+      std::max(1,int(input.height*ratio))), 0., 0., cv::INTER_NEAREST);
   if (format == CV_32FC1) {
     cv::Mat millimeters(result.rows,result.cols,CV_16UC1);
     for (int y=0; y<result.rows; ++y) {
@@ -85,30 +82,23 @@ cv::Mat image_pixels(const Img & input, bool depth)
   return result;
 }
 
-std::shared_ptr<VehicleMedia::Frame> encode_image(const Img & input, bool depth)
+std::shared_ptr<VehicleMedia::Frame> encode_depth(const Img & input)
 {
-  auto pixels = image_pixels(input,depth);
+  auto pixels = depth_pixels(input);
   if (pixels.empty() || input.header.frame_id.empty()) {
+    return {};
+  }
+  if (!pixels.isContinuous()) {return {};}
+  auto encoded = encode_depth_rvl({pixels.ptr<std::uint16_t>(), pixels.total()});
+  if (encoded.empty() || encoded.size() > bytes[1]) {
     return {};
   }
   auto out = std::make_shared<VehicleMedia::Frame>();
   out->header = header(input.header);
   out->header["width_px"] = pixels.cols;
   out->header["height_px"] = pixels.rows;
-  if (depth) {
-    if (!pixels.isContinuous()) {return {};}
-    out->payload = encode_depth_rvl({pixels.ptr<std::uint16_t>(), pixels.total()});
-    if (out->payload.empty() || out->payload.size() > bytes[1]) {return {};}
-    out->header.update(Json{{"depth_unit_m",.001},{"invalid_value",0},{"aligned_to_rgb",false}});
-  } else {
-    std::vector<unsigned char> encoded;
-    if (!cv::imencode(".jpg",pixels,encoded,{cv::IMWRITE_JPEG_QUALITY,72}) ||
-      encoded.size() > bytes[0])
-    {
-      return {};
-    }
-    out->payload.assign(reinterpret_cast<const char *>(encoded.data()),encoded.size());
-  }
+  out->header.update(Json{{"depth_unit_m",.001},{"invalid_value",0},{"aligned_to_rgb",false}});
+  out->payload = std::move(encoded);
   return out;
 }
 }
@@ -117,12 +107,16 @@ struct VehicleMedia::Impl
 {
   Impl(RosAdapter & node) : ros(node),
     enabled(node.declare_parameter("enable_media_preview", false)),
-    rgb_name(node.declare_parameter("rgb_preview_topic", std::string("/camera/color/image_raw"))),
     depth_name(node.declare_parameter("depth_preview_topic", std::string("/camera/depth/image_raw")))
   {
     if (!enabled) {
       return;
     }
+#ifdef ZKXS_HEVC
+    if (node.declare_parameter("enable_nv12_preview", true)) {
+      video = std::make_unique<HevcPreview>(node);
+    }
+#endif
     tf = std::make_shared<tf2_ros::Buffer>(ros.get_clock());
     listener = std::make_unique<tf2_ros::TransformListener>(*tf, ros.shared_from_this(), false);
     worker = std::jthread([this](std::stop_token token) {run(token);});
@@ -222,7 +216,7 @@ struct VehicleMedia::Impl
     using Clock = std::chrono::steady_clock;
     std::array<Clock::time_point,3> next{};
     while (!token.stop_requested()) {
-      for (std::size_t stream=0; stream<3; ++stream) {
+      for (std::size_t stream=1; stream<3; ++stream) {
         const auto now = Clock::now();
         Img::ConstSharedPtr image;
         Cloud::ConstSharedPtr cloud;
@@ -242,12 +236,12 @@ struct VehicleMedia::Impl
         if (!image && !cloud) {
           continue;
         }
-        next[stream] = now + (stream == 0 ? 200ms : 100ms);
+        next[stream] = now + 100ms;
         try {
           std::shared_ptr<Frame> result;
           if (image) {
             const auto age = ros.age_ms(image->header.stamp);
-            if (age && *age < 1000) { result = encode_image(*image,stream == 1); }
+            if (age && *age < 1000) { result = encode_depth(*image); }
           } else {
             const auto age = ros.age_ms(cloud->header.stamp);
             if (age && *age < 1200) { result = encode_cloud(*cloud); }
@@ -278,7 +272,10 @@ struct VehicleMedia::Impl
 
   RosAdapter & ros;
   const bool enabled;
-  const std::string rgb_name,depth_name;
+  const std::string depth_name;
+#ifdef ZKXS_HEVC
+  std::unique_ptr<HevcPreview> video;
+#endif
   mutable std::mutex mutex;
   std::array<unsigned,3> refs{};
   std::array<std::uint64_t,3> sequences{},generations{};
@@ -303,10 +300,7 @@ Json VehicleMedia::profiles() const
   const auto topic = impl_->ros.get_node_topics_interface()->resolve_topic_name("/rslidar_points");
   const auto kind = topic == "/rslidar_points_filtered" ? "filtered" :
     topic == "/rslidar_points" ? "raw" : "custom";
-  return Json::array({
-    {{"stream_id","front_rgb"},{"source","front_camera"},{"stream","rgb"},{"encoding","jpeg"},
-      {"profile","rgb_low"},{"max_fps",5},{"max_width_px",640},{"max_height_px",360},
-      {"max_frame_bytes",bytes[0]}},
+  Json profiles = Json::array({
     {{"stream_id","front_depth"},{"source","front_camera"},{"stream","depth"},{"encoding","rvl_depth_mm"},
       {"profile","depth_low"},{"max_fps",10},{"max_width_px",320},{"max_height_px",180},
       {"max_frame_bytes",bytes[1]}},
@@ -314,10 +308,22 @@ Json VehicleMedia::profiles() const
       {"source_topic",topic},{"source_kind",kind},
       {"profile","cloud_low"},{"max_fps",10},{"max_points",4096},{"max_frame_bytes",bytes[2]}}
   });
+#ifdef ZKXS_HEVC
+  if (!impl_->video) {return profiles;}
+  for (const auto * name : {"rgb_hevc","recognition_hevc"}) {
+    profiles.push_back({{"stream_id","front_rgb"},{"source","front_camera"},{"stream","rgb"},
+      {"encoding","hevc_annex_b"},{"profile",name},{"max_fps",30},{"max_width_px",1280},
+      {"max_height_px",720},{"max_frame_bytes",1048576},{"bitrate_bps",4000000},{"idr_interval",30}});
+  }
+#endif
+  return profiles;
 }
 
-void VehicleMedia::retain(std::size_t stream)
+void VehicleMedia::retain(std::size_t stream, [[maybe_unused]] bool recognition)
 {
+#ifdef ZKXS_HEVC
+  if (!stream) {return impl_->video->subscribe(recognition);}
+#endif
   std::lock_guard lock(impl_->mutex);
   if (impl_->refs.at(stream)++ != 0) {
     return;
@@ -326,7 +332,7 @@ void VehicleMedia::retain(std::size_t stream)
   auto * instance = impl_.get();
   if (stream < 2) {
     impl_->image_subs[stream] = impl_->ros.create_subscription<Img>(
-      stream == 0 ? impl_->rgb_name : impl_->depth_name, rclcpp::SensorDataQoS(),
+      impl_->depth_name, rclcpp::SensorDataQoS(),
       [instance,stream,profile](Img::ConstSharedPtr msg) {
         std::lock_guard lock(instance->mutex);
         if (instance->refs[stream] && instance->generations[stream] == profile) {
@@ -344,8 +350,11 @@ void VehicleMedia::retain(std::size_t stream)
   }
 }
 
-void VehicleMedia::release(std::size_t stream)
+void VehicleMedia::release(std::size_t stream, [[maybe_unused]] bool recognition)
 {
+#ifdef ZKXS_HEVC
+  if (!stream) {return impl_->video->unsubscribe(recognition);}
+#endif
   std::lock_guard lock(impl_->mutex);
   if (!impl_->refs.at(stream) || --impl_->refs[stream] != 0) {
     return;
@@ -364,13 +373,57 @@ void VehicleMedia::release(std::size_t stream)
 std::shared_ptr<const VehicleMedia::Frame> VehicleMedia::frame(std::size_t stream) const
 {
   std::lock_guard lock(impl_->mutex);
+#ifdef ZKXS_HEVC
+  if (!stream) {return impl_->video->frame();}
+#endif
   return impl_->frames.at(stream);
 }
 
-std::string VehicleMedia::active_rgb_preview_topic() const
+void VehicleMedia::request_idr()
 {
-  const std::lock_guard lock(impl_->mutex);
-  const auto & subscription = impl_->image_subs[0];
-  return subscription ? subscription->get_topic_name() : std::string{};
+#ifdef ZKXS_HEVC
+  impl_->video->request_idr();
+#endif
+}
+
+std::uint64_t VehicleMedia::live_reader() const
+{
+#ifdef ZKXS_HEVC
+  if (impl_->video) {
+    const auto frame = impl_->video->frame();
+    if (frame) {
+      const auto age = impl_->ros.now().nanoseconds() -
+        std::stoll(frame->header.at("stamp_ns").get_ref<const std::string &>());
+      if (age >= 0 && age < 500000000) {return frame->encoder;}
+    }
+  }
+#endif
+  return 0;
+}
+
+void VehicleMedia::pause_video([[maybe_unused]] bool paused) const
+{
+#ifdef ZKXS_HEVC
+  if (impl_->video) {impl_->video->pause(paused);}
+#endif
+}
+
+std::string VehicleMedia::video_error() const
+{
+#ifdef ZKXS_HEVC
+  return impl_->video->error();
+#else
+  return "SOURCE_LOST";
+#endif
+}
+
+Json VehicleMedia::recognition([[maybe_unused]] const Json & h,
+  [[maybe_unused]] const std::string & vehicle) const
+{
+#ifdef ZKXS_HEVC
+  return impl_->video->recognition(h, vehicle);
+#else
+  return nullptr;
+#endif
 }
 }

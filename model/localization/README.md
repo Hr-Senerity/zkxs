@@ -8,7 +8,7 @@ MOLA 组件作为普通文件随 zkxs 维护。下表为初始上游版本，后
 | `mola_lidar_odometry/` | [MOLA LiDAR Odometry 3.6.0](https://github.com/MOLAorg/mola_lidar_odometry/releases/tag/3.6.0) | `38b7b12` |
 | `mola_state_estimation/` | [MOLA State Estimation 3.4.0](https://github.com/MOLAorg/mola_state_estimation/tree/3.4.0) | `542223e` |
 
-车端入口读取 `model/launch/track_launch/robot_core/config/function/mola.yaml`。运行库由 [Core 统一构建](../../docker/robot_core/MOLA.md) 安装到 `install/robot_core`。直接编辑此目录树中的源码，保留相应许可证和上游说明。
+车端入口读取 `model/launch/track_launch/robot_core/config/function/mola.yaml`。运行库由 [Core 统一构建](../../docker/robot_core/README.md#mola-运行与隔离验收) 安装到 `install/robot_core`。直接编辑此目录树中的源码，保留相应许可证和上游说明。
 
 ```bash
 cd /workspace/zkxs

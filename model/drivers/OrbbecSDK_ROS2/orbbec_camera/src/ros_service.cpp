@@ -15,6 +15,7 @@
  *******************************************************************************/
 
 #include "orbbec_camera/ob_camera_node.h"
+#include "orbbec_camera/nv12_publisher.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -149,6 +150,13 @@ void OBCameraNode::setupP1RgbServices() {
           data["driver_dependencies"] = {{"depth_registration", aligned_depth},
               {"colored_point_cloud", enable_colored_point_cloud_},
               {"d2c_viewer", enable_d2c_viewer_}};
+#ifdef USE_NV_VIC
+          if (nv12_publisher_) {
+            const auto readers = nv12_publisher_->readers();
+            data["nv12_readers"] = readers;
+            if (readers) data["preview_only"] = false;
+          }
+#endif
           if (device_->isPropertySupported(OB_PROP_COLOR_AUTO_EXPOSURE_BOOL, OB_PERMISSION_READ)) {
             data["auto_exposure"] = device_->getBoolProperty(OB_PROP_COLOR_AUTO_EXPOSURE_BOOL);
           }
@@ -180,6 +188,13 @@ void OBCameraNode::setupP1RgbServices() {
           const auto token = values.at("p1_token").get<std::string>();
           const bool previous = enable_stream_[COLOR];
           const bool next = values.at("enabled").get<bool>();
+#ifdef USE_NV_VIC
+          if (!next && previous && nv12_publisher_ &&
+              (depth_registration_ || nv12_publisher_->readers())) {
+            response->message = "RGB required by D2C or NV12 consumers";
+            return;
+          }
+#endif
           std::vector<std::tuple<OBPropertyID, int, int>> changes;
           for (const auto& [name, property] : {
               std::pair{"exposure", OB_PROP_COLOR_EXPOSURE_INT},
@@ -974,6 +989,11 @@ void OBCameraNode::setImageRegistrationModeCallback(
 
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
 
+  if (enable_nv12_pool_ && (mode == "SW_D2C" || mode == "SW_C2D")) {
+    response->success = false;
+    response->message = "NV12 requires hardware alignment";
+    return;
+  }
   if (mode != "OFF" && (!enable_stream_[COLOR] || !enable_stream_[DEPTH])) {
     response->success = false;
     response->message =
@@ -2420,6 +2440,14 @@ void OBCameraNode::toggleSensorCallback(const std::shared_ptr<SetBool::Request>&
 bool OBCameraNode::toggleSensor(const stream_index_pair& stream_index, bool enabled,
                                 std::string& msg) {
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+#ifdef USE_NV_VIC
+  if (!enabled && nv12_publisher_ &&
+      ((stream_index == COLOR && nv12_publisher_->readers()) ||
+       ((stream_index == COLOR || stream_index == DEPTH) && depth_registration_))) {
+    msg = "Sensor required by D2C or NV12 consumers";
+    return false;
+  }
+#endif
   try {
     const bool interleave_frame_enable = interleave_frame_enable_;
     stopStreams();

@@ -382,6 +382,7 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
     fleet_leader_ = number(floor, "leader_epoch");
     fleet_revision_ = number(floor, "revision");
     fleet_digest_ = string(floor, "digest");
+    fleet_control_terminal_ = floor.value("writer_terminal_id", fleet_publisher_);
   }
   tx.commit();
   state_ = {{"capabilities", {{"navigate_to_pose", true}, {"navigate_through_poses", true}, {"estop_reset", true},
@@ -639,6 +640,30 @@ Reply Api::dispatch(std::string_view method, const std::string & target,
   if (method == "GET" && (maps_.enabled() || maps_.transfer_enabled()) && path == "/maps") {
     return {200,{{"vehicle_id",vehicle_id},{"maps",maps_.list()}}};
   }
+  if (method == "GET" && (maps_.enabled() || maps_.transfer_enabled()) &&
+    path.starts_with("/maps/") && path.ends_with("/preview"))
+  {
+    // Same preview:read rule as install_session(). Never consume the live preview budget.
+    if (!maps_.enabled() && media_.profiles().empty()) {return error("FORBIDDEN");}
+    const auto cut = path.find('/', 6);
+    if (cut == std::string::npos || cut + 1 >= path.size() - 8) {return error("INVALID_ARGUMENT");}
+    const auto id = path.substr(6, cut - 6);
+    const auto version = path.substr(cut + 1, path.size() - 8 - cut - 1);
+    std::unique_lock single(archive_encoder_, std::try_to_lock);
+    if (!single) {return error("QUOTA_EXCEEDED");}
+    {
+      std::lock_guard lock(mutex_);
+      auto & last = budgets_[actor->principal].archive_request;
+      const auto now = Clock::now();
+      if (now - last < 250ms) {return error("QUOTA_EXCEEDED");}
+      last = now;
+    }
+    auto preview = maps_.archived_preview(id, version);
+    if (preview.is_null()) {return error("MAP_VERSION_NOT_FOUND");}
+    preview["vehicle_id"] = vehicle_id;
+    if (preview.dump().size() > 360000) {return error("MAP_BUNDLE_INVALID");}
+    return {200, std::move(preview)};
+  }
   if (method == "GET" && maps_.enabled() && path == "/map/preview") {
     return map_preview(*actor, etag);
   }
@@ -885,7 +910,7 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   auto normalized = body;
   normalized["request_id"] = id;
   if (fleet_follow) {
-    if (fleet_session_.empty() || !ros_.fleet_follow_ready()) {
+    if (!ros_.fleet_follow_ready()) {
       return error("FEATURE_DISABLED",id);
     }
     if (body.contains("goals") || body.contains("path") || !normalize_goal(normalized.at("goal"))) {
@@ -1432,7 +1457,7 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
     request.binding = parse_binding(body.at("binding"));
     if (body.contains("fleet_context")) {
       current_fleet = request.binding.coordinate_epoch &&
-        fleet_context_matches(body.at("fleet_context"), body.at("binding"));
+        fleet_context_matches(actor, body.at("fleet_context"), body.at("binding"));
       if (!prior && !current_fleet) {
         return error("STALE_FLEET_CONTEXT", id);
       }
@@ -1491,7 +1516,7 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
     lock.lock();
     expire();
     const bool still_held = held(actor, body) && (!submitting || !body.contains("fleet_context") ||
-      fleet_context_matches(body.at("fleet_context"), body.at("binding"))) &&
+      fleet_context_matches(actor, body.at("fleet_context"), body.at("binding"))) &&
       (!submitting || (expected == control_revision_ && binding_ && request.binding == *binding_));
     lock.unlock();
     if (!still_held) {
@@ -1721,17 +1746,21 @@ void Api::sync_job()
   }
 }
 
-bool Api::consume_media(const std::string & principal, std::size_t count)
+bool Api::consume_media(const std::string & principal, std::size_t count, bool video)
 {
   const auto now = Clock::now();
   auto & peer = budgets_[principal];
-  for (auto * bucket : {&peer,&vehicle_budget_}) {
-    if (now - bucket->since >= 1s) {
-      bucket->since = now;
-      bucket->bytes = 0;
-    }
-  }
-  if (peer.bytes + count > 625000 || vehicle_budget_.bytes + count > 1250000) {
+  // Continuous 5/10 Mbit/s refill. Permit one bounded recovery AU per
+  // viewer without making every >625 kB IDR permanently unsendable.
+  constexpr double rate = 625000;
+  const auto can_send = [&](Budget & bucket, int viewers) {
+      const auto elapsed = std::chrono::duration<double>(now - bucket.since).count();
+      bucket.bytes = std::max(0., bucket.bytes - rate * viewers * elapsed);
+      bucket.since = now;
+      const auto capacity = video ? 1048576. + 2048 + 4 : rate;
+      return bucket.bytes + count <= viewers * capacity;
+    };
+  if (!can_send(peer, 1) || !can_send(vehicle_budget_, 2)) {
     return false;
   }
   peer.bytes += count;
@@ -1876,6 +1905,15 @@ Reply Api::fleet_publish(std::string_view authorization, Json snapshot, const st
   const auto leader = number(snapshot, "leader_epoch");
   const auto revision = number(snapshot, "revision");
   auto & view = snapshot.at("view");
+  // Only the configured mirror publisher can attest the shared writer. A
+  // reader copying the snapshot (even with a vehicle lease) cannot do so.
+  const auto writer = view.value("writer_terminal_id", fleet_publisher_);
+  if (!identifier(writer)) {
+    return error("INVALID_ARGUMENT");
+  }
+  if (leader == fleet_leader_ && writer != fleet_control_terminal_) {
+    return error("STALE_FLEET_CONTEXT");
+  }
   number(view, "reference_version");
   auto & members = view.at("members");
   if (!leader || !members.is_array() || members.size() > 64 || snapshot.size() != 4) {
@@ -1939,11 +1977,13 @@ Reply Api::fleet_publish(std::string_view authorization, Json snapshot, const st
     return error("STALE_FLEET_CONTEXT");
   }
   if (digest != fleet_digest_) {
-    const Json floor = {{"leader_epoch",std::to_string(leader)}, {"revision",std::to_string(revision)}, {"digest",digest}};
+    const Json floor = {{"leader_epoch",std::to_string(leader)}, {"revision",std::to_string(revision)},
+      {"digest",digest}, {"writer_terminal_id",writer}};
     store_.execute("INSERT OR REPLACE INTO config(key,value) VALUES(?,?)",
       {"fleet_view:" + fleet_session_, floor.dump()});
   }
   fleet_view_ = std::move(snapshot);
+  fleet_control_terminal_ = writer;
   fleet_leader_ = leader;
   fleet_revision_ = revision;
   fleet_digest_ = digest;
@@ -1992,7 +2032,7 @@ Reply Api::fleet_follow_write(std::unique_lock<std::mutex> & lock, const std::st
     denied = "LEASE_EXPIRED";
   } else if (!binding_ || *binding_ != request.binding) {
     denied = "MAP_BINDING_MISMATCH";
-  } else if (!fleet_context_matches(ctx,body.at("binding"))) {
+  } else if (!fleet_context_matches(actor,ctx,body.at("binding"),true)) {
     denied = "STALE_FLEET_CONTEXT";
   } else if (request.expires_at_unix_ms <= now_ms || request.expires_at_unix_ms > now_ms + request.ttl_ms + 25) {
     denied = "STALE_REFERENCE";
@@ -2064,10 +2104,22 @@ Reply Api::fleet_read(std::string_view etag, bool refs)
   return {200,std::move(reply),tag};
 }
 
-bool Api::fleet_context_matches(const Json & context, const Json & binding) const
+bool Api::fleet_context_matches(const Actor & actor, const Json & context, const Json & binding,
+  bool allow_private_follow) const
 {
+  const auto session = string(context, "fleet_session_id");
+  const auto leader = number(context,"leader_epoch");
+  if (!leader || !number(context,"reference_version") || !number(context,"registration_revision")) {
+    return false;
+  }
+  // The private sidecar's session is exactly its authenticated terminal_id.
+  // Never reinterpret the configured shared session as private, even offline.
+  // Task binds the first reference to its principal, lease and immutable context.
+  if (session != fleet_session_) {
+    return allow_private_follow && session == actor.terminal;
+  }
   if (fleet_view_.is_null() || Clock::now() - fleet_seen_ >= 3s ||
-    string(context, "fleet_session_id") != fleet_session_ || number(context,"leader_epoch") != fleet_leader_) {
+    actor.terminal != fleet_control_terminal_ || leader != fleet_leader_) {
     return false;
   }
   const auto & view = fleet_view_.at("view");
@@ -2158,8 +2210,8 @@ Json Api::media_command(Stream & stream, const Json & object)
       for (std::size_t i=0; i<stream.media_subscriptions.size(); ++i) {
         auto & sub = stream.media_subscriptions[i];
         if (sub.id == sub_id) {
+          media_.release(i, sub.recognition);
           sub = {};
-          media_.release(i);
           return {{"type","unsubscribed"},{"vehicle_id",vehicle_id},{"request_id",id},
             {"subscription_id",sub_id}};
         }
@@ -2173,10 +2225,23 @@ Json Api::media_command(Stream & stream, const Json & object)
       for (std::size_t i=0; i<profiles.size(); ++i) {
         const auto & profile = profiles[i];
         if (profile["stream_id"] == name && profile["profile"] == level) {
-          auto & sub = stream.media_subscriptions[i];
+          const auto slot = name == "front_rgb" ? 0u : name == "front_depth" ? 1u : 2u;
+          auto & sub = stream.media_subscriptions[slot];
+          if ((!sub.id.empty() && sub.profile != i) ||
+            (slot < 2 && !stream.media_subscriptions[1-slot].id.empty()))
+          {
+            return error("QUOTA_EXCEEDED",id).body;
+          }
           if (sub.id.empty()) {
-            media_.retain(i);
-            sub.id = uuid();
+            const auto key = uuid();
+            sub.recognition = level == "recognition_hevc";
+            media_.retain(slot, sub.recognition);
+            sub.id = key;
+            sub.profile = i;
+            sub.seen = Clock::now();
+            if (!slot) {
+              if (auto current = media_.frame(0)) {sub.last = current->sequence;}
+            }
           }
           auto actual = profile;
           for (const auto * key : {"stream_id","stream","profile","encoding","source"}) {
@@ -2195,36 +2260,85 @@ Json Api::media_command(Stream & stream, const Json & object)
   return error("INVALID_ARGUMENT",id).body;
 }
 
-std::string Api::media_frame(Stream & stream)
+std::string Api::media_frame(Stream & stream, bool & text)
 {
-  std::lock_guard lock(mutex_);
+  std::unique_lock lock(mutex_);
   if (!stream_valid_after_unpair(stream)) {
     return {};
   }
-  const auto profiles = media_.profiles();
-  for (std::size_t pass=0; pass<profiles.size(); ++pass) {
-    const auto i = stream.next_media++ % profiles.size();
+  const auto count = stream.media_subscriptions.size();
+  for (std::size_t pass=0; pass<count; ++pass) {
+    const auto i = stream.next_media++ % count;
     auto & sub = stream.media_subscriptions[i];
     if (sub.id.empty()) {
       continue;
     }
     const auto frame = media_.frame(i);
     if (!frame || frame->sequence <= sub.last) {
+      if (!i && Clock::now() - sub.seen > 3s) {
+        Json ended{{"type","stream_ended"},{"vehicle_id",vehicle_id},
+          {"subscription_id",sub.id},{"reason",media_.video_error()}};
+        media_.release(i, sub.recognition);
+        sub = {};
+        text = true;
+        return ended.dump();
+      }
+      if (sub.recognition && state_["vision"]["phase"] == "RUNNING") {
+        for (auto it = sub.sent.rbegin(); it != sub.sent.rend(); ++it) {
+          auto result = media_.recognition(*it,vehicle_id);
+          if (result.is_null() || result["vision_id"] != state_["vision"]["current_vision_id"]) {
+            continue;
+          }
+          result["subscription_id"] = sub.id;
+          sub.sent.erase(sub.sent.begin(), it.base());
+          auto packet = result.dump();
+          if (packet.size() <= 16384 && consume_media(stream.media_principal,packet.size())) {
+            text = true;
+            return packet;
+          }
+          break;
+        }
+      }
       continue;
     }
     sub.last = frame->sequence;
+    sub.seen = Clock::now();
+    if (!i) {
+      if (sub.encoder != frame->encoder || frame->au_seq != sub.au_seq + 1) {
+        sub.waiting_idr = true;
+        sub.sent.clear();
+      }
+      sub.encoder = frame->encoder;
+      sub.au_seq = frame->au_seq;
+      if (sub.waiting_idr && !frame->keyframe) {
+        media_.request_idr();
+        continue;
+      }
+    }
     auto header = frame->header;
-    const auto & profile = profiles[i];
+    const auto & profile = state_.at("capabilities").at("media_profiles").at(sub.profile);
     header.update(Json{{"vehicle_id",vehicle_id},{"subscription_id",sub.id},
       {"stream_id",profile["stream_id"]},{"stream",profile["stream"]},
       {"profile",profile["profile"]},{"encoding",profile["encoding"]},
-      {"frame_seq",std::to_string(++sub.sequence)},{"payload_bytes",frame->payload.size()}});
+      {"frame_seq",std::to_string(sub.sequence + 1)},{"payload_bytes",frame->payload.size()}});
     const auto serialized = header.dump();
     const auto n = serialized.size();
-    if (n > 2048 || !consume_media(stream.media_principal,4+n+frame->payload.size())) {
+    if (n > 2048 || !consume_media(stream.media_principal,4+n+frame->payload.size(),i == 0)) {
+      if (!i) {
+        sub.waiting_idr = true;
+        sub.sent.clear();
+      }
       continue;
     }
+    ++sub.sequence;
+    sub.waiting_idr = false;
+    if (sub.recognition) {
+      sub.sent.push_back(std::move(header));
+      if (sub.sent.size() > 12) {sub.sent.pop_front();}
+    }
+    lock.unlock();
     std::string packet;
+    packet.reserve(4+n+frame->payload.size());
     for (const auto shift : {24,16,8,0}) {
       packet += static_cast<char>((n >> shift)&255);
     }
@@ -2243,7 +2357,7 @@ void Api::close_media(Stream & stream)
   }
   for (std::size_t i=0; i<stream.media_subscriptions.size(); ++i) {
     if (!stream.media_subscriptions[i].id.empty()) {
-      media_.release(i);
+      media_.release(i, stream.media_subscriptions[i].recognition);
       stream.media_subscriptions[i] = {};
     }
   }
@@ -2443,7 +2557,7 @@ void Api::reconcile()
   capability("vision_control", vision && vision->available);
   capability("app_soft_estop", soft_estop);
   capability("task_continue", ros_.mutate_ready() && soft_estop);
-  capability("fleet_continuous_follow", !fleet_session_.empty() && ros_.fleet_follow_ready());
+  capability("fleet_continuous_follow", ros_.fleet_follow_ready());
   capability("localization_mode_control", maps_.mode_control());
   if (!changed_capabilities.is_null()) {
     replace["capabilities"] = std::move(changed_capabilities);

@@ -2,12 +2,15 @@
   log-base: log/vision
 
 build:
-  base-paths: [model/vision, model/launch, model/drivers/zkxs_device_launch, model/control/zkxs_velocity_arbiter, docker/vision/interfaces]
-  packages-up-to: [track_launch, zkxs_vision_control]
+  executor: parallel
+  parallel-workers: 4
+  base-paths: [model/vision, model/common/zkxs_nv12_frame, model/launch, model/drivers/zkxs_device_launch, model/control/zkxs_velocity_arbiter, docker/vision/interfaces]
+  packages-up-to: [zkxs_vehicle_selection, zkxs_nv12_frame, zkxs_vision_control]
   packages-skip: []
   symlink-install: true
   build-base: build/vision
   install-base: install/vision
   cmake-args:
-    - -DCMAKE_BUILD_TYPE=RelWithDebInfo
+    # - -DCMAKE_BUILD_TYPE=RelWithDebInfo
+    - -DCMAKE_BUILD_TYPE=Release
     - -DBUILD_TESTING=OFF

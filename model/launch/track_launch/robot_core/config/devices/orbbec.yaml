@@ -19,7 +19,15 @@
     color_width: 1280
     color_height: 720
     color_fps: 30
-    color_format: "MJPG"
+    # Jetson 默认使用 -DUSE_NV_VIC=ON。Gemini 345Lg 回退需同步修改本节和第 03 节。
+    # 将 color_format 改为 "MJPG"，enable_nv12_pool 改为 false，align_mode 改为 "SW"。
+    # 保留 align_target_stream: "COLOR"、frame_aggregate_mode: "full_frame"、
+    # depth_registration: true 和 enable_frame_sync: true，避免用未校正的硬件深度网格测距。
+    # 车型关池后 Vision 默认读 raw，也可指定 color_input:=mjpg。HEVC 与同帧识别预览停用。
+    color_format: "YUYV"
+    enable_nv12_pool: true
+    nv12_pool_slots: 6
+    nv12_socket: "/run/zkxs-camera/nv12.sock"
     color_frame_queue_max_frames: 1
     # color_mjpeg_quality: -1
 
@@ -31,10 +39,10 @@
     depth_format: "Y16"
     depth_registration: true
     enable_frame_sync: true
-    # align_mode: "HW"
-    # align_target_stream: "COLOR"
-    # frame_aggregate_mode: "ANY"
-    # enable_depth_scale: true
+    align_mode: "HW"
+    align_target_stream: "COLOR"
+    frame_aggregate_mode: "full_frame"
+    enable_depth_scale: true
     # depth_precision: ""
 
     # 04 深度去噪。两个开关分别对应 SDK 软件与硬件去噪属性。
@@ -47,7 +55,7 @@
     enable_false_positive_filter: false
 
     # 05 话题 QoS。default 沿用驱动策略，SENSOR_DATA 为传感器配置。
-    # 彩色原图和原生 MJPG 共用 color_qos。history 可选 KEEP_LAST，depth 为正整数或 -1（沿用配置）。
+    # 彩色原图与 JPEG（MJPG 直通或 YUYV 按需编码）共用 color_qos。history 可选 KEEP_LAST。
     # 图像用 Best Effort 保留最近 2 帧，点云沿用 SENSOR_DATA 队列。读者须兼容 Best Effort。
     color_qos: "SENSOR_DATA"
     color_qos_history: "KEEP_LAST"

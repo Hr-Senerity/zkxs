@@ -2,6 +2,9 @@
 
 #include "zkxs_vision_control/tracker.hpp"
 
+#include <zkxs_nv12_frame/cpu.hpp>
+#include <zkxs_nv12_frame/descriptor.hpp>
+#include <zkxs_nv12_frame/msg/vision_frame_result.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
@@ -14,6 +17,7 @@
 #include <zkxs_velocity_arbiter/msg/authorized_twist.hpp>
 #include <zkxs_velocity_arbiter/msg/speed_authorization.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -25,10 +29,12 @@ namespace zkxs_vision_control
 class VisionNode : public rclcpp::Node
 {
 public:
-  VisionNode();
+  explicit VisionNode(zkxs_nv12_frame::Backend backend = zkxs_nv12_frame::Backend::dma_buf);
   ~VisionNode() override;
 
 private:
+  using Notice = zkxs_nv12_frame::msg::Nv12Frame;
+  using Recognition = zkxs_nv12_frame::msg::VisionFrameResult;
   using Clock = std::chrono::steady_clock;
   using Image = sensor_msgs::msg::Image;
   using Jpeg = sensor_msgs::msg::CompressedImage;
@@ -43,6 +49,7 @@ private:
   {
     Image::ConstSharedPtr color, depth;
     Jpeg::ConstSharedPtr jpeg;
+    Notice::ConstSharedPtr notice;
     Camera camera;
     Mount mount;
     Feature feature;
@@ -58,6 +65,8 @@ private:
     int64_t stamp;
     uint64_t revision;
     std::vector<Observation> observations;
+    Notice::ConstSharedPtr notice;
+    bool failed{};
   };
 
   void receive_command(const Command & command);
@@ -70,6 +79,7 @@ private:
   void tick();
   void publish(Motion motion, int64_t stamp);
   void status();
+  void recognize(const Result & result);
 
   std::string vehicle_, endpoint_, controller_;
   std::vector<uint32_t> ids_;
@@ -81,7 +91,10 @@ private:
   Clock::time_point command_received_{}, arbiter_received_{}, auth_received_{}, color_received_{};
   Arbiter arbiter_;
   Authorization authorization_;
-  const std::string color_input_;
+  const std::string color_input_, nv12_socket_;
+  const zkxs_nv12_frame::Backend backend_;
+  std::atomic<uint64_t> pool_generation_{};
+  Notice::ConstSharedPtr notice_;
   Image::ConstSharedPtr color_;
   Jpeg::ConstSharedPtr jpeg_;
   std::deque<Image::ConstSharedPtr> depth_;
@@ -95,12 +108,16 @@ private:
   rclcpp::Subscription<Authorization>::SharedPtr auth_sub_;
   rclcpp::Subscription<Image>::SharedPtr color_sub_, depth_sub_;
   rclcpp::Subscription<Jpeg>::SharedPtr jpeg_sub_;
+  rclcpp::Subscription<Notice>::SharedPtr notice_sub_;
+  rclcpp::Publisher<Recognition>::SharedPtr recognition_pub_;
   rclcpp::Subscription<Info>::SharedPtr info_sub_;
   rclcpp::Publisher<Endpoint>::SharedPtr endpoint_pub_;
   rclcpp::Publisher<Twist>::SharedPtr velocity_pub_;
   rclcpp::TimerBase::SharedPtr timer_, heartbeat_;
   std::mutex mutex_;
   std::condition_variable_any pending_;
+  bool want_pool_{};
+  uint64_t input_session_{};
   std::optional<Job> job_;
   std::optional<Result> result_;
   std::jthread worker_;

@@ -15,6 +15,7 @@
  *******************************************************************************/
 
 #include "orbbec_camera/ob_camera_node.h"
+#include "orbbec_camera/nv12_publisher.hpp"
 #include <rclcpp/expand_topic_or_service_name.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <thread>
@@ -65,6 +66,97 @@ std::string OBCameraNode::normalizeDepthFilterName(const std::string &filter_nam
 }
 
 namespace {
+
+bool sameRaster(const OBCameraIntrinsic &d, const OBCameraIntrinsic &c) {
+  return d.width == c.width && d.height == c.height && d.fx == c.fx && d.fy == c.fy &&
+         d.cx == c.cx && d.cy == c.cy;
+}
+
+// Gemini 345Lg: HW D2C registers the optical axes but retains a wider sampling
+// grid. Resample the actual Y16 values once, before ROS image and cloud fan-out.
+// This is the measured 720p/30 YUYV + VGA/30 depth mode, not a generic aligner.
+std::shared_ptr<ob::Frame> colorGridDepth(const std::shared_ptr<ob::DepthFrame> &depth,
+                                          const std::shared_ptr<ob::ColorFrame> &color,
+                                          bool pixels_needed) {
+  constexpr int w = 1280, h = 720;
+  const auto dp = depth->getStreamProfile()->as<ob::VideoStreamProfile>();
+  const auto cp = color->getStreamProfile()->as<ob::VideoStreamProfile>();
+  const auto d = dp->getIntrinsic();
+  const auto c = cp->getIntrinsic();
+  const auto distortion = cp->getDistortion();
+  const auto valid = [](const OBCameraIntrinsic &k) {
+    return k.width == w && k.height == h && std::isfinite(k.fx) && std::isfinite(k.fy) &&
+           k.fx > 0 && k.fy > 0 && k.cx >= 0 && k.cx < w && k.cy >= 0 && k.cy < h;
+  };
+  const bool same = sameRaster(d, c);
+  if (depth->getFormat() != OB_FORMAT_Y16 || color->getFormat() != OB_FORMAT_YUYV ||
+      depth->getWidth() != w || depth->getHeight() != h || depth->getDataSize() != w * h * 2 ||
+      depth->getValueScale() != 1.0f || !valid(d) || !valid(c) ||
+      (!same && (std::abs(d.fx / c.fx - 0.8f) > 0.01f || std::abs(d.fy / c.fy - 0.8f) > 0.01f ||
+      std::abs(d.cx - c.cx) > w * 0.01f || std::abs(d.cy - c.cy) > h * 0.01f)) ||
+      distortion.model == OB_DISTORTION_KANNALA_BRANDT4 ||
+      dp->getDistortion().model == OB_DISTORTION_KANNALA_BRANDT4) {
+    throw std::runtime_error("Unverified Gemini 345Lg HW D2C calibration or depth format");
+  }
+
+  if (same || !pixels_needed) return depth;
+
+  struct Grid {
+    std::array<float, 8> key{};
+    std::array<int, w> x{};
+    std::array<int, h> y{};
+    std::shared_ptr<ob::VideoStreamProfile> target;
+    OBCameraDistortion distortion{};
+  };
+  thread_local Grid grid;
+  const std::array<float, 8> key{d.fx, d.fy, d.cx, d.cy, c.fx, c.fy, c.cx, c.cy};
+  const auto &old = grid.distortion;
+  if (key != grid.key || old.model != distortion.model || old.k1 != distortion.k1 ||
+      old.k2 != distortion.k2 || old.k3 != distortion.k3 || old.k4 != distortion.k4 ||
+      old.k5 != distortion.k5 || old.k6 != distortion.k6 || old.p1 != distortion.p1 ||
+      old.p2 != distortion.p2) {
+    const auto axis = [](auto &lut, double fd, double cd, double fc, double cc) {
+      for (int i = 0; i < static_cast<int>(lut.size()); ++i) {
+        const auto src = std::lround((i - cc) * fd / fc + cd);
+        if (src < 0 || src >= static_cast<long>(lut.size())) {
+          throw std::runtime_error("HW D2C color grid exceeds calibrated depth coverage");
+        }
+        lut[i] = static_cast<int>(src);
+      }
+    };
+    Grid next;
+    axis(next.x, d.fx, d.cx, c.fx, c.cx);
+    axis(next.y, d.fy, d.cy, c.fy, c.cy);
+    // Never overwrite the SDK's source profile. SDK point-cloud filters also read
+    // the frame's own intrinsics, not only the pipeline's camera parameter block.
+    ob_error *error = nullptr;
+    auto *raw = ob_create_video_stream_profile(OB_STREAM_DEPTH, OB_FORMAT_Y16, w, h, 30, &error);
+    ob::Error::handle(&error);
+    next.target = ob::StreamProfileFactory::create(raw)->as<ob::VideoStreamProfile>();
+    next.target->setIntrinsic(c);
+    next.target->setDistortion(distortion);
+    OBExtrinsic identity{};
+    identity.rot[0] = identity.rot[4] = identity.rot[8] = 1;
+    next.target->bindExtrinsicTo(cp, identity);
+    next.distortion = distortion;
+    next.key = key;
+    grid = std::move(next);
+  }
+  auto output = ob::FrameFactory::createFrameFromOtherFrame(depth, false);
+  output->setStreamProfile(grid.target);
+  if (output->getDataSize() != depth->getDataSize() || output->getData() == depth->getData()) {
+    throw std::runtime_error("Invalid HW D2C destination buffer");
+  }
+  const auto *src = reinterpret_cast<const uint16_t *>(depth->getData());
+  auto *dst = reinterpret_cast<uint16_t *>(output->getData());
+  for (int y = 0; y < h; ++y) {
+    const auto *row = src + grid.y[y] * w;
+    for (int x = 0; x < w; ++x) {
+      dst[y * w + x] = row[grid.x[x]];
+    }
+  }
+  return output;
+}
 
 template <typename NodeTopicsInterfaceT>
 auto resolveTopicNameCompat(const NodeTopicsInterfaceT &topics_interface,
@@ -3973,6 +4065,11 @@ bool OBCameraNode::validateStreamProfileRequest(
     try {
       auto selected_profile = selectVideoStreamProfile(
           *stream_index, requested_width, requested_height, requested_fps, requested_format);
+      if (enable_nv12_pool_ && *stream_index == COLOR &&
+          selected_profile->getFormat() != OB_FORMAT_YUYV) {
+        message = "Disable the NV12 pool before switching away from YUYV";
+        return false;
+      }
       has_changes = has_changes ||
                     static_cast<int>(selected_profile->getWidth()) != width_[*stream_index] ||
                     static_cast<int>(selected_profile->getHeight()) != height_[*stream_index] ||
@@ -4352,11 +4449,39 @@ int OBCameraNode::init_interleave_laser_param() {
   return 0;
 }
 void OBCameraNode::startStreams() {
+  std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+  if (enable_nv12_pool_ && pipeline_started_.load()) {
+    return;
+  }
   if (pipeline_ != nullptr) {
     pipeline_.reset();
   }
   pipeline_ = std::make_unique<ob::Pipeline>(device_);
 
+#ifdef USE_NV_VIC
+  std::shared_ptr<Nv12Publisher> next_nv12;
+  if (enable_nv12_pool_ && enable_stream_[COLOR]) {
+    if (format_[COLOR] != OB_FORMAT_YUYV || enable_color_decimation_filter_ ||
+        (depth_registration_ && (!enable_stream_[DEPTH] || !enable_frame_sync_ ||
+                                 !enable_depth_scale_ || frame_aggregate_mode_ != "full_frame" ||
+                                 align_mode_ != "HW" || align_target_stream_ != OB_STREAM_COLOR))) {
+      throw StreamConfigurationError(
+          "NV12 requires full-size YUYV and synchronized full_frame HW D2C when aligned");
+    }
+    nv12_hw_ready_.store(false);
+    if (depth_registration_) {
+      auto profiles = pipeline_->getD2CDepthProfileList(stream_profile_.at(COLOR), ALIGN_D2C_HW_MODE);
+      if (!profiles || !profiles->getVideoStreamProfile(
+                           width_[DEPTH], height_[DEPTH], format_[DEPTH], fps_[DEPTH])) {
+        throw StreamConfigurationError("Requested depth profile does not support hardware D2C");
+      }
+    }
+    if (enable_frame_sync_) pipeline_->enableFrameSync();
+    next_nv12 = std::make_shared<Nv12Publisher>(
+        *node_, nv12_socket_, camera_name_, optical_frame_id_[COLOR], width_[COLOR],
+        height_[COLOR], nv12_pool_slots_);
+  }
+#endif
   try {
     setupPipelineConfig();
     pipeline_->start(pipeline_config_, [this](const std::shared_ptr<ob::FrameSet> &frame_set) {
@@ -4365,6 +4490,9 @@ void OBCameraNode::startStreams() {
   } catch (const ob::Error &e) {
     RCLCPP_ERROR_STREAM(logger_,
                         "Failed to start pipeline: " << orbbec_camera::formatObErrorWithStatus(e));
+    if (enable_nv12_pool_) {
+      throw;
+    }
     RCLCPP_INFO_STREAM(logger_, "try to disable ir stream and try again");
     enable_stream_[INFRA0] = false;
     setupImagePublisher(INFRA0);
@@ -4376,6 +4504,21 @@ void OBCameraNode::startStreams() {
     RCLCPP_ERROR_STREAM(logger_, "Failed to start pipeline");
     throw std::runtime_error("Failed to start pipeline");
   }
+#ifdef USE_NV_VIC
+  if (next_nv12) {
+    try {
+      if (depth_registration_ && !device_->getBoolProperty(OB_PROP_DEPTH_ALIGN_HARDWARE_BOOL)) {
+        throw StreamConfigurationError("Camera failed to activate hardware D2C");
+      }
+      nv12_hw_ready_.store(true);
+    } catch (...) {
+      pipeline_->stop();
+      clearColorFrameQueues();
+      throw;
+    }
+    nv12_publisher_ = std::move(next_nv12);
+  }
+#endif
   if (enable_stream_[COLOR] && !colorFrameThread_) {
     colorFrameThread_ = std::make_shared<std::thread>([this]() { onNewColorFrameCallback(); });
   }
@@ -4389,7 +4532,9 @@ void OBCameraNode::startStreams() {
   }
   if (enable_frame_sync_) {
     RCLCPP_INFO_STREAM(logger_, "Enable frame sync");
-    TRY_EXECUTE_BLOCK(pipeline_->enableFrameSync());
+    if (!nv12_publisher_) {
+      TRY_EXECUTE_BLOCK(pipeline_->enableFrameSync());
+    }
   } else {
     RCLCPP_INFO_STREAM(logger_, "Disable frame sync");
     TRY_EXECUTE_BLOCK(pipeline_->disableFrameSync());
@@ -4578,6 +4723,12 @@ void OBCameraNode::stopStreams() {
   } catch (...) {
     RCLCPP_ERROR_STREAM(logger_, "Failed to stop pipeline");
   }
+  if (enable_nv12_pool_) {
+    nv12_hw_ready_.store(false);
+    stopColorFrameThreads();
+    clearColorFrameQueues();
+    nv12_publisher_.reset();
+  }
 }
 
 void OBCameraNode::stopIMU() {
@@ -4721,6 +4872,18 @@ void OBCameraNode::setupDefaultImageFormat() {
 
 void OBCameraNode::getParameters() {
   setAndGetNodeParameter<std::string>(camera_name_, "camera_name", "camera");
+  setAndGetNodeParameter<bool>(enable_nv12_pool_, "enable_nv12_pool", false);
+  setAndGetNodeParameter<int>(nv12_pool_slots_, "nv12_pool_slots", 6);
+  setAndGetNodeParameter<std::string>(nv12_socket_, "nv12_socket", "/run/zkxs-camera/nv12.sock");
+  if (enable_nv12_pool_) {
+#ifndef USE_NV_VIC
+    throw StreamConfigurationError("enable_nv12_pool requires -DUSE_NV_VIC=ON");
+#endif
+    if ((nv12_pool_slots_ != 6 && nv12_pool_slots_ != 8) || nv12_socket_.empty() ||
+        nv12_socket_.front() != '/') {
+      throw StreamConfigurationError("NV12 requires 6 or 8 slots and an absolute socket path");
+    }
+  }
   setAndGetNodeParameter<int>(color_frame_queue_max_frames_, "color_frame_queue_max_frames", 1);
   setAndGetNodeParameter<int>(left_color_frame_queue_max_frames_,
                               "left_color_frame_queue_max_frames", 1);
@@ -5135,7 +5298,8 @@ void OBCameraNode::getParameters() {
   setAndGetNodeParameter<int>(offset_index1_, "offset_index1", -1);
   setAndGetNodeParameter<int>(sync_io_voltage_level_, "sync_io_voltage_level", -1);
 
-  setAndGetNodeParameter<std::string>(frame_aggregate_mode_, "frame_aggregate_mode", "ANY");
+  setAndGetNodeParameter<std::string>(frame_aggregate_mode_, "frame_aggregate_mode",
+                                     enable_nv12_pool_ && depth_registration_ ? "full_frame" : "ANY");
   frame_aggregate_mode_ =
       normalizeClosedSetParameterValue(logger_, "frame_aggregate_mode", frame_aggregate_mode_,
                                        {"full_frame", "color_frame", "ANY", "disable"}, "ANY");
@@ -5826,9 +5990,10 @@ void OBCameraNode::setupImagePublisher(const stream_index_pair &stream_index) {
   }
 
   const auto image_qos_profile = getImageQosProfile(stream_index);
-  const bool is_mjpg_color_stream =
+  const bool explicit_jpeg =
       (stream_index == COLOR || stream_index == COLOR_LEFT || stream_index == COLOR_RIGHT) &&
-      format_[stream_index] == OB_FORMAT_MJPG;
+      (format_[stream_index] == OB_FORMAT_MJPG ||
+       (stream_index == COLOR && format_[stream_index] == OB_FORMAT_YUYV));
   const bool uses_image_transport = !use_intra_process_;
   if (use_intra_process_) {
     releaseGlobalImageTransportPublisher(*node_, topic);
@@ -5836,7 +6001,7 @@ void OBCameraNode::setupImagePublisher(const stream_index_pair &stream_index) {
         std::make_shared<image_rcl_publisher>(*node_, topic, image_qos_profile);
   } else {
     const std::vector<std::string> excluded_plugins =
-        is_mjpg_color_stream ? std::vector<std::string>{"image_transport/compressed"}
+        explicit_jpeg ? std::vector<std::string>{"image_transport/compressed"}
                              : std::vector<std::string>{};
     image_publishers_[stream_index] =
         getGlobalImageTransportPublisher(*node_, topic, image_qos_profile, excluded_plugins);
@@ -5867,7 +6032,7 @@ void OBCameraNode::setupImagePublisher(const stream_index_pair &stream_index) {
     });
   }
 
-  if (is_mjpg_color_stream) {
+  if (explicit_jpeg) {
     compressed_image_publishers_[stream_index] =
         node_->create_publisher<sensor_msgs::msg::CompressedImage>(
             topic + "/compressed",
@@ -5879,7 +6044,7 @@ void OBCameraNode::setupImagePublisher(const stream_index_pair &stream_index) {
   }
   if (uses_image_transport) {
     for (const auto &transport_topic : compressedStreamStatusTopics(stream_index)) {
-      if (is_mjpg_color_stream && transport_topic == topic + "/compressed") {
+      if (explicit_jpeg && transport_topic == topic + "/compressed") {
         continue;
       }
       register_transport_status(transport_topic);
@@ -6098,6 +6263,20 @@ void OBCameraNode::syncSoftwareAlignment() {
 
 void OBCameraNode::publishPointCloud(const std::shared_ptr<ob::FrameSet> &frame_set) {
   try {
+    if (enable_nv12_pool_ && depth_registration_) {
+      if ((!depth_cloud_pub_ || !depth_cloud_pub_->get_subscription_count()) &&
+          (!depth_registration_cloud_pub_ || !depth_registration_cloud_pub_->get_subscription_count())) {
+        return;
+      }
+      // A reader may have appeared after this frameset skipped idle resampling.
+      const auto d = frame_set->depthFrame();
+      const auto c = frame_set->colorFrame();
+      if (!d || !c ||
+          !sameRaster(d->getStreamProfile()->as<ob::VideoStreamProfile>()->getIntrinsic(),
+                      c->getStreamProfile()->as<ob::VideoStreamProfile>()->getIntrinsic())) {
+        return;
+      }
+    }
     if (depth_registration_ || enable_colored_point_cloud_) {
       if (frame_set->depthFrame() != nullptr && frame_set->colorFrame() != nullptr) {
         publishColoredPointCloud(frame_set);
@@ -6769,6 +6948,9 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
   if (frame_set == nullptr) {
     return;
   }
+  if (enable_nv12_pool_ && enable_stream_[COLOR] && !nv12_hw_ready_.load()) {
+    return;
+  }
   if (frame_set->getFrame(OB_FRAME_COLOR)) {
     p1_color_frame_us_.store(getSteadyNowUs());
   }
@@ -6928,6 +7110,37 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
     }
 
     // Refresh frame from current frameset before logging to reflect post-filter/alignment output.
+    const bool nv12_d2c = enable_nv12_pool_ && depth_registration_;
+    if (nv12_d2c) {
+      const auto c = frame_set->colorFrame();
+      const auto d = frame_set->depthFrame();
+      if (!c || !d || d->getWidth() != c->getWidth() || d->getHeight() != c->getHeight()) {
+        RCLCPP_ERROR_STREAM_THROTTLE(logger_, *node_->get_clock(), 2000,
+                                      "Discarding incomplete or incorrectly scaled HW D2C frameset");
+        return;
+      }
+      if (pid_ != GEMINI_345LG_PID || width_[DEPTH] != 640 || height_[DEPTH] != 480 ||
+          fps_[DEPTH] != 30 || fps_[COLOR] != 30 || align_mode_ != "HW" || align_filter_ ||
+          !color_info_url_.empty() || enable_undistortion_[COLOR] || enable_undistortion_[DEPTH] ||
+          flip_stream_[COLOR] || flip_stream_[DEPTH] || mirror_stream_[COLOR] ||
+          mirror_stream_[DEPTH] || rotation_stream_[COLOR] > 0 || rotation_stream_[DEPTH] > 0) {
+        RCLCPP_ERROR_STREAM_THROTTLE(logger_, *node_->get_clock(), 2000,
+                                      "Unverified camera or HW D2C profile, not publishing RGB-D");
+        return;
+      }
+      const bool pixels_needed = image_publishers_.at(DEPTH)->get_subscription_count() ||
+          save_images_[DEPTH] || (enable_point_cloud_ && depth_cloud_pub_ &&
+                                  depth_cloud_pub_->get_subscription_count()) ||
+          (enable_colored_point_cloud_ && depth_registration_cloud_pub_ &&
+           depth_registration_cloud_pub_->get_subscription_count());
+      const auto projected = colorGridDepth(d, c, pixels_needed);
+      if (projected.get() != d.get()) {
+        RCLCPP_INFO_STREAM_ONCE(logger_, "HW D2C nearest-neighbor resampling to color grid, fx="
+            << d->getStreamProfile()->as<ob::VideoStreamProfile>()->getIntrinsic().fx << " -> "
+            << c->getStreamProfile()->as<ob::VideoStreamProfile>()->getIntrinsic().fx);
+        frame_set->pushFrame(projected);
+      }
+    }
     for (const auto &stream_index : IMAGE_STREAMS) {
       if (!enable_stream_[stream_index]) {
         continue;
@@ -6987,7 +7200,8 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
         if (frame == nullptr) {
           continue;
         }
-        onNewFrameCallback(frame, stream_index);
+        onNewFrameCallback(frame, stream_index,
+                           nv12_d2c && stream_index == DEPTH ? frame_set->colorFrame() : nullptr);
       }
     }
   } catch (const ob::Error &e) {
@@ -7046,8 +7260,24 @@ void OBCameraNode::onNewColorFrameCallback() {
     }
 
     try {
-      is_color_frame_decoded_ = decodeColorFrameToBuffer(frameSet->colorFrame(), rgb_buffer_);
-      onNewFrameCallback(frameSet->colorFrame(), COLOR);
+      const auto color = frameSet->colorFrame();
+#ifdef USE_NV_VIC
+      if (nv12_publisher_ && color) {
+        try {
+          if (color->getFormat() != OB_FORMAT_YUYV) {
+            throw std::runtime_error("expected packed YUYV from Orbbec");
+          }
+          nv12_publisher_->publish(color->getData(), color->getDataSize(), color->getWidth(),
+                                   color->getHeight(), color->getIndex(),
+                                   fromUsToROSTime(getFrameTimestampUs(color)).nanoseconds());
+        } catch (const std::exception &e) {
+          RCLCPP_ERROR_STREAM_THROTTLE(logger_, *node_->get_clock(), 2000,
+                                        "NV12 publish failed: " << e.what());
+        }
+      }
+#endif
+      is_color_frame_decoded_ = decodeColorFrameToBuffer(color, rgb_buffer_);
+      onNewFrameCallback(color, COLOR);
       publishPointCloud(frameSet);
     } catch (const std::exception &e) {
       if (!rclcpp::ok() || !is_running_.load() || stop_color_frame_threads_.load()) {
@@ -7364,7 +7594,8 @@ std::shared_ptr<ob::Frame> OBCameraNode::decodeIRMJPGFrame(
 }
 
 void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
-                                      const stream_index_pair &stream_index) {
+                                      const stream_index_pair &stream_index,
+                                      const std::shared_ptr<ob::Frame> &aligned_color) {
   if (!rclcpp::ok() || !is_running_.load() || frame == nullptr) {
     return;
   }
@@ -7381,10 +7612,11 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
       compressed_image_publishers_.at(stream_index);
   const bool has_image_subscriber = image_publishers_[stream_index]->get_subscription_count() > 0;
   const bool uses_image_transport = !use_intra_process_;
-  const bool has_raw_image_subscriber = uses_image_transport
-                                            ? node_->count_subscribers(resolveStreamStatusTopic(
-                                                  stream_name_[stream_index] + "/image_raw")) > 0
-                                            : has_image_subscriber;
+  // A graph update between subscription queries must not send packed YUYV as RGB.
+  const bool has_raw_image_subscriber =
+      has_image_subscriber &&
+      (!uses_image_transport ||
+       node_->count_subscribers(resolveStreamStatusTopic(stream_name_[stream_index] + "/image_raw")) > 0);
   const bool has_compressed_image_subscriber =
       hasPassthroughCompressedImageSubscriber(stream_index);
   const bool has_image_transport_subscriber = uses_image_transport && has_image_subscriber;
@@ -7462,15 +7694,27 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
   if (depth_registration_ && align_target_stream_ == OB_STREAM_COLOR && stream_index == DEPTH) {
     frame_id = depth_aligned_frame_id_[stream_index];
   }
+  // Info-only consumers get the checked target calibration without touching pixels.
+  // If a raw reader joined after demand sampling, wait for the next mapped frame.
+  bool pixels_ready = true;
+  if (aligned_color) {
+    const auto target = aligned_color->getStreamProfile()->as<ob::VideoStreamProfile>();
+    const auto target_k = target->getIntrinsic();
+    pixels_ready = sameRaster(intrinsic, target_k);
+    intrinsic = target_k;
+    distortion = target->getDistortion();
+  }
   sensor_msgs::msg::CameraInfo camera_info{};
-  if (color_info_manager_ && color_info_manager_->isCalibrated() && stream_index == COLOR) {
+  if (color_info_manager_ && color_info_manager_->isCalibrated() &&
+      (stream_index == COLOR || aligned_color)) {
     camera_info = color_info_manager_->getCameraInfo();
     camera_info.header.stamp = timestamp;
     camera_info.header.frame_id = frame_id;
     camera_info.width = width;
     camera_info.height = height;
   } else if (ir_info_manager_ && ir_info_manager_->isCalibrated() &&
-             (stream_index == INFRA1 || stream_index == INFRA2 || stream_index == DEPTH)) {
+             (stream_index == INFRA1 || stream_index == INFRA2 ||
+              (stream_index == DEPTH && !aligned_color))) {
     camera_info = ir_info_manager_->getCameraInfo();
     camera_info.header.stamp = timestamp;
     camera_info.header.frame_id = frame_id;
@@ -7498,7 +7742,7 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
     camera_info.p.at(7) = -fy * ex.trans[1] / 1000.0 + 0.0;
   }
   if ((stream_index == COLOR || stream_index == COLOR_LEFT || stream_index == COLOR_RIGHT) &&
-      frame->getFormat() == OB_FORMAT_MJPG && has_compressed_image_subscriber) {
+      has_compressed_image_subscriber) {
     if (!has_image_subscriber && log_image_timestamps) {
       timestamp_csv_logger_->recordImagePrePublish(stream_index.first, frame, getSystemNowUs(),
                                                    getSteadyNowUs());
@@ -7506,7 +7750,8 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
     publishCompressedColorImage(frame, stream_index, timestamp, frame_id);
   }
 
-  if (!has_raw_image_subscriber && !save_images_[stream_index] && !has_image_transport_subscriber) {
+  if (!pixels_ready ||
+      (!has_raw_image_subscriber && !save_images_[stream_index] && !has_image_transport_subscriber)) {
     CHECK(camera_info_publishers_.count(stream_index) > 0);
     camera_info_publishers_[stream_index]->publish(camera_info);
     publishMetadata(frame, stream_index, camera_info.header);
@@ -7656,8 +7901,31 @@ void OBCameraNode::publishCompressedColorImage(const std::shared_ptr<ob::Frame> 
   msg.header.stamp = timestamp;
   msg.header.frame_id = frame_id;
   msg.format = "jpeg";
-  const auto *data = static_cast<const uint8_t *>(frame->getData());
-  msg.data.assign(data, data + frame->getDataSize());
+  if (frame->getFormat() == OB_FORMAT_MJPG) {
+    const auto *data = static_cast<const uint8_t *>(frame->getData());
+    msg.data.assign(data, data + frame->getDataSize());
+  } else if (stream_index == COLOR && frame->getFormat() == OB_FORMAT_YUYV) {
+    // JPEG-only subscribers do not trigger SDK RGB conversion or a raw ROS message.
+    const auto color = frame->as<ob::ColorFrame>();
+    const auto w = color->getWidth();
+    const auto h = color->getHeight();
+    if (w % 2 || !w || !h || color->getDataSize() != size_t(w) * h * 2) {
+      RCLCPP_ERROR(logger_, "Unexpected packed YUYV size for JPEG");
+      return;
+    }
+    cv::Mat bgr;
+    if (is_color_frame_decoded_) {
+      cv::cvtColor(cv::Mat(h, w, CV_8UC3, rgb_buffer_), bgr, cv::COLOR_RGB2BGR);
+    } else {
+      cv::cvtColor(cv::Mat(h, w, CV_8UC2, color->getData()), bgr, cv::COLOR_YUV2BGR_YUY2);
+    }
+    if (!cv::imencode(".jpg", bgr, msg.data, {cv::IMWRITE_JPEG_QUALITY, 90})) {
+      RCLCPP_ERROR(logger_, "YUYV debug JPEG encoding failed");
+      return;
+    }
+  } else {
+    return;
+  }
   recordStreamStatus(stream_name_[stream_index] + "/image_raw/compressed", msg.header.stamp);
   it->second->publish(std::move(msg));
 }

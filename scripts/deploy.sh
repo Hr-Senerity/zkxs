@@ -153,13 +153,25 @@ print(value)
 ' "$config" "$1" "$2"
 }
 
+# Never move outputs: running symlink installs may still depend on them.
+core_tree=$(service_value robot_core workspace)
+for dir in build build/robot_core install install/robot_core; do
+    [[ ! -L "$core_tree/$dir" ]] || block "Refusing symlink for Core output: $core_tree/$dir"
+done
+for legacy in _mola_build _p1_orbbec; do
+    path="$core_tree/build/robot_core/$legacy"
+    if [[ -L "$path" || -e "$path" ]]; then
+        block "Legacy Core layout: $path. Preserve old outputs and use a clean checkout for a full deployment."
+    fi
+done
+
 deploy_user=$(service_value robot_core ZKXS_DEPLOY_USER)
 vehicle=$(service_value robot_core ZKXS_VEHICLE_ID)
 workspace_git=(runuser -u "$deploy_user" -- git -C "$root")
 using_defaults=false
 if [[ "$mode" == prepare ]]; then
     airy_config() { /usr/bin/python3 -B "$root/scripts/airy_network.py" "$1" "$config"; }
-    package=$(service_value robot_core ZKXS_VEHICLE_TYPE)_launch
+    package=$(/usr/bin/python3 -B "$root/scripts/vehicle_config.py" --package "$root" "$(service_value robot_core ZKXS_VEHICLE_TYPE)")
     airy_file="$root/model/launch/$package/robot_core/config/devices/airy.yaml"
     airy_checksum=$(sha256sum -- "$airy_file")
     airy_config check
@@ -179,15 +191,6 @@ if [[ "$mode" == prepare ]]; then
         using_defaults=true
         report WARN 'Using the default configuration file. Edit docker/zkxs.env if these values need changing.'
     fi
-fi
-# A legacy symlink installation must not be retired underneath running nodes.
-core_tree=$(service_value robot_core workspace)
-if [[ -L "$core_tree/build/robot_core/_p1_orbbec" || -L "$core_tree/build/robot_core/_mola_build" ||
-      -e "$core_tree/build/robot_core/_p1_orbbec" || -e "$core_tree/build/robot_core/_mola_build" ]]; then
-    if [[ -n "$(compose ps --status running -q robot_core)" ]]; then
-        block 'Stop the previous Core and use a full deployment for the one-time source layout upgrade.'
-    fi
-    report WARN 'Legacy Core build and install outputs will be retained in build/core-legacy.* before a cold build.'
 fi
 if [[ "$check_only" == true ]]; then
     submodules=$("${workspace_git[@]}" submodule status --recursive -- model/planning/navigation2) || block 'Could not inspect the Git submodules.'
@@ -415,6 +418,7 @@ if [[ "$mode" == prepare ]]; then
     systemctl start zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
 fi
 
+prepare_camera_directory
 for role in robot_core vision; do
     workspace=$(service_value "$role" workspace)
     image=$(service_value "$role" image)
@@ -425,6 +429,11 @@ for role in robot_core vision; do
         [[ "$actual_workspace" == "$workspace" ]] || { echo "$role workspace mismatch" >&2; exit 1; }
         actual_image=$(docker inspect -f '{{.Image}}' "$container")
     else
+        actual_image=
+    fi
+    if [[ "$role" == robot_core && "$actual_image" == "$desired" ]] &&
+        ! docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' "$container" | grep -Fx /run/zkxs-camera >/dev/null; then
+        # A full deploy can still be building alongside a pre-upgrade container.
         actual_image=
     fi
     if [[ "$actual_image" == "$desired" ]]; then

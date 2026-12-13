@@ -60,6 +60,38 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 LABEL org.zkxs.mola.dependencies="system-apt"
 
+# The official Jazzy package supplies the SDK shared libraries. Its bridge
+# uses case-insensitive regexes even for anchored topic names. Build a private
+# strict component from the corresponding signed ROS source package. Upstream
+# CMake pins the SDK headers and wrapper archive by SHA-256 for each platform.
+RUN /bin/bash <<'BUILD_FOXGLOVE'
+set -eo pipefail
+apt-get update
+apt-get install -y --no-install-recommends 'ros-jazzy-foxglove-bridge=3.6.3-*'
+source /opt/ros/jazzy/setup.bash
+mkdir /tmp/zkxs-foxglove-build
+cd /tmp/zkxs-foxglove-build
+apt-get source --tar-only ros-jazzy-foxglove-bridge
+echo 'cde6247878f1349e5d4f49f48480057d418793d34e82468f9d299941d34ea31b  ros-jazzy-foxglove-bridge_3.6.3.orig.tar.gz' | sha256sum -c -
+tar xzf ros-jazzy-foxglove-bridge_3.6.3.orig.tar.gz --strip-components=1
+sed -i 's/ | std::regex_constants::icase//' include/foxglove_bridge/param_utils.hpp
+grep -Fq 'return std::regex(pattern, std::regex_constants::ECMAScript);' include/foxglove_bridge/param_utils.hpp
+# Release idle DDS readers on disconnect even if no more frames arrive.
+sed -i '/_subscriptions.erase(/a\    this->get_node_base_interface()->get_notify_guard_condition().trigger();' src/ros2_foxglove_bridge.cpp
+# A missing private component must never resolve to the stock library.
+cat >> CMakeLists.txt <<'CMAKE'
+set_target_properties(foxglove_bridge_component PROPERTIES OUTPUT_NAME zkxs_foxglove_readonly)
+set_target_properties(foxglove_bridge PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
+CMAKE
+cmake -S . -B build -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_TLS_VERIFY=ON
+cmake --build build --target foxglove_bridge -j2
+install -d /opt/zkxs/foxglove
+install -m 0755 build/foxglove_bridge build/libzkxs_foxglove_readonly.so /opt/zkxs/foxglove/
+ldd /opt/zkxs/foxglove/foxglove_bridge | grep -F '=> /opt/zkxs/foxglove/libzkxs_foxglove_readonly.so'
+cd /
+rm -rf /tmp/zkxs-foxglove-build /var/lib/apt/lists/*
+BUILD_FOXGLOVE
+
 ENV HOME=/workspace
 WORKDIR /workspace
 USER 1000:1000

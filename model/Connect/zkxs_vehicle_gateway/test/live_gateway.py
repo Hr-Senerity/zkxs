@@ -432,7 +432,7 @@ def main():
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--vehicle', default='zkxs-gw-check')
     parser.add_argument('--hold-after-s', type=int, default=0)
-    parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'fleet_follow', 'serve', 'parameters',
+    parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'fleet_follow', 'private_follow', 'serve', 'parameters',
                                                'lease_renew_quota', 'self_unpair'),
                         default='v1')
     args = parser.parse_args()
@@ -493,11 +493,13 @@ def run(args, cleanup, stopping):
     launch('zkxs_velocity_arbiter', 'velocity_arbiter.launch.py')
     task_executor = launch('zkxs_task_executor', 'task_executor.launch.py',
         config('zkxs_task_executor', {'vehicle_id': args.vehicle,
-            'enable_fleet_follow':args.scenario == 'fleet_follow',
+            'enable_fleet_follow':args.scenario in ('fleet_follow','private_follow'),
             'state_file': str(args.directory / 'task.cbor')}))
     params = {'vehicle_id': args.vehicle,
         'vehicle_name': 'Gateway validation', 'bind_addresses': list(dict.fromkeys(
             ['127.0.0.1', args.bind])), 'port': args.port, 'identity_directory': str(identity)}
+    if args.scenario == 'private_follow':
+        params.update(enable_fleet_follow=True)
     if args.scenario in ('fleet','fleet_follow'):
         params.update(fleet_session_id='test-fleet',fleet_view_publisher='fleet-publisher',
                       fleet_view_readers=['radio-reader'],enable_fleet_follow=args.scenario=='fleet_follow')
@@ -517,9 +519,9 @@ def run(args, cleanup, stopping):
     elif args.scenario == 'fleet':
         from fleet_view import exercise
         exercise(client, identity, args, sim, fixture_session, gateway)
-    elif args.scenario == 'fleet_follow':
+    elif args.scenario in ('fleet_follow','private_follow'):
         from fleet_follow_gateway import exercise
-        exercise(client,identity,args,sim,fixture_session)
+        exercise(client,identity,args,sim,fixture_session,gateway)
     elif args.scenario == 'parameters':
         from parameters import exercise
         launch('date_adapter', 'date_adapter.launch.py', 'enable_imu:=false')

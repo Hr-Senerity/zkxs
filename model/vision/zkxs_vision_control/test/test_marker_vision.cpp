@@ -112,6 +112,51 @@ TEST(Detection, InvalidJpegNeverBecomesAnImage)
   EXPECT_EQ(decode_gray_jpeg(bytes, camera.size).size(), camera.size);
 }
 
+TEST(Geometry, Tag36h11BlackSquare50mm)
+{
+  // The 10-cell raster includes one white cell per edge. Only 8 cells span the black square.
+  auto * family = tag36h11_create();
+  auto * tag = apriltag_to_image(family, 7);
+  ASSERT_NE(tag, nullptr);
+  const auto raster = cv::Mat(tag->height, tag->width, CV_8UC1, tag->buf, tag->stride).clone();
+  std::free(tag->buf);
+  std::free(tag);
+  tag36h11_destroy(family);
+  ASSERT_EQ(raster.size(), cv::Size(10, 10));
+  Detector detector;
+  for (int cell : {3, 5}) {
+    SCOPED_TRACE(cell);
+    const int width = 10 * cell;
+    const cv::Rect box(320 - width / 2, 240 - width / 2, width, width);
+    cv::Mat canvas(camera.size, CV_8UC1, cv::Scalar(255));
+    cv::resize(raster, canvas(box), box.size(), 0, 0, cv::INTER_NEAREST);
+    const auto tags = detector.detect(Feature::april_tag, canvas);
+    ASSERT_EQ(tags.size(), 1u);
+    const auto & corners = tags.front().corners;
+    EXPECT_NEAR(cv::norm(corners[1] - corners[0]), 8 * cell, 0.6);
+    // At fx=420 px a 50 mm black square spans 24 or 40 px at these optical depths.
+    const double z = cell == 3 ? 0.875 : 0.525;
+    // Isolate metric calibration from the planar ambiguity of subpixel detector corners.
+    const double radius = 4 * cell;
+    const Corners ideal{{{320 - radius, 240 - radius}, {320 + radius, 240 - radius},
+      {320 + radius, 240 + radius}, {320 - radius, 240 + radius}}};
+    const auto pose = estimate_marker(ideal, camera, stamp, 0.05, {}, mount);
+    ASSERT_EQ(pose.source, GeometrySource::pnp);
+    EXPECT_NEAR(pose.center[2], z, 0.001);
+    const Depth depth{plane_depth({0, 0, z}, {0, 0, -1}), 0.001, stamp};
+    const auto decoded = estimate_marker(corners, camera, stamp, 0.05, depth, mount);
+    ASSERT_NE(decoded.source, GeometrySource::invalid);
+    ASSERT_TRUE(decoded.normal);
+    EXPECT_NEAR(decoded.center[2], z, 0.015);
+    const auto prefix = "black_" + std::to_string(8 * cell) + "px_";
+    RecordProperty(prefix + "pnp_m", std::to_string(pose.center[2]));
+    RecordProperty(prefix + "decoded_m", std::to_string(decoded.center[2]));
+    RecordProperty(prefix + "source", decoded.source == GeometrySource::pnp ? "pnp" : "depth");
+    EXPECT_EQ(estimate_marker(ideal, camera, stamp, 0.16, depth, mount).error,
+      GeometryError::conflict);
+  }
+}
+
 TEST(Detection, ReadsActualTagAndRawQrIncludingDuplicateIdentities)
 {
   Detector detector;

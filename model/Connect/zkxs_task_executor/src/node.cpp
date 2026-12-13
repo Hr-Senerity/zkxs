@@ -871,6 +871,13 @@ const char * TaskExecutor::resume_error(const Task & selected) const
     (selected.status != Task::WAIT_ESTOP && selected.status != Task::BLOCKED) || !attempt_) {
     return "TASK_NOT_WAITING_ESTOP";
   }
+  if (selected.continuous_follow && (!fleet_reference_ || !fresh(lease_, lease_timeout_) ||
+    !lease_->message.active || lease_->message.principal != fleet_reference_->last.principal ||
+    lease_->message.lease_id != fleet_reference_->last.lease_id ||
+    lease_->message.lease_epoch != fleet_reference_->last.lease_epoch))
+  {
+    return "LEASE_EXPIRED";
+  }
   if (!fresh(drive_, drive_timeout_) || !fresh(arbiter_, drive_timeout_) ||
     !arbiter_->message.health_fresh)
   {
@@ -1191,6 +1198,9 @@ void TaskExecutor::mutate(
         return;
       }
       if (fleet && (!fleet_reference_ || selected.binding != fleet->binding ||
+        fleet->principal != fleet_reference_->last.principal ||
+        fleet->lease_id != fleet_reference_->last.lease_id ||
+        fleet->lease_epoch != fleet_reference_->last.lease_epoch ||
         fleet->fleet_session_id != fleet_reference_->last.fleet_session_id ||
         fleet->leader_epoch != fleet_reference_->last.leader_epoch ||
         fleet->reference_version != fleet_reference_->last.reference_version ||

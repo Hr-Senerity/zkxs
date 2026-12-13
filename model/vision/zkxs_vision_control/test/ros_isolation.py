@@ -31,7 +31,7 @@ def time_ns(stamp):
 class Bench(Node):
     def __init__(self):
         super().__init__('p2_vision_bench')
-        self.scene = ('tag', ('0',), 1.25)
+        self.scene = ('tag', ('0',), .915)
         self.camera_on = True
         self.replay_stamp = None
         self.command = (0., 0.)
@@ -45,8 +45,20 @@ class Bench(Node):
         self.lease = self.create_publisher(ControlLease, '/task_executor/control_lease', 1)
         self.drive = self.create_publisher(DriveSafety, '/control/drive_safety', 10)
         self.mjpg = os.environ.get('P2_COLOR_INPUT', 'raw') == 'mjpg'
+        self.nv12 = os.environ.get('P2_COLOR_INPUT') == 'nv12'
+        self.results = []
+        self.notices = {}
+        self.invalid_depth = False
+        if self.nv12:
+            from zkxs_nv12_frame.msg import Nv12Frame, VisionFrameResult
+            self.create_subscription(VisionFrameResult, '/vision/results/frame', self.results.append,
+                                     qos_profile_sensor_data)
+            self.create_subscription(Nv12Frame, '/camera/color/nv12/frame',
+                                     lambda d: self.notices.update({(d.generation, d.seq): d}),
+                                     qos_profile_sensor_data)
         self.color = self.create_publisher(
             CompressedImage if self.mjpg else Image,
+            '/fixture/nv12_input' if self.nv12 else
             '/camera/color/image_raw/compressed' if self.mjpg else '/camera/color/image_raw',
             qos_profile_sensor_data)
         self.depth = self.create_publisher(Image, '/camera/depth/image_raw', qos_profile_sensor_data)
@@ -104,7 +116,9 @@ class Bench(Node):
     def render(self):
         kind, identities, forward_distance = self.scene
         optical_depth = forward_distance - .04
-        size = round(420 * .16 / optical_depth)
+        # drawMarker excludes white margins. QR uses aligned depth regardless of image size.
+        side = .05 if kind == 'tag' else .16
+        size = round(420 * side / optical_depth)
         canvas = np.full((480, 640), 255, dtype=np.uint8)
         depths = np.full((480, 640), round(optical_depth * 1000), dtype='<u2')
         columns = (320,) if len(identities) == 1 else (218, 422)
@@ -131,6 +145,8 @@ class Bench(Node):
         stamp = self.replay_stamp or self.get_clock().now().to_msg()
         self.captures.add(time_ns(stamp))
         color, depth = self.data
+        if self.invalid_depth:
+            depth = bytes(len(depth))
         self.depth.publish(Image(header=self.header(stamp), width=640, height=480,
                                  step=1280, encoding='16UC1', data=depth))
         self.info.publish(CameraInfo(header=self.header(stamp), width=640, height=480,
@@ -164,8 +180,14 @@ class Bench(Node):
         assert len(values) >= 8 and all(v == w == 0 for v, w in values), label
 
     def subscribers(self):
-        return tuple(self.count_subscribers(topic) for topic in (
-            self.color.topic_name, '/camera/depth/image_raw', '/camera/color/camera_info'))
+        color = self.color.topic_name
+        if self.nv12:
+            color = '/camera/color/nv12/frame'
+            assert not self.count_subscribers('/camera/color/image_raw')
+            assert not self.count_subscribers('/camera/color/image_raw/compressed')
+        return tuple(sum(endpoint.node_name == 'zkxs_vision_control'
+                         for endpoint in self.get_subscriptions_info_by_topic(topic)) for topic in (
+            color, '/camera/depth/image_raw', '/camera/color/camera_info'))
 
     def change(self, vision_id, active=True, rejected=False):
         request = SetVision.Request(stamp=self.get_clock().now().to_msg(), vehicle_id=VEHICLE,
@@ -191,7 +213,8 @@ class Bench(Node):
         nodes = []
         for process in Path('/proc').glob('[0-9]*'):
             try:
-                if (process / 'exe').resolve().name != 'vision_control_node':
+                if (process / 'exe').resolve().name not in (
+                        'vision_control_node', 'test_nv12_runtime'):
                     continue
                 status = (process / 'status').read_text().splitlines()
                 if any(line.split() == ['PPid:', str(launch_pid)] for line in status):
@@ -224,26 +247,26 @@ class Bench(Node):
         assert not self.wire
         assert self.subscribers() == (0, 0, 0), self.subscribers()
 
-        self.scene = ('tag', ('0', '1'), 1.25)
+        self.scene = ('tag', ('0', '1'), .915)
         self.change(1)
         self.until(lambda: self.subscribers() == (1, 1, 1), 'active camera subscriptions')
         other = '/camera/color/image_raw' if self.mjpg else '/camera/color/image_raw/compressed'
         assert self.count_subscribers(other) == 0
         print('camera subscribers idle/active: (0, 0, 0) / (1, 1, 1)', flush=True)
         self.hold_zero('two valid tags are ambiguous')
-        self.scene = ('tag', ('0',), 1.25)
+        self.scene = ('tag', ('0',), .915)
         self.until(lambda: self.command[0] > 0, 'AprilTag locks only tag 0')
         tag_epoch = self.wire[-1][0]
-        self.scene = ('tag', ('1',), 1.25)
+        self.scene = ('tag', ('1',), .915)
         self.until(lambda: self.command == (0., 0.), 'loss of tag 0 stops')
         self.hold_zero('tag 1 does not replace tag 0')
-        self.scene = ('tag', ('0',), 1.25)
+        self.scene = ('tag', ('0',), .915)
         self.until(lambda: self.command[0] > 0, 'tag 0 relocks without new enable')
         self.scene = ('tag', ('0',), .61)
         self.until(lambda: self.command == (0., 0.) and self.arbiter.standstill_confirmed,
                    'AprilTag reaches distance and stops')
         self.hold_zero('AprilTag settling')
-        self.scene = ('tag', ('0',), 1.25)
+        self.scene = ('tag', ('0',), .915)
         self.hold_zero('completed AprilTag does not follow a moved tag')
         assert self.endpoint.status == VisionEndpoint.READY
         print(f'AprilTag settled and latched, authorization {tag_epoch}', flush=True)
@@ -251,6 +274,26 @@ class Bench(Node):
         self.scene = ('qr', ('QR-A',), 1.25)
         self.change(2)
         self.until(lambda: self.command[0] > 0, 'QR starts from depth fallback')
+        if self.nv12:
+            self.until(lambda: self.results and self.results[-1].vision_id == 2 and
+                       self.results[-1].targets, 'QR recognition')
+            tag = next(msg for msg in self.results if msg.vision_id == 1 and msg.targets)
+            qr = self.results[-1]
+            assert qr.command_generation > tag.command_generation > 0
+            assert tag.targets[0].label.startswith('tag36h11:')
+            assert qr.targets[0].label == 'QR' and qr.targets[0].distance_valid
+            assert abs(qr.targets[0].distance_m - 1.25) < .02
+            self.invalid_depth = True
+            self.until(lambda: self.results[-1].targets and
+                       not self.results[-1].targets[0].distance_valid and self.command == (0., 0.),
+                       'invalid depth must clear distance and stop')
+            assert self.results[-1].targets[0].distance_m == 0
+            self.invalid_depth = False
+            self.scene = ('qr', (), 1.25)
+            self.until(lambda: self.results[-1].status == 2 and not self.results[-1].targets,
+                       'empty recognition')
+            self.scene = ('qr', ('QR-A',), 1.25)
+            self.until(lambda: self.command[0] > 0, 'same QR resumes')
         qr_epoch = self.wire[-1][0]
         assert qr_epoch > tag_epoch
         self.scene = ('qr', ('QR-A',), .61)
@@ -301,6 +344,19 @@ class Bench(Node):
             assert sequences and sequences[0] == 1, sequences[:4]
             assert all(a < b for a, b in zip(sequences, sequences[1:])), sequences
         assert all(stamp in self.captures for _, _, stamp, v, w in self.wire if v or w)
+        if self.nv12:
+            generations = [msg.generation for msg in self.results]
+            assert len(set(generations)) == 2, generations
+            assert sum(a != b for a, b in zip(generations, generations[1:])) == 1
+            assert all(a.seq < b.seq for a, b in zip(self.results, self.results[1:])
+                       if a.generation == b.generation)
+            for msg in self.results:
+                src = self.notices[msg.generation, msg.seq]
+                assert msg.vehicle_id == VEHICLE and msg.camera_id == src.camera_id
+                assert (msg.width, msg.height, msg.stamp_ns) == (src.width, src.height, src.stamp_ns)
+                assert msg.stamp_ns in self.captures and msg.endpoint_id == tag.endpoint_id
+                assert msg.vision_id != 2 or all(t.label == 'QR' for t in msg.targets)
+            print(f'NV12 verified {len(self.results)} same-frame results across rebuild, privacy, empty and invalid depth')
         print('QR maintained distance, relocked same content, then revoked on dropout and exit; '
               f'initial authorization {qr_epoch}, {len(self.wire)} vision commands verified', flush=True)
 

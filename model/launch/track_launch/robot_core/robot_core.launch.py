@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+import runpy
 from time import monotonic
 
 from ament_index_python.packages import get_package_share_path
@@ -36,12 +37,14 @@ def generate_launch_description():
     if not identity:
         return LaunchDescription([OpaqueFunction(function=standby)])
     core = get_package_share_path('track_launch') / 'robot_core'
+    business = runpy.run_path(str(core.parent / 'vehicle_config.py'))['business_parameters'](
+        core / 'config/function/business.yaml')
     startup = policies(core / 'config/startup.yaml')
 
     def parameters(package, filename):
         defaults = get_package_share_path(package) / 'config' / filename
-        overlay = core / 'config/function' / filename
-        return [str(defaults)] + ([str(overlay)] if overlay.is_file() else [])
+        override = business[package.removeprefix('zkxs_')]
+        return [str(defaults), override] if override else [str(defaults)]
 
     gateway_addresses = os.environ.get('ZKXS_GATEWAY_ADDRESSES', 'auto').strip()
     auto_bind = gateway_addresses == 'auto'
@@ -69,7 +72,6 @@ def generate_launch_description():
             'discovery_status': True,
             **({'bind_interfaces': interfaces} if interfaces else {}),
             'nx_snapshot_path': os.environ.get('ZKXS_NX_SNAPSHOT_PATH', ''),
-            'enable_map_management': True,
         }],
     )
     executor = Node(
@@ -79,9 +81,7 @@ def generate_launch_description():
             'vehicle_id': os.environ['ZKXS_VEHICLE_ID'],
             'state_file': os.environ.get('ZKXS_TASK_STATE_FILE',
                                          '/workspace/zkxs/maps/task_executor/state.cbor'),
-            'enable_map_management': True,
-            'enable_localization_mode_control': True,
-            'enable_business_process_control': True,
+            'program_vehicle_package': core.parent.name,
             'program_navigation_map_topic': os.environ.get('ZKXS_NAVIGATION_MAP_TOPIC', '/map'),
             'program_navigation_map_file': os.environ.get('ZKXS_NAVIGATION_MAP_FILE', ''),
         }],

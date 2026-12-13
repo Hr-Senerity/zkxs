@@ -8,8 +8,6 @@ services:
   robot_core:
     command: [bash, /workspace/zkxs/docker/run-launch.sh, robot_core]
     user: "${ZKXS_CONNECT_UID:-1000}:${ZKXS_CONNECT_GID:-1000}"
-    labels:
-      org.zkxs.launch-package: "${ZKXS_VEHICLE_TYPE-track}_launch"
     working_dir: /workspace/zkxs
     restart: "on-failure:3"
     stop_signal: SIGINT
@@ -33,6 +31,11 @@ services:
       ZKXS_NAVIGATION_MAP_FILE: "${ZKXS_NAVIGATION_MAP_FILE:-}"
     volumes:
       - type: bind
+        source: /run/zkxs-camera
+        target: /run/zkxs-camera
+        bind:
+          create_host_path: false
+      - type: bind
         source: /run/zkxs-nx-resources
         target: /run/zkxs-nx-resources
         read_only: true
@@ -47,11 +50,10 @@ services:
         bind:
           create_host_path: false
   vision:
+    user: "${ZKXS_CONNECT_UID:-1000}:${ZKXS_CONNECT_GID:-1000}"
     depends_on:
       - robot_core
     command: [bash, /workspace/zkxs/docker/run-launch.sh, vision]
-    labels:
-      org.zkxs.launch-package: "${ZKXS_VEHICLE_TYPE-track}_launch"
     working_dir: /workspace/zkxs
     restart: "on-failure:3"
     stop_signal: SIGINT
@@ -61,6 +63,12 @@ services:
       ZKXS_DDS_MODE: "${ZKXS_DDS_MODE:-mixed}"
       COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/vision/colcon-defaults.yaml
     volumes:
+      - type: bind
+        source: /run/zkxs-camera
+        target: /run/zkxs-camera
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: "${ZKXS_WORKTREE:?Set ZKXS_WORKTREE to the source checkout}"
         target: /workspace/zkxs

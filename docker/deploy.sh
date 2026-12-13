@@ -37,13 +37,12 @@ for role in ("robot_core", "vision"):
     mount = next(v["source"] for v in config["services"][role]["volumes"]
                  if v["target"] == "/workspace/zkxs")
     prefix = pathlib.Path(mount) / "install" / role
-    package = service["labels"]["org.zkxs.launch-package"]
-    for asset in ("setup.bash", f"{package}/share/{package}/{role}/{role}.launch.py"):
-        # A symlink-install target may only resolve inside the container.
-        path = prefix / asset
-        if not (path.is_file() or path.is_symlink()):
-            sys.exit(f"Build {role} with scripts/deploy.sh before starting: {prefix / asset}")
+    # --runtime already checked the selected role entry and its configuration.
+    path = prefix / "setup.bash"
+    if not (path.is_file() or path.is_symlink()):
+        sys.exit(f"Build {role} with scripts/deploy.sh before starting: {path}")
 '
+        prepare_camera_directory
         compose up -d --no-build --pull never --wait --wait-timeout 60 robot_core vision
         compose ps
         ;;

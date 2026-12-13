@@ -1,0 +1,238 @@
+"""Run from the checkout with python3 -B -m unittest scripts.tests.test_vehicle_selection."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import os
+import runpy
+import shutil
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+from scripts.vehicle_config import business_parameters, validate, vehicle_package
+
+ROOT = Path(__file__).resolve().parents[2]
+ROLES = ('robot_core', 'vision')
+CONFIG = 'robot_core/config/function/business.yaml'
+
+
+class SelectionTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.services = {role: {
+            'environment': {'ZKXS_VEHICLE_TYPE': 'track', 'ZKXS_VEHICLE_ID': 'sample'},
+            'volumes': [{'source': str(self.root), 'target': '/workspace/zkxs'}],
+        } for role in ROLES}
+        for directory in ('model/launch', 'model/vision/zkxs_vision_control/config'):
+            shutil.copytree(ROOT / directory, self.root / directory)
+        for item in ['docker/vehicle-package.sh', 'docker/run-launch.sh', 'scripts/vehicle_config.py',
+                     'model/drivers/zkxs_device_launch/zkxs_device_launch/__init__.py',
+                     *(f'docker/{role}/colcon-defaults.yaml' for role in ROLES)]:
+            path = self.root / item
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / item, path)
+        for name in ('track_sdk', 'orbbec_drive', 'rslidar_sdk'):
+            path = f'model/drivers/{name}/launch'
+            shutil.copytree(ROOT / path, self.root / path)
+        launch = self.root / 'model/launch'
+        self.track = launch / 'track_launch'
+        self.alt = launch / 'demo_bringup'
+        shutil.copytree(self.track, self.alt)
+        for path in self.alt.rglob('*'):
+            if path.is_file() and path.suffix in ('.py', '.txt', '.xml'):
+                path.write_text(path.read_text().replace('track_launch', self.alt.name))
+        function = self.alt / 'robot_core/config/function'
+        for tree in function.glob('track_navigate_*.xml'):
+            tree.rename(function / tree.name.replace('track_navigate_', 'other_'))
+        nav = function / 'nav2.yaml'
+        nav.write_text(nav.read_text().replace('track_launch', self.alt.name)
+                       .replace('track_navigate_', 'other_'))
+        registry = launch / 'zkxs_vehicle_selection/package.xml'
+        registry.write_text(registry.read_text().replace('</package>',
+            """  <exec_depend condition="$ZKXS_VEHICLE_TYPE == 'demo'">demo_bringup</exec_depend>
+</package>"""))
+
+    def test_duplicate_mapping(self):
+        path = self.root / 'model/launch/zkxs_vehicle_selection/package.xml'
+        path.write_text(path.read_text().replace("== 'demo'", "== 'track'"))
+        with self.assertRaisesRegex(ValueError, 'duplicate vehicle entry track'):
+            validate(self.services)
+
+    def test_selection(self):
+        validate(self.services)
+        self.assertEqual(vehicle_package(self.root, None), 'track_launch')
+        for bad in ('', '../track', 'missing', 'demo_bringup'):
+            with self.assertRaises(ValueError):
+                vehicle_package(self.root, bad)
+        self.services['vision']['environment']['ZKXS_VEHICLE_TYPE'] = 'demo'
+        with self.assertRaisesRegex(ValueError, 'mismatch'):
+            validate(self.services)
+        self.services['robot_core']['environment']['ZKXS_VEHICLE_TYPE'] = 'demo'
+        validate(self.services)
+        self.assertEqual(vehicle_package(self.root, 'demo'), self.alt.name)
+        (self.alt / CONFIG).unlink()
+        with self.assertRaisesRegex(FileNotFoundError, 'business.yaml'):
+            validate(self.services)
+        (self.alt / 'package.xml').unlink()
+        with self.assertRaisesRegex(FileNotFoundError, 'demo_bringup'):
+            validate(self.services)
+
+    def test_behavior_tree(self):
+        for service in self.services.values():
+            service['environment']['ZKXS_VEHICLE_TYPE'] = 'demo'
+        nav = self.alt / 'robot_core/config/function/nav2.yaml'
+        valid = nav.read_text()
+        nav.write_text(valid.replace('demo_bringup', 'track_launch'))
+        with self.assertRaisesRegex(ValueError, 'default_nav_to_pose_bt_xml'):
+            validate(self.services)
+        nav.write_text(valid)
+        (nav.parent / 'other_to_pose.xml').unlink()
+        with self.assertRaisesRegex(ValueError, 'other_to_pose.xml'):
+            validate(self.services)
+
+    def test_overrides(self):
+        path = self.track / CONFIG
+        text = path.read_text()
+        groups = business_parameters(path)
+        self.assertEqual(groups['velocity_arbiter'], {})
+        shared = dict(enable_map_management=True, enable_follow_path=True, enable_fleet_follow=True)
+        self.assertEqual(groups['vehicle_gateway'], dict(
+            **shared, enable_map_bundle_transfer=True, enable_media_preview=True,
+            enable_nv12_preview=True, nv12_socket='/run/zkxs-camera/nv12.sock'))
+        self.assertEqual(groups['task_executor'], dict(
+            **shared, enable_teleop=True, enable_localization_mode_control=True,
+            enable_business_process_control=True))
+        alt = self.alt / CONFIG
+        for replacement in ('', 'enable_media_preview: false'):
+            alt.write_text(text.replace('enable_media_preview: true', replacement))
+            self.assertEqual(business_parameters(alt)['vehicle_gateway'], dict(
+                **shared, enable_map_bundle_transfer=True, enable_media_preview=False))
+        alt.write_text(text.replace('enable_media_preview: true', 'enable_media_preview: 1'))
+        with self.assertRaisesRegex(ValueError, 'enable_media_preview'):
+            business_parameters(alt)
+        alt.write_text(text)
+        camera = self.alt / 'robot_core/config/devices/orbbec.yaml'
+        camera.write_text(camera.read_text().replace('/run/zkxs-camera/nv12.sock', '/tmp/alt.sock')
+                          .replace('enable_nv12_pool: true', 'enable_nv12_pool: false'))
+        self.assertEqual(business_parameters(alt)['vehicle_gateway'], dict(
+            **shared, enable_map_bundle_transfer=True, enable_media_preview=True,
+            enable_nv12_preview=False, nv12_socket='/tmp/alt.sock'))
+        path.write_text(text.replace('enable_follow_path: true', 'enable_follow_path: false')
+                        .replace('enable_teleop: true', 'enable_teleop: false')
+                        .replace('{}', '{stop_dwell_ms: 175}'))
+        changed = business_parameters(path)
+        for name in ('vehicle_gateway', 'task_executor'):
+            self.assertFalse(changed[name]['enable_follow_path'])
+        self.assertFalse(changed['task_executor']['enable_teleop'])
+        self.assertNotIn('enable_teleop', changed['vehicle_gateway'])
+        self.assertEqual(changed['velocity_arbiter'], {'stop_dwell_ms': 175})
+        for bad in ('enable_teleop: 1', 'enable_teleop: "true"', 'enable_follow_path: false',
+                    'vehicle_id: vehicle', '', 'enable_teleop: true\\n  enable_teleop: false'):
+            path.write_text(text.replace('enable_teleop: true', bad))
+            with self.assertRaisesRegex(ValueError, 'business.yaml'):
+                validate(self.services)
+
+    @unittest.skipUnless(shutil.which('colcon'), 'needs ROS Jazzy colcon')
+    def test_role_build(self):
+        self.check_role_build('demo', self.alt, self.track)
+
+    @unittest.skipUnless(shutil.which('colcon'), 'needs ROS Jazzy colcon')
+    def test_default_build(self):
+        self.check_role_build('track', self.track, self.alt)
+
+    def check_role_build(self, kind, selected, excluded):
+        for role in ROLES:
+            self.services[role]['environment']['ZKXS_VEHICLE_TYPE'] = kind
+            env = dict(os.environ, ZKXS_VEHICLE_TYPE=kind,
+                       COLCON_DEFAULTS_FILE=str(self.root / 'docker' / role / 'colcon-defaults.yaml'))
+            # Limit discovery to the isolated launch tree. Other workspace targets are absent in this fixture.
+            subprocess.run(['colcon', 'build', '--base-paths', 'model/launch',
+                            '--packages-up-to', 'zkxs_vehicle_selection',
+                            '--cmake-args', '-DBUILD_TESTING=OFF'], cwd=self.root, env=env, check=True)
+            prefix = self.root / 'install' / role
+            self.assertTrue((prefix / selected.name / 'share' / selected.name / CONFIG).is_file())
+            self.assertFalse((prefix / excluded.name).exists())
+            output = subprocess.check_output(['bash', '-ec',
+                'source docker/vehicle-package.sh; echo "$vehicle_package"'], cwd=self.root, env=env)
+            self.assertEqual(output.decode().strip(), selected.name)
+        validate(self.services, installed=True)
+
+    @unittest.skipUnless(os.getenv('ROS_DISTRO') == 'jazzy', 'needs Jazzy launch_ros')
+    def test_track_launch(self):
+        self.check_launch(self.track)
+        self.check_launch(self.alt)
+
+    def check_launch(self, selected):
+        from launch_ros.actions import Node
+        from launch import LaunchContext
+        from launch_ros.utilities import evaluate_parameters, normalize_parameters
+        roles = {
+            'zkxs_vehicle_gateway': 'model/Connect/zkxs_vehicle_gateway',
+            'zkxs_task_executor': 'model/Connect/zkxs_task_executor',
+            'zkxs_velocity_arbiter': 'model/control/zkxs_velocity_arbiter',
+        }
+        identity = dict(ZKXS_GATEWAY_IDENTITY='/tmp/sample', ZKXS_VEHICLE_ID='test-42',
+                        ZKXS_GATEWAY_NAME='Robot', ZKXS_GATEWAY_PORT='8443')
+        shutil.copyfile(ROOT / 'scripts/vehicle_config.py', selected / 'vehicle_config.py')
+        with patch.object(sys, 'path', [str(ROOT / 'model/drivers/zkxs_device_launch'), *sys.path]):
+            launch = runpy.run_path(str(selected / 'robot_core/robot_core.launch.py'))
+        params = {}
+
+        def record(**kwargs):
+            name = kwargs['package']
+            values = kwargs['parameters']
+            defaults = yaml.safe_load(Path(values[0]).read_text())[name]['ros__parameters']
+            flags = evaluate_parameters(LaunchContext(), normalize_parameters(values[1:]))
+            params[name] = dict(defaults)
+            for group in flags:
+                params[name].update(group)
+            return Node(**kwargs)
+
+        def resolve(name):
+            return selected if name == selected.name else ROOT / roles[name]
+
+        generate = launch['generate_launch_description']
+        with patch.dict(generate.__globals__, Node=record, get_package_share_path=resolve), \
+                patch.dict(os.environ, identity):
+            generate()  # Construct actions only. Never spawn a node.
+        gateway, task, arbiter = params.values()
+        for data in (gateway, task):
+            for key in ('enable_map_management', 'enable_follow_path', 'enable_fleet_follow'):
+                self.assertIs(data[key], True)
+            self.assertEqual(data['vehicle_id'], 'test-42')
+        self.assertEqual(task['program_vehicle_package'], selected.name)
+        self.assertTrue(task['enable_teleop'] and gateway['enable_map_bundle_transfer'])
+        self.assertIs(gateway['enable_media_preview'], True)
+        self.assertIs(gateway['enable_nv12_preview'], True)
+        self.assertEqual(gateway['nv12_socket'], '/run/zkxs-camera/nv12.sock')
+        self.assertNotIn('enable_map_management', arbiter)
+        self.assertEqual(arbiter['stop_dwell_ms'], 150)
+        for package, file, key in [('zkxs_vehicle_gateway', 'gateway', 'enable_map_bundle_transfer'),
+                                   ('zkxs_task_executor', 'task_executor', 'enable_teleop')]:
+            defaults = yaml.safe_load((resolve(package) / f'config/{file}.yaml').read_text())
+            for field in (key, 'enable_follow_path', 'enable_fleet_follow'):
+                self.assertIs(defaults[package]['ros__parameters'][field], False)
+
+    def test_installed(self):
+        for role in ROLES:
+            share = self.root / 'install' / role / 'track_launch/share/track_launch'
+            shutil.copytree(self.track, share)
+            shutil.copyfile(ROOT / 'scripts/vehicle_config.py', share / 'vehicle_config.py')
+        validate(self.services, installed=True)
+        installed = share / 'vision/config/capabilities.yaml'
+        original = installed.read_text()
+        installed.write_text('vision: {allowed_features: [true, 2]}')
+        with self.assertRaisesRegex(ValueError, 'vision.allowed_features'):
+            validate(self.services, installed=True)
+        installed.write_text(original)
+        path = self.root / 'install/robot_core/track_launch/share/track_launch' / CONFIG
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing installed'):
+            validate(self.services, installed=True)
+        path.write_text('shared: {}')
+        with self.assertRaisesRegex(ValueError, 'business.yaml'):
+            validate(self.services, installed=True)

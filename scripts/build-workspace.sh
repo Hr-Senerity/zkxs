@@ -7,8 +7,9 @@ cd /workspace/zkxs
 source docker/vehicle-package.sh
 source /opt/ros/jazzy/setup.bash
 export COLCON_DEFAULTS_FILE="$PWD/docker/$role/colcon-defaults.yaml"
-export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-2}
-python3 - "$COLCON_DEFAULTS_FILE" "$vehicle_package" <<'PY'
+export MAKEFLAGS=${MAKEFLAGS:--j4}
+export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-4}
+python3 - "$COLCON_DEFAULTS_FILE" zkxs_vehicle_selection <<'PY'
 import sys, yaml
 with open(sys.argv[1]) as stream:
     targets = yaml.safe_load(stream)['build']['packages-up-to']
@@ -16,8 +17,10 @@ if sys.argv[2] not in targets:
     sys.exit(f'{sys.argv[1]}: missing launch package {sys.argv[2]}')
 PY
 options=()
+if [[ -n "${COLCON_PARALLEL_WORKERS:-}" ]]; then
+    options+=(--parallel-workers "$COLCON_PARALLEL_WORKERS")
+fi
 if [[ "$role" == robot_core ]]; then
-    export MAKEFLAGS=${MAKEFLAGS:--j2}
     build="$PWD/build/robot_core"
     for path in build install "$build" install/robot_core "$build/_mola-build.lock" "$build/.cmake-inputs"; do
         if [[ -L "$path" ]]; then
@@ -25,29 +28,27 @@ if [[ "$role" == robot_core ]]; then
             exit 2
         fi
     done
+    # Check before touching existing outputs and again after any concurrent build.
+    check_core_layout() {
+        local path
+        for path in "$build/_mola_build" "$build/_p1_orbbec"; do
+            if [[ -L "$path" || -e "$path" ]]; then
+                echo "Legacy Core layout: $path. Preserve old outputs and rebuild in a clean checkout." >&2
+                exit 2
+            fi
+        done
+    }
+    check_core_layout
     mkdir -p "$build"
-    exec 9>"$build/_mola-build.lock"
+    exec 9>>"$build/_mola-build.lock"
     flock 9
-    # Old separate builds left symlinks and cache paths pointing at staged sources.
-    # Quarantine the complete pair before the first unified build; never follow links.
-    if [[ -L "$build/_mola_build" || -L "$build/_p1_orbbec" ||
-          -e "$build/_mola_build" || -e "$build/_p1_orbbec" ]]; then
-        backup=$(mktemp -d "$PWD/build/core-legacy.XXXXXX")
-        mkdir "$backup/build"
-        echo "Moving previous Core outputs to $backup"
-        if [[ -d install/robot_core ]]; then
-            mv install/robot_core "$backup/install"
-        fi
-        find "$build" -mindepth 1 -maxdepth 1 ! -name _mola-build.lock -exec mv -t "$backup/build" -- {} +
-    fi
+    check_core_layout
     inputs=$({ dpkg-query -W -f='${binary:Package} ${Version}\n'
                sha256sum "$COLCON_DEFAULTS_FILE" docker/robot_core/core-package-options.cmake
              } | sha256sum | cut -d' ' -f1)
     if [[ ! -r "$build/.cmake-inputs" || "$(<"$build/.cmake-inputs")" != "$inputs" ]]; then
         options+=(--cmake-clean-cache)
     fi
-else
-    options+=(--parallel-workers "${COLCON_PARALLEL_WORKERS:-2}")
 fi
 colcon build "${options[@]}"
 if [[ "$role" == robot_core ]]; then

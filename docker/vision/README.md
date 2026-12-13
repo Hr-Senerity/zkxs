@@ -14,9 +14,21 @@ docker compose --project-directory . -f docker/vision/compose.yaml run --rm visi
 
 最后一行在已配置 NVIDIA runtime 的 NX 上运行。默认进入 Jazzy shell，供环境检查。GPU 运行时实测见下文，模型推理性能待验证。若运行用户无法打开 GPU 设备，应先核对宿主设备组，再补充所需数字组 ID。
 
-默认使用 `network_mode: host`，共享 NX 的网卡、地址、路由和端口。Compose 无端口发布。若应用启动监听，访问范围由监听地址和 NX 防火墙决定。ROS 2 使用 Fast DDS UDPv4，`ROS_DOMAIN_ID` 默认 `42`。原 `compose.host.yaml` 为空覆盖，供仍显式引用该文件的旧命令兼容。
+默认使用 `network_mode: host`，共享 NX 的网卡、地址、路由和端口。Compose 无端口发布。若应用启动监听，访问范围由监听地址和 NX 防火墙决定。ROS 2 使用 Fast DDS UDPv4，`ROS_DOMAIN_ID` 默认 `42`。旧命令如另行指定 host 覆盖文件，请移除对应的额外 `-f` 参数。独立开发仍使用基础配置和 `compose.dev.yaml`。
 
 Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加载配置。两个容器从同一工作树启动时共用这份文件。若从不同检出目录启动，用同一个绝对目录设置 `ZKXS_FASTDDS_CONFIG_DIR`，该目录须包含 `profiles.xml`。已有容器首次接入挂载需重建一次。之后在宿主编辑 XML，重启相关 ROS 2 进程即可，无需重建容器或镜像。
+
+## Vision 手动构建
+
+在挂载了工作树的 Vision 开发容器内执行。colcon 模板默认并行构建最多 4 个包，每包最多 4 路编译。使用 `bash scripts/build-workspace.sh vision` 时，可在容器内显式设置 `COLCON_PARALLEL_WORKERS` 覆盖包并发数。
+
+```bash
+cd /workspace/zkxs
+source /opt/ros/jazzy/setup.bash
+export COLCON_DEFAULTS_FILE="$PWD/docker/vision/colcon-defaults.yaml"
+export MAKEFLAGS=-j4 CMAKE_BUILD_PARALLEL_LEVEL=4
+colcon build
+```
 
 ## P2 标记控制
 
@@ -29,7 +41,8 @@ Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加�
 ```bash
 source /opt/ros/jazzy/setup.bash
 export COLCON_DEFAULTS_FILE=/src/docker/vision/colcon-defaults.yaml
-colcon build --base-paths /src/model/vision /src/model/launch/track_launch \
+export MAKEFLAGS=-j4 CMAKE_BUILD_PARALLEL_LEVEL=4
+colcon build --base-paths /src/model/vision /src/model/launch /src/model/drivers/zkxs_device_launch \
   /src/model/control/zkxs_velocity_arbiter /src/docker/vision/interfaces \
   --cmake-args -DBUILD_TESTING=ON
 ctest --test-dir build/vision/zkxs_vision_control --output-on-failure

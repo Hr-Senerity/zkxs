@@ -17,6 +17,7 @@ namespace zkxs_vision_control
 namespace
 {
 using namespace std::chrono_literals;
+namespace nv = zkxs_nv12_frame;
 constexpr int64_t frame_age = 150000000;
 
 rcl_interfaces::msg::ParameterDescriptor startup_only()
@@ -43,7 +44,7 @@ bool aligned(const sensor_msgs::msg::Image & depth, const sensor_msgs::msg::Came
 }
 }
 
-VisionNode::VisionNode()
+VisionNode::VisionNode(nv::Backend backend)
 : Node("zkxs_vision_control"),
   vehicle_(declare_parameter<std::string>("vehicle_id", "zkxs-001", startup_only())),
   tag_side_(declare_parameter("apriltag_side_m", -1.0, startup_only())),
@@ -51,10 +52,21 @@ VisionNode::VisionNode()
   tag_distance_(declare_parameter("apriltag_stop_m", -1.0, startup_only())),
   qr_distance_(declare_parameter("qr_follow_m", -1.0, startup_only())),
   color_input_(declare_parameter<std::string>("color_input", "raw", startup_only())),
+  nv12_socket_(declare_parameter<std::string>(
+    "nv12_socket", "/run/zkxs-camera/nv12.sock", startup_only())),
+  backend_(backend),
   tf_(get_clock()), listener_(tf_)
 {
-  if (color_input_ != "raw" && color_input_ != "mjpg") {
-    throw std::invalid_argument("color_input must be raw or mjpg");
+  if (color_input_ == "nv12") {
+    if (nv12_socket_.empty() || nv12_socket_.front() != '/' || nv12_socket_.size() >= 108 ||
+      vehicle_.size() > 96)
+    {
+      throw std::invalid_argument("invalid NV12 socket path or vehicle ID");
+    }
+    recognition_pub_ = create_publisher<Recognition>(
+      "/vision/results/frame", rclcpp::SensorDataQoS().keep_last(2));
+  } else if (color_input_ != "raw" && color_input_ != "mjpg") {
+    throw std::invalid_argument("color_input must be nv12, raw or mjpg");
   }
   if (vehicle_.empty()) {
     throw std::invalid_argument("Empty Vision vehicle ID");
@@ -121,7 +133,26 @@ void VisionNode::start_camera()
 {
   const auto sensor_qos = rclcpp::SensorDataQoS().keep_last(2);
   // Exactly one color reader. Never subscribe to raw just to learn the JPEG dimensions.
-  if (color_input_ == "mjpg") {
+  if (color_input_ == "nv12") {
+    notice_sub_ = create_subscription<Notice>(
+      nv::frame_topic, sensor_qos, [this](Notice::ConstSharedPtr value) {
+        if (value->generation && value->generation == pool_generation_.load() &&
+          value->seq && fresh(now().nanoseconds(), value->stamp_ns, frame_age) &&
+          (!notice_ || notice_->generation != value->generation ||
+          (value->seq > notice_->seq && value->stamp_ns > notice_->stamp_ns)))
+        {
+          notice_ = std::move(value);
+          color_received_ = Clock::now();
+        }
+      });
+    // VIC only starts when a reader is connected. Do not wait for a DDS frame to connect.
+    {
+      std::scoped_lock lock(mutex_);
+      want_pool_ = true;
+      ++input_session_;
+    }
+    pending_.notify_one();
+  } else if (color_input_ == "mjpg") {
     jpeg_sub_ = create_subscription<Jpeg>(
       "/camera/color/image_raw/compressed", sensor_qos, [this](Jpeg::ConstSharedPtr value) {
         if (value->format == "jpeg" && fresh(now().nanoseconds(), ns(value->header.stamp), frame_age) &&
@@ -160,6 +191,17 @@ void VisionNode::start_camera()
 
 void VisionNode::stop_camera()
 {
+  if (notice_sub_) {
+    notice_sub_.reset();
+    notice_.reset();
+    {
+      std::scoped_lock lock(mutex_);
+      want_pool_ = false;
+      ++input_session_;
+      pool_generation_ = 0;
+    }
+    pending_.notify_one();
+  }
   color_sub_.reset();
   jpeg_sub_.reset();
   jpeg_.reset();
@@ -259,15 +301,17 @@ bool VisionNode::armed(int64_t now_ros, Clock::time_point now_steady)
 
 void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
 {
-  if (!color_ && !jpeg_) {
+  if (!color_ && !jpeg_ && !notice_) {
     return;
   }
-  const auto & header = jpeg_ ? jpeg_->header : color_->header;
-  const auto stamp = ns(header.stamp);
+  const auto stamp = notice_ ? notice_->stamp_ns :
+    ns(jpeg_ ? jpeg_->header.stamp : color_->header.stamp);
+  if (notice_ && notice_->generation != pool_generation_.load()) {return;}
   if (stamp <= std::max({arm_stamp_, last_sent_, submitted_}) || !fresh(now_ros, stamp, frame_age)) {
     return;
   }
-  const auto & frame = header.frame_id;
+  const auto & frame = notice_ ? notice_->optical_frame :
+    (jpeg_ ? jpeg_->header.frame_id : color_->header.frame_id);
   if (frame.empty()) {
     return;
   }
@@ -275,6 +319,7 @@ void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
   const auto calibration = std::ranges::find_if(reverse_info, [&](const auto & value) {
       return ns(value->header.stamp) == stamp && value->header.frame_id == frame &&
              value->width > 0 && value->height > 0 && value->width <= 4096 && value->height <= 4096 &&
+             (!notice_ || (value->width == notice_->width && value->height == notice_->height)) &&
              (!color_ || (value->width == color_->width && value->height == color_->height));
     });
   if (calibration == reverse_info.end()) {
@@ -302,7 +347,7 @@ void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
   }
   geometry_msgs::msg::TransformStamped transform;
   try {
-    transform = tf_.lookupTransform("base_link", frame, rclcpp::Time(header.stamp));
+    transform = tf_.lookupTransform("base_link", frame, rclcpp::Time(stamp, RCL_ROS_TIME));
   } catch (const tf2::TransformException &) {
     return;
   }
@@ -325,7 +370,7 @@ void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
   submitted_ = stamp;
   {
     std::scoped_lock lock(mutex_);
-    job_ = Job{color_, matched, jpeg_, std::move(camera), mount, feature_, side, stamp, revision_};
+    job_ = Job{color_, matched, jpeg_, notice_, std::move(camera), mount, feature_, side, stamp, revision_};
   }
   pending_.notify_one();
 }
@@ -333,50 +378,116 @@ void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
 void VisionNode::work(std::stop_token stop)
 {
   Detector detector;
+  nv::Reader reader;
+  uint64_t session = 0;
   while (!stop.stop_requested()) {
     std::unique_lock lock(mutex_);
-    if (!pending_.wait(lock, stop, [&] {return job_.has_value();})) {
-      return;
+    const auto ready = [&] {return job_.has_value() || session != input_session_;};
+    if (want_pool_) {
+      pending_.wait_for(lock, stop, 20ms, ready);
+    } else {
+      pending_.wait(lock, stop, ready);
     }
+    if (stop.stop_requested()) {return;}
+    if (session != input_session_) {
+      session = input_session_;
+      reader.disconnect();
+      pool_generation_ = 0;
+    }
+    if (want_pool_ && !reader.connected()) {
+      pool_generation_ = 0;
+      lock.unlock();
+      try {
+        reader.connect(nv12_socket_, 40);
+      } catch (const std::exception & error) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "NV12: %s", error.what());
+      }
+      lock.lock();
+      if (session != input_session_) {continue;}
+      if (reader.connected()) {
+        pool_generation_ = reader.generation();
+      } else {
+        job_.reset();
+        continue;
+      }
+    }
+    if (!job_) {continue;}
     auto job = std::move(*job_);
     job_.reset();
     lock.unlock();
-    Result result{job.camera, job.mount, job.stamp, job.revision, {}};
+    Result result{job.camera, job.mount, job.stamp, job.revision, {}, job.notice};
     try {
       if (!fresh(now().nanoseconds(), job.stamp, frame_age)) {
         continue;
       }
       cv_bridge::CvImageConstPtr raw;
       cv::Mat mono;
-      if (job.jpeg) {
+      std::vector<Detection> detections;
+      if (job.notice) {
+        const auto frame = nv::claim_frame(reader, *job.notice, 30);
+        if (!frame) {
+          if (!reader.connected()) {pool_generation_ = 0;}
+          continue;
+        }
+        nv::CpuView view(reader.fd(frame->slot), reader.format(), backend_);
+        // OpenCV's external-buffer constructor takes void*. Mapping is PROT_READ.
+        const cv::Mat y(job.camera.size, CV_8UC1,
+          const_cast<uint8_t *>(view.y()), reader.format().y_pitch);
+        if (fresh(now().nanoseconds(), job.stamp, frame_age)) {
+          try {
+            detections = detector.detect(job.feature, y);
+          } catch (const std::exception & error) {
+            result.failed = true;
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Detection: %s", error.what());
+          }
+        }
+        if (!view.finish() || !reader.release(*frame)) {
+          reader.disconnect();
+          pool_generation_ = 0;
+          continue;
+        }
+      } else if (job.jpeg) {
         mono = decode_gray_jpeg(job.jpeg->data, job.camera.size);
       } else {
         raw = cv_bridge::toCvShare(job.color, "mono8");
         mono = raw->image;
       }
-      if (mono.empty() || !fresh(now().nanoseconds(), job.stamp, frame_age)) {
+      if ((!job.notice && mono.empty()) || !fresh(now().nanoseconds(), job.stamp, frame_age)) {
         continue;
       }
+      if (!job.notice) {detections = detector.detect(job.feature, mono);}
       std::optional<Depth> depth;
+      cv_bridge::CvImageConstPtr depth_image;
       if (job.depth) {
         try {
-          const auto image = cv_bridge::toCvShare(job.depth);
-          depth = Depth{image->image, job.depth->encoding == "16UC1" ? 0.001 : 1.0,
+          depth_image = cv_bridge::toCvShare(job.depth);
+          depth = Depth{depth_image->image, job.depth->encoding == "16UC1" ? 0.001 : 1.0,
             ns(job.depth->header.stamp)};
         } catch (const std::exception &) {
           // Invalid depth leaves the independent PnP path available.
         }
       }
-      for (auto & observed : detector.detect(job.feature, mono)) {
+      for (auto & observed : detections) {
         const auto geometry = estimate_marker(
           observed.corners, job.camera, job.stamp, job.side, depth, job.mount);
         result.observations.push_back({std::move(observed), geometry});
       }
-    } catch (const std::exception &) {
+    } catch (const std::exception & error) {
+      if (job.notice) {
+        // Never acknowledge a slot on uncertain CPU completion.
+        reader.disconnect();
+        pool_generation_ = 0;
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "NV12: %s", error.what());
+        continue;
+      }
       result.observations.clear();
     }
     lock.lock();
-    result_ = std::move(result);
+    if (job.notice && !reader.connected()) {
+      pool_generation_ = 0;
+      continue;
+    }
+    if (session == input_session_) {result_ = std::move(result);}
   }
 }
 
@@ -417,6 +528,7 @@ void VisionNode::tick()
     result.swap(result_);
   }
   if (result && result->revision == revision_ &&
+    (!result->notice || result->notice->generation == pool_generation_.load()) &&
     result->stamp > std::max(arm_stamp_, last_sent_) && fresh(time, result->stamp, frame_age))
   {
     const auto previous = tracker_.state();
@@ -434,6 +546,7 @@ void VisionNode::tick()
         static_cast<uint32_t>(feature_), static_cast<int>(tracker_.state()));
     }
     publish(motion, result->stamp);
+    if (result->notice) {recognize(*result);}
     dropout_zero_ = false;
   } else if (last_sent_ && !dropout_zero_ && time - last_sent_ >= frame_age) {
     tracker_.update({}, {}, {}, 0, false, time);

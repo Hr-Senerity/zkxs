@@ -748,6 +748,8 @@ def generate_launch_description():
             Node(
                 package='mola_launcher',
                 executable='mola-cli',
+                # Default to four TBB threads on NX, preserving explicit launch overrides.
+                additional_env={'MOLA_MAX_THREADS': context.environment.get('MOLA_MAX_THREADS') or '4'},
                 output='screen',
                 remappings=active_tf_remaps,
                 arguments=[mola_system_yaml_file],

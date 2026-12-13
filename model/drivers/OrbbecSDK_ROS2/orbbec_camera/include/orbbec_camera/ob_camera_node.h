@@ -138,6 +138,7 @@
 #define DEVICE_PATH "/dev/camsync"
 
 namespace orbbec_camera {
+class Nv12Publisher;
 class StreamConfigurationError : public std::runtime_error {
  public:
   explicit StreamConfigurationError(const std::string& message) : std::runtime_error(message) {}
@@ -641,7 +642,8 @@ class OBCameraNode {
   std::shared_ptr<ob::Frame> decodeIRMJPGFrame(const std::shared_ptr<ob::Frame>& frame);
 
   void onNewFrameCallback(const std::shared_ptr<ob::Frame>& frame,
-                          const stream_index_pair& stream_index);
+                          const stream_index_pair& stream_index,
+                          const std::shared_ptr<ob::Frame>& aligned_color = nullptr);
 
   void logFrameInfoOnce(const stream_index_pair& stream_index,
                         const std::shared_ptr<ob::VideoFrame>& video_frame);
@@ -1016,6 +1018,11 @@ class OBCameraNode {
                                              bool reset);
   // For color
   ColorFrameQueue color_frame_queue_;
+  bool enable_nv12_pool_ = false;
+  std::atomic_bool nv12_hw_ready_{false};
+  int nv12_pool_slots_ = 6;
+  std::string nv12_socket_;
+  std::shared_ptr<Nv12Publisher> nv12_publisher_;
   ColorQueueStats color_frame_queue_stats_;
   int color_frame_queue_max_frames_ = 1;
   std::shared_ptr<std::thread> colorFrameThread_ = nullptr;

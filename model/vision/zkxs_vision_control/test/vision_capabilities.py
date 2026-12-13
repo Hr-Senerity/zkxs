@@ -9,24 +9,26 @@ import time
 from pathlib import Path
 
 import rclpy
+import yaml
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from rclpy.node import Node
 from zkxs_task_executor.msg import VisionCommand, VisionEndpoint
 
 
-def verify(root, name, contents, expected, tag="0.16", qr="0.0", follow="0.60", direct=False):
+def verify(root, name, contents, expected, tag="0.05", qr="0.0", follow="0.60", direct=False):
     vehicle = root / "share/track_launch/vision"
     config = root / "share/zkxs_vision_control/config"
     caps = vehicle / "config/capabilities.yaml"
-    if contents is None:
-        caps.unlink(missing_ok=True)
-    else:
-        caps.write_text(contents)
-    for key, side, distance in (("apriltag", tag, "stop"), ("qr", qr, "follow")):
-        metres = follow if key == "qr" else "0.60"
-        (config / f"{key}.yaml").write_text(
-            f"/zkxs_vision_control:\n  ros__parameters:\n    {key}_side_m: {side}\n"
-            f"    {key}_{distance}_m: {metres}\n")
+    if name != "installed":
+        if contents is None:
+            caps.unlink(missing_ok=True)
+        else:
+            caps.write_text(contents)
+        for key, side, distance in (("apriltag", tag, "stop"), ("qr", qr, "follow")):
+            metres = follow if key == "qr" else "0.60"
+            (config / f"{key}.yaml").write_text(
+                f"/zkxs_vision_control:\n  ros__parameters:\n    {key}_side_m: {side}\n"
+                f"    {key}_{distance}_m: {metres}\n")
     node = Node("capability_test")
     statuses = []
     node.create_subscription(VisionEndpoint, "/vision/control/status", statuses.append, 1)
@@ -49,6 +51,16 @@ def verify(root, name, contents, expected, tag="0.16", qr="0.0", follow="0.60", 
     try:
         wait(lambda: len(statuses) >= 3)
         assert node.get_node_names().count("zkxs_vision_control") == 1
+        if name == "installed":
+            dump = subprocess.check_output(
+                ["ros2", "param", "dump", "/zkxs_vision_control"], text=True, timeout=10)
+            values = yaml.safe_load(dump)["/zkxs_vision_control"]["ros__parameters"]
+            assert values["vision"]["allowed_features"] == [1, 2], values
+            for key, target in (("apriltag_side_m", 0.05), ("apriltag_stop_m", 0.60),
+                                ("qr_side_m", 0.0), ("qr_follow_m", 0.60)):
+                assert values[key] == target, values
+                print(key, values[key])
+            assert statuses[-1].status == VisionEndpoint.STOPPED
         if name == "qr":
             def param(action, *args):
                 return subprocess.run(["ros2", "param", action, "/zkxs_vision_control",
@@ -67,7 +79,8 @@ def verify(root, name, contents, expected, tag="0.16", qr="0.0", follow="0.60", 
                                     generation=generation, vision_id=feature)
             wait(lambda: statuses[-1].generation == generation, request)
             assert statuses[-1].status == state
-            for topic in ("/camera/color/image_raw", "/camera/depth/image_raw",
+            for topic in ("/camera/color/nv12/frame", "/camera/color/image_raw", "/camera/color/image_raw/compressed",
+                          "/camera/depth/image_raw",
                           "/camera/color/camera_info"):
                 assert node.count_subscribers(topic) == 0
         assert all(list(msg.available_vision_ids) == expected for msg in statuses), statuses[-1]
@@ -91,10 +104,13 @@ def main():
             (index / pkg).touch()
             shutil.copytree(Path(get_package_share_directory(pkg)) / folder,
                             root / "share" / pkg / folder)
+        (root / "share/track_launch/robot_core").symlink_to(
+            Path(get_package_share_directory("track_launch")) / "robot_core")
         (root / "lib").symlink_to(Path(get_package_prefix("zkxs_vision_control")) / "lib")
         os.environ["AMENT_PREFIX_PATH"] = tmp + ":" + os.environ["AMENT_PREFIX_PATH"]
         prefix = "vision:\n  allowed_features: "
         both = prefix + "[1, 2]"
+        verify(root, "installed", None, [1, 2])
         verify(root, "both", both, [1, 2])
         verify(root, "qr", prefix + "[2]", [2])
         verify(root, "empty", prefix + "[]", [])
