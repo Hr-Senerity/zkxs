@@ -9,7 +9,7 @@
 ```bash
 git clone --branch dev/robot_core --single-branch https://github.com/Hr-Senerity/zkxs.git ~/zkxs-robot-core
 cd ~/zkxs-robot-core
-git submodule update --init --recursive
+git submodule update --init --recursive -- model/planning/navigation2
 ```
 
 准备 Core 专用的 USB 设备目录，然后只构建并启动 `robot_core`。
@@ -31,7 +31,9 @@ core exec -T robot_core bash scripts/build-workspace.sh robot_core &&
 core exec robot_core bash docker/run-launch.sh robot_core
 ```
 
-编译读取 `docker/robot_core/colcon-defaults.yaml`，产物位于 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。开发容器的主启动入口默认待命，可从容器内独立启动所需功能。USB 热插拔刷新见 [Core 容器说明](docker/robot_core/README.md#jetson-开发容器)。需要独立测试车端 API 时，见 [网关独立启用](model/Connect/zkxs_vehicle_gateway/README.md#独立启用)。
+Orbbec 和 MOLA 全量源码随 zkxs 维护，Nav2 仍为官方子模块。Core 只执行一次 `colcon build`，读取 `docker/robot_core/colcon-defaults.yaml`，产物位于 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。开发容器的主启动入口默认待命，可从容器内独立启动所需功能。USB 热插拔刷新见 [Core 容器说明](docker/robot_core/README.md#jetson-开发容器)。需要独立测试车端 API 时，见 [网关独立启用](model/Connect/zkxs_vehicle_gateway/README.md#独立启用)。
+
+从旧子模块布局升级时，先保存各子模块的本地修改，停旧 Core 后优先采用新检出。详见 [Core 一次构建和升级](docker/robot_core/README.md#core-一次构建)。
 
 按 Ctrl+C 退出前台 launch，再用 `core stop robot_core` 停止容器。
 
