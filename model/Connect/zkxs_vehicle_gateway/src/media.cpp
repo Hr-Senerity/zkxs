@@ -1,4 +1,5 @@
 #include "zkxs_vehicle_gateway/media.hpp"
+#include "zkxs_vehicle_gateway/depth_rvl.hpp"
 
 #include <algorithm>
 #include <array>
@@ -41,7 +42,7 @@ Json header(const Header & value)
     {"frame_id", value.frame_id}};
 }
 
-constexpr std::array<std::size_t,3> bytes{61440,98304,25600};
+constexpr std::array<std::size_t,3> bytes{61440,depth_rvl_limit,25600};
 
 cv::Mat image_pixels(const Img & input, bool depth)
 {
@@ -63,7 +64,7 @@ cv::Mat image_pixels(const Img & input, bool depth)
   }
   cv::Mat raw(input.height,input.width,format,const_cast<unsigned char *>(input.data.data()),input.step);
   const double ratio = std::min({1., (depth ? 320. : 640.)/input.width,
-    (depth ? 240. : 360.)/input.height});
+    (depth ? 180. : 360.)/input.height});
   cv::Mat result;
   cv::resize(raw, result, cv::Size(std::max(1,int(input.width*ratio)),
       std::max(1,int(input.height*ratio))), 0., 0., depth ? cv::INTER_NEAREST : cv::INTER_AREA);
@@ -90,21 +91,24 @@ std::shared_ptr<VehicleMedia::Frame> encode_image(const Img & input, bool depth)
   if (pixels.empty() || input.header.frame_id.empty()) {
     return {};
   }
-  std::vector<unsigned char> encoded;
-  if (!cv::imencode(depth ? ".png" : ".jpg",pixels,encoded, depth ?
-      std::vector<int>{cv::IMWRITE_PNG_COMPRESSION,4} : std::vector<int>{cv::IMWRITE_JPEG_QUALITY,72}) ||
-    encoded.size() > bytes[depth ? 1 : 0])
-  {
-    return {};
-  }
   auto out = std::make_shared<VehicleMedia::Frame>();
   out->header = header(input.header);
   out->header["width_px"] = pixels.cols;
   out->header["height_px"] = pixels.rows;
   if (depth) {
+    if (!pixels.isContinuous()) {return {};}
+    out->payload = encode_depth_rvl({pixels.ptr<std::uint16_t>(), pixels.total()});
+    if (out->payload.empty() || out->payload.size() > bytes[1]) {return {};}
     out->header.update(Json{{"depth_unit_m",.001},{"invalid_value",0},{"aligned_to_rgb",false}});
+  } else {
+    std::vector<unsigned char> encoded;
+    if (!cv::imencode(".jpg",pixels,encoded,{cv::IMWRITE_JPEG_QUALITY,72}) ||
+      encoded.size() > bytes[0])
+    {
+      return {};
+    }
+    out->payload.assign(reinterpret_cast<const char *>(encoded.data()),encoded.size());
   }
-  out->payload.assign(reinterpret_cast<const char *>(encoded.data()),encoded.size());
   return out;
 }
 }
@@ -238,7 +242,7 @@ struct VehicleMedia::Impl
         if (!image && !cloud) {
           continue;
         }
-        next[stream] = now + (stream == 0 ? 200ms : 500ms);
+        next[stream] = now + (stream == 0 ? 200ms : 100ms);
         try {
           std::shared_ptr<Frame> result;
           if (image) {
@@ -259,7 +263,16 @@ struct VehicleMedia::Impl
           // A missing stamped transform or a malformed image drops only this frame.
         }
       }
-      std::this_thread::sleep_for(20ms);
+      // Wake for the earliest active deadline. Keep polling for missing inputs.
+      const auto now = Clock::now();
+      auto wake = now + 20ms;
+      {
+        std::lock_guard lock(mutex);
+        for (std::size_t i = 1; i < next.size(); ++i) {
+          if (refs[i] && next[i] > now) {wake = std::min(wake, next[i]);}
+        }
+      }
+      std::this_thread::sleep_until(wake);
     }
   }
 
@@ -294,12 +307,12 @@ Json VehicleMedia::profiles() const
     {{"stream_id","front_rgb"},{"source","front_camera"},{"stream","rgb"},{"encoding","jpeg"},
       {"profile","rgb_low"},{"max_fps",5},{"max_width_px",640},{"max_height_px",360},
       {"max_frame_bytes",bytes[0]}},
-    {{"stream_id","front_depth"},{"source","front_camera"},{"stream","depth"},{"encoding","png16_depth_mm"},
-      {"profile","depth_low"},{"max_fps",2},{"max_width_px",320},{"max_height_px",240},
+    {{"stream_id","front_depth"},{"source","front_camera"},{"stream","depth"},{"encoding","rvl_depth_mm"},
+      {"profile","depth_low"},{"max_fps",10},{"max_width_px",320},{"max_height_px",180},
       {"max_frame_bytes",bytes[1]}},
     {{"stream_id","airy_preview"},{"source","airy_raw"},{"stream","cloud"},{"encoding","xyz_i16le_zstd"},
       {"source_topic",topic},{"source_kind",kind},
-      {"profile","cloud_low"},{"max_fps",2},{"max_points",4096},{"max_frame_bytes",bytes[2]}}
+      {"profile","cloud_low"},{"max_fps",10},{"max_points",4096},{"max_frame_bytes",bytes[2]}}
   });
 }
 

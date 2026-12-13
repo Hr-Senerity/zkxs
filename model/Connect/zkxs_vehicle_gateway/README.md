@@ -1,5 +1,7 @@
 # V1 车端网关
 
+深度预览 `front_depth/depth_low` 使用 `rvl_depth_mm`，按需最近邻缩小至 320×180 包围盒，按原宽高比输出，16 位毫米值，0 无效。逐帧 RVL，最高 10 Hz，每帧最多 192 KiB。需要与支持 RVL 的 App 同步更新。深度和点云限频独立，同一深度帧复用编码，仍受终端和整车带宽预算约束。
+
 `model/Connect/zkxs_vehicle_gateway` 在 `robot_core` 内提供 Android、PC 和本机界面共用的车辆身份、任务租约和状态。独立 HTTPS/WSS 进程按配置监听一个或多个车端地址。车内 ROS adapter 发布 `/task_executor/control_lease`，调用 `/zkxs_task_executor/mutate`、`/zkxs_task_executor/get`，订阅任务和就绪状态、仲裁、安全和里程计。现有任务执行器负责 Nav2 Goal，现有仲裁器决定速度输出。
 
 | 外部入口 | 用途 |
@@ -12,7 +14,7 @@
 | `POST /api/v1/tasks`、`GET /api/v1/tasks/{task_id}`、`POST /api/v1/tasks/{task_id}/cancel` | 单点或有序多点导航、查询和取消。拒绝旧租约或错误坐标绑定。坐标代次改变也会推进控制 revision，覆盖同一地图版本重新加载的情况。 |
 | `GET /api/v1/map/preview`、`GET /api/v1/maps`、`POST /api/v1/maps/{save,load}` | 预览当前二维栅格，列出和读写按 ID、版本配对的三维和二维地图。 |
 | `POST /api/v1/localization/initial_pose`、`GET /api/v1/jobs/{job_id}` | 在当前地图坐标内设初始位姿，查询地图与定位作业的受理、完成或失败。 |
-| `WSS /api/v1/media` | 认证后按需订阅 RGB JPEG、深度 16 位 PNG 和 Zstandard 点云。 |
+| `WSS /api/v1/media` | 认证后按需订阅 RGB JPEG、深度 16 位 RVL 和 Zstandard 点云。 |
 
 地图和媒体由两个独立参数启用，默认关闭。编队、其它任务和遥操作留待后续。网关状态使用定位/导航就绪、底盘和实际里程计反馈，来源过期显示未知。生产 ROS 写权限仍需由车端网络或 DDS 策略限制。
 

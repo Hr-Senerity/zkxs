@@ -114,7 +114,9 @@ struct Wss : std::enable_shared_from_this<Wss>
 
   void schedule()
   {
-    timer.expires_after(80ms);
+    // Each tick can send one frame. Allow independent depth and cloud at 10 Hz.
+    timer.expires_after(media && (!cursor.media_subscriptions[1].id.empty() ||
+      !cursor.media_subscriptions[2].id.empty()) ? 20ms : 80ms);
     timer.async_wait([self = shared_from_this()](Error error) {
         if (!error) {
           self->tick();
