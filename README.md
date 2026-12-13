@@ -1,14 +1,15 @@
 # zkxs · Robot Core
 
-`dev/robot_core` 用于车载运行栈开发，在 Jetson 上单独构建和运行 `robot_core`。整车双容器部署见 [main README](https://github.com/Hr-Senerity/zkxs/blob/main/README.md#jetson-双容器部署)。
+本页适用于已包含源码整合的目标分支。示例使用本地 `feature/core-source-integration`，不假定该分支已发布。整车双容器部署见 [main README](https://github.com/Hr-Senerity/zkxs/blob/main/README.md#jetson-双容器部署)。
 
 ## Jetson 单容器部署
 
-使用已安装 Docker Engine 和 Compose v2 的 Jetson Orin NX。用容器 UID/GID `1000:1000` 对应的普通用户检出源码。
+使用已安装 Docker Engine 和 Compose v2 的 Jetson Orin NX。用容器 UID/GID `1000:1000` 对应的普通用户，从已取得目标提交的本地仓库或已发布的目标分支检出源码。以下假定 Jetson 已有该分支的独立检出。
 
 ```bash
-git clone --branch dev/robot_core --single-branch https://github.com/Hr-Senerity/zkxs.git ~/zkxs-robot-core
 cd ~/zkxs-robot-core
+git branch --show-current
+test -f docker/robot_core/core-package-options.cmake || exit 1
 git submodule update --init --recursive -- model/planning/navigation2
 ```
 
