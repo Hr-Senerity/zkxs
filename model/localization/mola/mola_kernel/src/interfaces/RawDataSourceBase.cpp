@@ -26,6 +26,7 @@
 #include <mrpt/obs/CObservationVelodyneScan.h>
 #include <mrpt/serialization/CArchive.h>
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <sstream>
@@ -313,7 +314,11 @@ void RawDataSourceBase::attachToDataConsumer(RawDataConsumer& rdc)
   // Locked: mola_launcher initializes modules in parallel threads, so two
   // consumers attaching to the same data source would otherwise race on rdc_.
   std::lock_guard<std::mutex> lck(rdc_mtx_);
-  rdc_.push_back(&rdc);  // rdc.getAsPtr();
+  // A frontend may reinitialize after reset() while its source stays alive.
+  if (std::find(rdc_.begin(), rdc_.end(), &rdc) == rdc_.end())
+  {
+    rdc_.push_back(&rdc);
+  }
 }
 
 void RawDataSourceBase::prepareObservationBeforeFrontEnds(const CObservation::Ptr& obs) const

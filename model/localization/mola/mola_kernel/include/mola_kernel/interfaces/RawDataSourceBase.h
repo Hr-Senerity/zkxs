@@ -58,8 +58,8 @@ class RawDataSourceBase : public mola::ExecutableBase
   RawDataSourceBase(RawDataSourceBase&&)            = delete;
   RawDataSourceBase& operator=(RawDataSourceBase&&) = delete;
 
-  /** Attach this object to a consumer. A shared_ptr is created to keep a
-   * reference to the object. */
+  /** Register a non-owning consumer once per source. Reattaching the same
+   * instance after a frontend reset is a no-op. */
   void attachToDataConsumer(RawDataConsumer& rdc);
 
   /** Loads common parameters for all RDS.
