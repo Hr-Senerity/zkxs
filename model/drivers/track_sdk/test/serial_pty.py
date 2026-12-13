@@ -132,11 +132,13 @@ def main():
             assert odom[-1].header.stamp != stamp
             assert odom[-1].pose.pose == resting
             assert odom[-1].twist.twist.linear.x == odom[-1].twist.twist.angular.z == 0.0
-        assert safety[-1].standstill_valid and not safety[-1].standstill  # raw wheels > 0.02 rad/s
+            assert safety[-1].standstill_valid and safety[-1].standstill
         send(state(k + 131, speed=-0.1, right=0.1), .03)
+        assert safety[-1].standstill_valid and not safety[-1].standstill
         # AArch64 fused multiply-add can leave ~4e-20 m/s on opposite wheels.
         assert abs(odom[-1].twist.twist.linear.x) < 1e-15 and odom[-1].twist.twist.angular.z > 0
         send(state(k + 132, speed=noise, right=0.1), .03)
+        assert safety[-1].standstill_valid and not safety[-1].standstill
         assert abs(odom[-1].twist.twist.linear.x - 0.0011) < 1e-8
         assert abs(odom[-1].twist.twist.angular.z - 0.0022 / track) < 1e-8
         send(state(k + 133, speed=-0.1), .03)
@@ -153,6 +155,14 @@ def main():
         send(state(k + 137), .020)
         assert safety[-1].healthy and safety[-1].automatic_mode and not safety[-1].emergency_stop
         print('PASS manual / invalid mode / estop still repeat / automatic recovery')
+        # One float32 step above 1 mm/s on either wheel must clear standstill.
+        bits, = struct.unpack('<I', struct.pack('<f', edge))
+        above, = struct.unpack('<f', struct.pack('<I', bits + 1))
+        for j, (left, right) in enumerate(((above, 0), (0, -above), (-edge, edge)), 138):
+            send(state(k + j, speed=left, right=right), .03)
+            assert safety[-1].standstill_valid
+            assert safety[-1].standstill == (j == 140)
+        print('PASS both wheels / 1 mm/s inclusive / next float32 outside')
         os.close(master)
         master = -1
         pump(.09)
