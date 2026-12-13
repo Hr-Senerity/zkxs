@@ -77,6 +77,45 @@ def check_port(port, addresses, running):
         report('PASS', f'Gateway TCP {port} has no conflicting listener.')
 
 
+def check_core_sources(root):
+    """Inspect source inputs only. Nav2 may still need initialization after --check."""
+    camera = Path('model/drivers/OrbbecSDK_ROS2')
+    loc = Path('model/localization')
+    mola = loc / 'mola'
+    external = mola / 'external'
+    robin = Path('3rdparty/robin-map')
+    source_dirs = (
+        camera, mola, loc / 'mola_lidar_odometry', loc / 'mola_state_estimation',
+        mola / 'mola_metric_maps' / robin,
+        mola / 'mola_viz_imgui/3rdparty/imgui', mola / 'mola_viz_imgui/3rdparty/implot',
+        external / 'mp2p_icp/mp2p_icp_core' / robin,
+    )
+    for folder in source_dirs:
+        if os.path.lexists(root / folder / '.git'):
+            raise ValueError(f'Legacy submodule checkout at {folder}. Preserve local edits and use a fresh checkout.')
+    for path in (
+        Path('docker/robot_core/core-package-options.cmake'),
+        camera / 'orbbec_camera/src/ob_camera_node.cpp', camera / 'orbbec_camera_msgs/package.xml',
+        mola / 'mola_bridge_ros2/src/BridgeROS2.cpp',
+        loc / 'mola_lidar_odometry/module/src/LidarOdometry_Parameters.cpp',
+        loc / 'mola_state_estimation/mola_state_estimation_smoother/package.xml',
+        external / 'mola_common/package.xml', external / 'mola_imu_preintegration/package.xml',
+        external / 'mp2p_icp/mp2p_icp/package.xml',
+        mola / 'mola_metric_maps' / robin / 'include/tsl/robin_map.h',
+        external / 'mp2p_icp/mp2p_icp_core' / robin / 'include/tsl/robin_map.h',
+        mola / 'mola_viz_imgui/3rdparty/imgui/imgui.cpp',
+        mola / 'mola_viz_imgui/3rdparty/implot/implot.cpp',
+    ):
+        if not (root / path).is_file():
+            raise ValueError(f'Missing Core source input: {path}')
+    sdk = root / camera / 'orbbec_camera/SDK/arm64/lib'
+    for name in ('libOrbbecSDK.so', 'libOrbbecSDK.so.2', 'extensions/depthengine/libdepthengine.so'):
+        link = sdk / name
+        if not link.is_symlink() or not link.is_file() or not link.resolve().is_relative_to(sdk):
+            raise ValueError(f'Restore the original SDK symlink and its target: {link}')
+    report('PASS', 'Core source layout and ARM64 Orbbec SDK symlinks present.')
+
+
 def check_worktree(role, service, user):
     raw = next(v['source'] for v in service['volumes'] if v['target'] == '/workspace/zkxs')
     path = Path(raw).resolve(strict=True)
@@ -87,6 +126,8 @@ def check_worktree(role, service, user):
     if root != path:
         raise ValueError(f'{role} is not a checkout root.')
     command('runuser', '-u', user, '--', 'test', '-w', str(path))
+    if role == 'robot_core':
+        check_core_sources(path)
     report('PASS', f'{role} checkout: {path}')
     return path
 

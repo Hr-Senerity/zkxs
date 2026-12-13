@@ -180,8 +180,17 @@ if [[ "$mode" == prepare ]]; then
         report WARN 'Using the default configuration file. Edit docker/zkxs.env if these values need changing.'
     fi
 fi
+# A legacy symlink installation must not be retired underneath running nodes.
+core_tree=$(service_value robot_core workspace)
+if [[ -L "$core_tree/build/robot_core/_p1_orbbec" || -L "$core_tree/build/robot_core/_mola_build" ||
+      -e "$core_tree/build/robot_core/_p1_orbbec" || -e "$core_tree/build/robot_core/_mola_build" ]]; then
+    if [[ -n "$(compose ps --status running -q robot_core)" ]]; then
+        block 'Stop the previous Core and use a full deployment for the one-time source layout upgrade.'
+    fi
+    report WARN 'Legacy Core build and install outputs will be retained in build/core-legacy.* before a cold build.'
+fi
 if [[ "$check_only" == true ]]; then
-    submodules=$("${workspace_git[@]}" submodule status --recursive) || block 'Could not inspect the Git submodules.'
+    submodules=$("${workspace_git[@]}" submodule status --recursive -- model/planning/navigation2) || block 'Could not inspect the Git submodules.'
     if grep -qE '^[-+U]' <<< "$submodules"; then
         report INFO 'Deployment will initialize or update submodules to the commits pinned by this checkout.'
     fi
@@ -278,7 +287,7 @@ if [[ "$using_defaults" == true ]]; then
         block 'Deployment canceled. The default configuration was not confirmed.'
     fi
 fi
-"${workspace_git[@]}" submodule update --init --recursive || block 'Could not prepare the pinned Git submodules.'
+"${workspace_git[@]}" submodule update --init --recursive -- model/planning/navigation2 || block 'Could not prepare the pinned Git submodules.'
 
 units=(zkxs.service zkxs-discovery.service zkxs-nx-resources.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer)
 discovery_changed=false
