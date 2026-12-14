@@ -195,6 +195,12 @@ private:
   std::optional<RosAdapter::Binding> binding_;
   std::uint64_t control_revision_{}, lease_epoch_{}, safety_revision_{};
   std::uint64_t safety_generation_{};
+  struct SoftWindow {
+    Clock::time_point until;
+    std::uint64_t lease_epoch, control_revision, execution_epoch;
+    std::string task_id;
+  };
+  std::optional<SoftWindow> soft_window_;
   std::uint64_t revision_{}, pose_seq_{}, speed_seq_{};
   std::uint64_t unpair_generation_{};
   std::string epoch_;

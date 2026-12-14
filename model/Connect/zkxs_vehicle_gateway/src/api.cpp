@@ -885,8 +885,7 @@ Reply Api::write(const std::string & path, const Json & body, const std::string 
   const bool is_release = path.starts_with("/control/leases/") && path.ends_with("/release");
   const bool is_lease = path == lease_path || is_renew || is_release;
   const bool is_task = path == "/tasks" ||
-    (path.starts_with("/tasks/") && (path.ends_with("/cancel") || path.ends_with("/resume") ||
-    path.ends_with("/continue")));
+    (path.starts_with("/tasks/") && (path.ends_with("/cancel") || path.ends_with("/resume")));
   const bool is_soft = path == soft_estop_path;
   const bool is_program = path == program_path;
   const bool is_vision = path == "/vision";
@@ -1491,10 +1490,9 @@ Reply Api::task_write(std::unique_lock<std::mutex> & lock, const std::string & p
       request.yaw_rad = finite(goal, "yaw_rad");
     }
   } else {
-    const bool resume = path.ends_with("/resume"), continuing = path.ends_with("/continue");
-    request.operation = continuing ? RosAdapter::Mutate::Request::CONTINUE :
-      resume ? RosAdapter::Mutate::Request::RESUME : RosAdapter::Mutate::Request::CANCEL;
-    request.task_id = operation_id(path, "/tasks/", continuing ? "/continue" : resume ? "/resume" : "/cancel");
+    const bool resume = path.ends_with("/resume");
+    request.operation = resume ? RosAdapter::Mutate::Request::RESUME : RosAdapter::Mutate::Request::CANCEL;
+    request.task_id = operation_id(path, "/tasks/", resume ? "/resume" : "/cancel");
   }
   if (!ros_.mutate_ready()) {
     return error("NOT_READY", id);
@@ -1581,9 +1579,14 @@ Reply Api::reset_write(std::unique_lock<std::mutex> & lock, const Json & body, c
   if (expected != safety_revision_) {
     return error("STALE_REVISION", id, {{"safety", safety}});
   }
-  const bool asserting = soft && body["active"].get<bool>();
-  if (!asserting && (!safety.at("drive_feedback_fresh").get<bool>() ||
-    (soft && safety.at("chassis_estop_active").is_null())))
+  if ((soft && (body.at("active") != true || body.contains("continue_task"))) ||
+    (!soft && body.contains("clear_app_soft") && body.at("clear_app_soft") != true))
+  {
+    return error("INVALID_ARGUMENT", id);
+  }
+  const bool clear = !soft && body.contains("clear_app_soft");
+  if (!soft && (!safety.at("drive_feedback_fresh").get<bool>() ||
+    safety.at("chassis_estop_active").is_null()))
   {
     return error("DRIVE_FEEDBACK_STALE", id, {{"safety", safety}});
   }
@@ -1594,26 +1597,89 @@ Reply Api::reset_write(std::unique_lock<std::mutex> & lock, const Json & body, c
     return error("NOT_READY", id);
   }
   const auto generation = sample.arbiter->estop_generation;
+  RosAdapter::Mutate::Request request;
+  bool proceed = false;
+  if (!soft && body.contains("continue_task")) {
+    const auto & selected = body.at("continue_task");
+    if (!clear || !selected.is_object() || selected.size() != 3) {return error("INVALID_ARGUMENT", id);}
+    request.task_id = string(selected, "task_id");
+    request.expected_revision = number(selected, "task_revision");
+    request.execution_epoch = number(selected, "execution_epoch");
+    if (!sample.task || sample.task->task.task_id != request.task_id ||
+      sample.task->task.execution_epoch != request.execution_epoch ||
+      sample.task->task.revision != request.expected_revision)
+    {
+      return error("STALE_REVISION", id, {{"safety", safety}});
+    }
+    proceed = safety.at("soft_continue_available") == true;
+    request.vehicle_id = vehicle_id;
+    request.request_id = id;
+    request.principal = actor.principal;
+    request.lease_id = lease_->id;
+    request.lease_epoch = lease_epoch_;
+    request.operation = RosAdapter::Mutate::Request::RESET_CONTINUE;
+    request.soft_generation = generation;
+    request.binding = sample.task->task.binding;
+  }
   store_.execute("INSERT INTO requests VALUES (?,?,?,'reset',0,'',?)",
     {actor.principal, id, digest, std::to_string(seconds_now())});
+  int64_t until_ns = 0;
+  if (soft) {
+    soft_window_.reset();
+    if (sample.task && sample.task->task.status == Task::RUNNING &&
+      !sample.task->task.continuous_follow && sample.task->task.path.empty() &&
+      safety.at("drive_mode") == "AUTO" && safety.at("estop_latched") == false &&
+      safety.at("estop_active") == false && binding_ && *binding_ == sample.task->task.binding)
+    {
+      const auto until = Clock::now() + 3000ms;
+      soft_window_ = SoftWindow{until, lease_epoch_, control_revision_,
+        sample.task->task.execution_epoch, sample.task->task.task_id};
+      until_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(until.time_since_epoch()).count();
+    }
+  }
   lock.unlock();
+  bool continued = false;
   const auto result = [&]() -> std::string {
       if (soft) {
-        const auto answer = ros_.set_soft_estop(generation, asserting);
+        const auto answer = ros_.set_soft_estop(generation, true, until_ns);
         return answer ? (answer->success ? "" : answer->error_code) : "RESET_UNCONFIRMED";
       }
-      const auto answer = ros_.reset_estop(generation);
-      return answer ? (answer->success ? "" : answer->error_code) : "RESET_UNCONFIRMED";
+      const auto answer = ros_.reset_estop(generation, clear, proceed ? id : "");
+      if (!answer) {return "RESET_UNCONFIRMED";}
+      if (!answer->success) {return answer->error_code;}
+      if (!proceed || answer->status.continue_request_id != id) {return "";}
+      // The arbiter reply and the Task status travel independently. Wait only for
+      // the matching post-reset view. Never replay the mutation on timeout.
+      const auto limit = Clock::now() + 220ms;
+      while (Clock::now() < limit) {
+        const auto view = ros_.sample().task;
+        if (view && view->reset_request_id == id && view->soft_continue_generation == generation) {
+          lock.lock();
+          const bool valid = soft_window_ && Clock::now() < soft_window_->until &&
+            soft_window_->control_revision == control_revision_ && held(actor, body) &&
+            binding_ && *binding_ == request.binding && !fault_;
+          lock.unlock();
+          if (!valid) {break;}
+          const auto outcome = ros_.mutate(request);
+          if (!outcome) {return "RESET_UNCONFIRMED";}
+          continued = outcome->accepted;
+          break;
+        }
+        std::this_thread::sleep_for(5ms);
+      }
+      return "";
     }();
   lock.lock();
+  if (!soft || !result.empty()) {soft_window_.reset();}
 
   safety = update_safety(ros_.sample());
   if (state_.at("safety") != safety) {
     delta({{"safety", safety}});
   }
-  const auto reply = result.empty() ?
+  auto reply = result.empty() ?
     Reply{200, {{"vehicle_id", vehicle_id}, {"safety", safety}}} :
     error(result, id, {{"safety", safety}});
+  if (!soft && result.empty()) {reply.body["reset_outcome"] = continued ? "CONTINUED" : "RESET_ONLY";}
   store_.execute("UPDATE requests SET status=?, response=? WHERE principal=? AND id=?",
     {std::to_string(reply.status), reply.body.dump(), actor.principal, id});
   return reply;
@@ -2442,7 +2508,7 @@ Json Api::update_safety(const RosAdapter::State & sample)
       return age && *age <= threshold;
     };
   const bool drive_fresh = fresh(sample.drive, 250) &&
-    (!sample.drive->board_feedback || sample.drive->state_fresh);
+    (!sample.drive->board_feedback || (sample.drive->board_online && sample.drive->state_fresh));
   const bool arbiter_fresh = fresh(sample.arbiter, 250);
   const bool safe_fresh = drive_fresh && arbiter_fresh && sample.arbiter->health_fresh;
   const auto source = arbiter_fresh ? velocity_source(sample.arbiter->source) : Json(nullptr);
@@ -2454,8 +2520,13 @@ Json Api::update_safety(const RosAdapter::State & sample)
   const bool board = sample.drive && sample.drive->board_feedback;
   const auto configured = board && fresh(sample.drive, 250) ?
     tri(sample.drive->body_estop_config_known, sample.drive->body_estop_configured) : Json(nullptr);
-  const auto mode = board && drive_fresh && sample.drive->mode_valid ?
-    Json(sample.drive->automatic_mode ? "AUTO" : "MANUAL") : Json(nullptr);
+  Json mode = nullptr;
+  if (board && drive_fresh && sample.drive->mode_valid &&
+    !(sample.drive->parking_mode && sample.drive->automatic_mode))
+  {
+    mode = sample.drive->parking_mode ? "PARK" :
+      sample.drive->automatic_mode ? "AUTO" : "MANUAL";
+  }
   const auto remote = board && drive_fresh ?
     tri(sample.drive->remote_estop_valid, sample.drive->remote_estop) : Json(nullptr);
   const auto physical = board && drive_fresh && configured != false ?
@@ -2474,6 +2545,26 @@ Json Api::update_safety(const RosAdapter::State & sample)
     {"drive_mode", mode}, {"remote_estop_active", remote}, {"body_estop_active", physical},
     {"body_estop_configured", configured}, {"chassis_estop_active", chassis},
     {"app_soft_estop_active", soft}};
+  const auto now = Clock::now();
+  const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+  if (soft_window_ && (now >= soft_window_->until || !lease_ || lease_->expires <= now ||
+    soft_window_->lease_epoch != lease_epoch_ || soft_window_->control_revision != control_revision_ ||
+    mode != "AUTO" || chassis != false || !safe_fresh || !sample.drive->healthy))
+  {
+    soft_window_.reset();
+  }
+  const bool available = soft_window_ && soft == true && sample.task &&
+    sample.task->task.vehicle_id == vehicle_id && sample.task->task.status == Task::WAIT_ESTOP &&
+    sample.task->task.task_id == soft_window_->task_id &&
+    sample.task->task.execution_epoch == soft_window_->execution_epoch &&
+    sample.task->eligibility_sample_ns <= ns && ns - sample.task->eligibility_sample_ns < 250000000 &&
+    sample.task->soft_continue_generation &&
+    sample.task->soft_continue_generation == sample.arbiter->estop_generation &&
+    sample.task->reset_request_id.empty() && binding_ && sample.task->task.binding == *binding_ &&
+    safety.at("standstill_confirmed") == true;
+  // A countdown change alone must not invalidate an otherwise valid reset.
+  safety["soft_continue_available"] = state_.contains("safety") &&
+    state_.at("safety").value("soft_continue_available", false);
   safety["revision"] = std::to_string(safety_revision_);
   const auto generation = sample.arbiter ? sample.arbiter->estop_generation : 0;
   if (!state_.contains("safety") || safety != state_.at("safety") ||
@@ -2483,6 +2574,7 @@ Json Api::update_safety(const RosAdapter::State & sample)
     safety["revision"] = std::to_string(++safety_revision_);
     safety_generation_ = generation;
   }
+  safety["soft_continue_available"] = available;
   return safety;
 }
 
@@ -2495,6 +2587,7 @@ void Api::reconcile()
   read_binding(sample);
   expire();
   if (sample.events_lost) {
+    soft_window_.reset();
     epoch_ = uuid();
     revision_ = 0;
     history_.clear();
@@ -2556,7 +2649,7 @@ void Api::reconcile()
   capability("teleop", ros_.teleop_ready());
   capability("vision_control", vision && vision->available);
   capability("app_soft_estop", soft_estop);
-  capability("task_continue", ros_.mutate_ready() && soft_estop);
+  capability("task_continue", false);
   capability("fleet_continuous_follow", ros_.fleet_follow_ready());
   capability("localization_mode_control", maps_.mode_control());
   if (!changed_capabilities.is_null()) {
@@ -2575,6 +2668,20 @@ void Api::reconcile()
         replace[key] = std::forward<decltype(value)>(value);
       }
     };
+  if (ready && !program_stopped && (method == "MAPLESS" || method == "SLAM") &&
+    sample.match_quality && Clock::now() - sample.quality_received <= 500ms)
+  {
+    // Publish at the existing 5 Hz sampling cadence. Clear invalid data immediately.
+    const auto previous = state_.find("localization");
+    if (Clock::now() >= next_samples_) {
+      localization["confidence"] = *sample.match_quality;
+    } else if (previous != state_.end() && previous->is_object() && previous->contains("confidence") &&
+      previous->contains("binding") && previous->at("binding") == scope &&
+      previous->contains("method") && previous->at("method") == method)
+    {
+      localization["confidence"] = previous->at("confidence");
+    }
+  }
   stage("localization", std::move(localization));
   stage("safety", std::move(safety));
   static const Json unknown_program = program_json(nullptr);
@@ -2631,7 +2738,11 @@ void Api::reconcile()
   if (sample.odom && sample.odom->header.frame_id == "odom" && sample.odom->child_frame_id == "base_link") {
     const auto age = ros_.age_ms(sample.odom->header.stamp);
     const auto & t = sample.odom->twist.twist;
-    if (drive_fresh && sample.drive->healthy && age && *age <= 500 &&
+    // Wheel telemetry is observational. A non-AUTO selector cannot grant motion.
+    const bool wheels = drive_fresh && (sample.drive->board_feedback ?
+      sample.drive->board_online && sample.drive->state_fresh && sample.drive->standstill_valid :
+      sample.drive->healthy);
+    if (wheels && age && *age <= 500 &&
       std::isfinite(t.linear.x) && std::isfinite(t.angular.z))
     {
       speed = {{"linear_x_mps", t.linear.x}, {"angular_z_rad_s", t.angular.z},
@@ -2762,6 +2873,10 @@ Json Api::open(Stream & stream, const Json & object)
     }
     stream.token_hash = sha256(token);
     stream.unpair_generation = unpair_generation_;
+    if (lease_ && soft_window_) {
+      const auto actor = authenticate(stream.token_hash);
+      if (actor && actor->principal == lease_->holder.principal) {soft_window_.reset();}
+    }
     stream.epoch = epoch_;
     stream.revision = revision_;
     if (object.contains("after") && !object.at("after").is_null()) {

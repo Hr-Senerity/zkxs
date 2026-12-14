@@ -62,14 +62,16 @@ class Arbiter
 public:
   explicit Arbiter(Limits limits);
   void health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool standstill,
-    uint8_t chassis_sources = 0);
+    uint8_t chassis_sources = 0, bool automatic = true, bool local_reset = false,
+    bool parking = false);
   const char * set_soft_estop(Time now, bool active, uint64_t expected_generation);
   bool soft_estop() const {return soft_estop_;}
   void authorize(Time now, Nanoseconds stamp, uint64_t epoch, Source source, bool handoff_complete);
   void command(Time now, Source source, const Command & command,
     NavigationCommand navigation = NavigationCommand::standard);
   bool reset_estop(Time now);
-  const char * reset_estop_checked(Time now, std::optional<uint64_t> expected_generation);
+  const char * reset_estop_checked(Time now, std::optional<uint64_t> expected_generation,
+    bool clear_app_soft = false);
   Output tick(Time now);
 
 private:
@@ -93,6 +95,7 @@ private:
   uint64_t estop_generation_{0};
   bool seen_sequence_{false}, healthy_{false}, estop_active_{false}, estop_latched_{false};
   bool soft_estop_{false};
+  bool reset_healthy_{false}, local_latch_{false}, local_parking_{false};
   uint8_t chassis_sources_{0};
   bool standstill_{false}, handoff_complete_{false};
   const char * reason_{"NO_AUTHORIZATION"};

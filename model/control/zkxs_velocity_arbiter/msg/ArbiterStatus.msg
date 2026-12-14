@@ -16,3 +16,7 @@ bool drive_healthy
 bool health_fresh
 bool standstill_confirmed
 string reason
+# Local steady clock, cleared irrevocably on a competing source or invalid drive.
+int64 continue_until_ns
+uint64 soft_generation
+string continue_request_id

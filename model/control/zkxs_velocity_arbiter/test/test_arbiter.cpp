@@ -597,4 +597,76 @@ TEST_F(ArbiterTest, DriveRecoveryDoesNotMaskEstopOrResetReason)
   EXPECT_STREQ(out().reason, "ESTOP_RESET_WAITING_FOR_NEW_AUTHORIZATION");
   zero();
 }
+
+TEST_F(ArbiterTest, CheckedAppResetIsAtomicAndCannotClearActiveChassis)
+{
+  health();
+  ASSERT_EQ(arbiter.set_soft_estop(time, true, 0), nullptr);
+  auto first = out().estop_generation;
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, first), "ESTOP_ACTIVE");
+  advance(10);
+  health(true, true);
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, out().estop_generation, true), "ESTOP_ACTIVE");
+  advance(10);
+  health(false);
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, first, true), "STALE_REVISION");
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, out().estop_generation, true), "WAITING_FOR_STANDSTILL");
+  EXPECT_TRUE(arbiter.soft_estop());
+  advance(10);
+  health();
+  EXPECT_EQ(arbiter.reset_estop_checked(time, out().estop_generation, true), nullptr);
+  EXPECT_FALSE(arbiter.soft_estop());
+  EXPECT_FALSE(out().estop_latched);
+  EXPECT_EQ(out().source, Source::none);
+  zero();
+}
+
+TEST_F(ArbiterTest, LocalLatchDoesNotFollowSelectorOrReconnect)
+{
+  for (bool disconnect : {false, true}) {
+    advance(10);
+    arbiter.health(time, time.ros, true, true, true, 1, false, false, false);
+    advance(disconnect ? 500 : 10);
+    arbiter.health(time, time.ros, true, false, true, 0, false, true, !disconnect);
+    EXPECT_TRUE(out().estop_latched);
+    advance(10);
+    arbiter.health(time, time.ros, true, false, true, 0, false, true, false);
+    EXPECT_TRUE(out().estop_latched);
+    ASSERT_TRUE(arbiter.reset_estop(time));
+  }
+}
+
+TEST_F(ArbiterTest, NewPressInvalidatesOldReset)
+{
+  health();
+  ASSERT_EQ(arbiter.set_soft_estop(time, true, 0), nullptr);
+  const auto old = out().estop_generation;
+  ASSERT_EQ(arbiter.set_soft_estop(time, true, old), nullptr);
+  EXPECT_GT(out().estop_generation, old);
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, old, true), "STALE_REVISION");
+  EXPECT_TRUE(arbiter.soft_estop());
+  zero();
+}
+
+TEST_F(ArbiterTest, OnlyLocalStopCanAcceptConfirmedLocalRelease)
+{
+  auto local = [&](bool active, bool ack) {
+      advance(10);
+      arbiter.health(time, time.ros, true, active, true, active ? 1 : 0, false, ack);
+    };
+  local(true, false);
+  local(false, false);
+  EXPECT_TRUE(out().estop_latched);
+  local(false, true);
+  EXPECT_FALSE(out().estop_latched);
+  EXPECT_FALSE(out().drive_healthy);
+  advance(10);
+  health(true, true);
+  local(false, false);
+  local(false, true);
+  EXPECT_TRUE(out().estop_latched);
+  EXPECT_EQ(arbiter.reset_estop_checked(time, out().estop_generation), nullptr);
+  auth(100, Source::navigation);
+  zero();
+}
 }

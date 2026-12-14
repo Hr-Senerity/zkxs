@@ -127,21 +127,32 @@ void Arbiter::check(Time now)
 }
 
 void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool standstill,
-  uint8_t chassis_sources)
+  uint8_t chassis_sources, bool automatic, bool local_reset, bool parking)
 {
   check(now);
   const auto asserted = chassis_sources != 0 ? chassis_sources : estop ? 1 : 0;
-  estop = estop || soft_estop_;
+  const bool motion_healthy = healthy && automatic;
+  // Local release must never clear an inherited AUTO or app stop.
+  if (automatic || !healthy || soft_estop_ || !health_fresh(now) || parking != local_parking_) {
+    local_latch_ = false;
+  }
+  estop = estop || asserted || soft_estop_;
   // An assertion is fail-safe even if its timestamp is stale. Clearing requires a fresh sample.
   if (estop) {
     if (asserted & ~chassis_sources_) {
       estop_generation_ = std::max(estop_generation_ + 1, static_cast<uint64_t>(now.steady));
     }
+    if (!estop_latched_ && asserted && !automatic && healthy && !soft_estop_ &&
+      fresh({stamp, now.steady}, now, limits_.health_timeout) && (!health_ || stamp > health_->stamp))
+    {
+      local_latch_ = true;
+      local_parking_ = parking;
+    }
     chassis_sources_ |= asserted;
     estop_active_ = true;
     estop_latched_ = true;
     revoke("ESTOP_LATCHED");
-  } else if (!healthy) {
+  } else if (!motion_healthy) {
     healthy_ = false;
     revoke("DRIVE_FAULT");
   }
@@ -152,9 +163,13 @@ void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool
 
   health_ = sample;
   chassis_sources_ = asserted;
-  healthy_ = healthy;
+  healthy_ = motion_healthy;
+  reset_healthy_ = healthy;
   estop_active_ = estop;
   standstill_ = standstill;
+  if (local_latch_ && local_reset && !automatic && !estop && standstill) {
+    reset_estop_checked(now, estop_generation_);
+  }
   // A fresh, strictly newer drive report can clear the old diagnosis only.
   // Do not re-arm a revoked epoch or replace timeout/reset/stop reasons.
   if (healthy_ && !estop_active_ && !estop_latched_ && state_ == State::locked &&
@@ -175,12 +190,9 @@ const char * Arbiter::set_soft_estop(Time now, bool active, uint64_t expected_ge
   if (expected_generation != estop_generation_) {
     return "STALE_REVISION";
   }
-  if (soft_estop_ == active) {
-    return nullptr;
-  }
-  if (!active && !health_fresh(now)) {
-    return "DRIVE_FEEDBACK_STALE";
-  }
+  if (!active) {return "RESET_REQUIRED";}
+  // A second press fences a delayed reset even if already stopped.
+  local_latch_ = false;
   soft_estop_ = active;
   estop_generation_ = std::max(estop_generation_ + 1, static_cast<uint64_t>(now.steady));
   estop_active_ = active || chassis_sources_ != 0;
@@ -332,7 +344,8 @@ bool Arbiter::reset_estop(Time now)
   return reset_estop_checked(now, std::nullopt) == nullptr;
 }
 
-const char * Arbiter::reset_estop_checked(Time now, std::optional<uint64_t> expected_generation)
+const char * Arbiter::reset_estop_checked(Time now,
+  std::optional<uint64_t> expected_generation, bool clear_app_soft)
 {
   check(now);
   if (expected_generation && *expected_generation != estop_generation_) {
@@ -341,18 +354,24 @@ const char * Arbiter::reset_estop_checked(Time now, std::optional<uint64_t> expe
   if (!health_fresh(now)) {
     return "DRIVE_FEEDBACK_STALE";
   }
-  if (estop_active_) {
+  if (chassis_sources_ || (estop_active_ && !(clear_app_soft && soft_estop_))) {
     return "ESTOP_ACTIVE";
   }
   if (!estop_latched_) {
     return "ESTOP_NOT_LATCHED";
   }
-  if (!healthy_) {
+  if (!reset_healthy_) {
     return "DRIVE_UNAVAILABLE";
   }
   if (!standstill_) {
     return "WAITING_FOR_STANDSTILL";
   }
+  if (soft_estop_) {
+    soft_estop_ = false;
+    estop_active_ = false;
+    estop_generation_ = std::max(estop_generation_ + 1, static_cast<uint64_t>(now.steady));
+  }
+  local_latch_ = false;
   estop_latched_ = false;
   authorization_floor_ = now.ros;
   revoke("ESTOP_RESET_WAITING_FOR_NEW_AUTHORIZATION");

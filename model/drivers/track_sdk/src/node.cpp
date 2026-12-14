@@ -528,8 +528,12 @@ Driver::Safety Driver::safety(Clock::time_point time, const rclcpp::Time & stamp
   if (!feedback.state_fresh || model_ == 0 || (*generation_ >> 32) != model_) {
     return feedback;
   }
-  feedback.mode_valid = bit(state_.safety_valid, 2);
-  feedback.automatic_mode = feedback.mode_valid && bit(state_.safety_state, 2);
+  // STATE bits [3:2] = 00 manual, 01 automatic, 10 park, 11 invalid.
+  const bool automatic = bit(state_.safety_state, 2);
+  const bool parking = bit(state_.safety_state, 3);
+  feedback.mode_valid = bit(state_.safety_valid, 2) && !(automatic && parking);
+  feedback.automatic_mode = feedback.mode_valid && automatic;
+  feedback.parking_mode = feedback.mode_valid && parking;
   feedback.remote_estop_valid = bit(state_.safety_valid, 0);
   feedback.remote_estop = feedback.remote_estop_valid && bit(state_.safety_state, 0);
   feedback.body_estop_valid = physical_config_ != 0 && bit(state_.safety_valid, 1);
@@ -690,6 +694,8 @@ diagnostic_msgs::msg::DiagnosticArray Driver::diagnostics(const Safety & feedbac
     const auto measured = [this, &field](const char * name, unsigned valid, int value) {
         field(name, bit(state_.measurement_valid, valid) ? std::to_string(value) : "unknown");
       };
+    field("safety_state_raw", std::to_string(state_.safety_state));
+    field("safety_valid_raw", std::to_string(state_.safety_valid));
     measured("battery_mv", 4, state_.battery_mv);
     measured("left_current_raw", 5, state_.left_current);
     measured("right_current_raw", 6, state_.right_current);

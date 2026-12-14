@@ -144,24 +144,25 @@ def main():
         send(state(k + 133, speed=-0.1), .03)
         assert odom[-1].twist.twist.linear.x < 0 and abs(odom[-1].twist.twist.angular.z) < 1e-15
         print('PASS wheel deadband / pose hold / raw standstill / pivot / single wheel / reverse')
-        for seq, mode, valid in ((134, 0, 5), (135, 4, 1), (136, 5, 5)):
+        for seq, mode, valid in ((134, 0, 5), (135, 4, 1), (136, 5, 5), (137, 8, 5), (138, 12, 5)):
             start = len(safety)
             send(state(k + seq, mode=mode, valid=valid), .035)
             assert len(safety) >= start + 2
             assert safety[-1].state_fresh and safety[-1].stamp == safety[-2].stamp
-            assert safety[-1].mode_valid == bool(valid & 4)
-            assert safety[-1].automatic_mode == bool(mode & valid & 4)
+            assert safety[-1].mode_valid == (bool(valid & 4) and mode != 12)
+            assert safety[-1].automatic_mode == (safety[-1].mode_valid and mode & 12 == 4)
+            assert safety[-1].parking_mode == (safety[-1].mode_valid and mode & 12 == 8)
             assert safety[-1].emergency_stop == bool(mode & 1)
-        send(state(k + 137), .020)
+        send(state(k + 139), .020)
         assert safety[-1].healthy and safety[-1].automatic_mode and not safety[-1].emergency_stop
-        print('PASS manual / invalid mode / estop still repeat / automatic recovery')
+        print('PASS manual / park / reserved / invalid mode / estop still repeat / automatic recovery')
         # One float32 step above 1 mm/s on either wheel must clear standstill.
         bits, = struct.unpack('<I', struct.pack('<f', edge))
         above, = struct.unpack('<f', struct.pack('<I', bits + 1))
-        for j, (left, right) in enumerate(((above, 0), (0, -above), (-edge, edge)), 138):
+        for j, (left, right) in enumerate(((above, 0), (0, -above), (-edge, edge)), 140):
             send(state(k + j, speed=left, right=right), .03)
             assert safety[-1].standstill_valid
-            assert safety[-1].standstill == (j == 140)
+            assert safety[-1].standstill == (j == 142)
         print('PASS both wheels / 1 mm/s inclusive / next float32 outside')
         os.close(master)
         master = -1

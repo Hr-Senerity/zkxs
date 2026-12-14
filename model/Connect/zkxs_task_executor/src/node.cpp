@@ -35,7 +35,8 @@ bool finished(const msg::TaskStatus & task)
 
 bool automatic_drive(const zkxs_velocity_arbiter::msg::DriveSafety & drive)
 {
-  return !drive.board_feedback || (drive.state_fresh && drive.mode_valid && drive.automatic_mode);
+  return !drive.board_feedback || (drive.board_online && drive.state_fresh &&
+    drive.mode_valid && drive.automatic_mode && !drive.parking_mode);
 }
 
 bool valid_binding(const msg::MapBinding & binding)
@@ -65,6 +66,9 @@ std::string fingerprint(const srv::MutateTask::Request & r)
   auto value = nlohmann::json::array({r.operation, r.vehicle_id, r.expected_revision, r.lease_id,
     r.lease_epoch, r.task_id, b.kind, b.map_id, b.version, b.localization_session_id,
     b.coordinate_epoch, r.x_m, r.y_m, r.yaw_rad});
+  if (r.operation == srv::MutateTask::Request::RESET_CONTINUE) {
+    value.push_back({r.soft_generation, r.execution_epoch});
+  }
   if (!r.goals.empty()) {
     auto points = nlohmann::json::array();
     for (const auto & goal : r.goals) {
@@ -116,6 +120,7 @@ TaskExecutor::TaskExecutor()
         return;
       }
       update(lease_, *data, lease_timeout_);
+      observe_estop();
     });
   drive_sub_ = create_subscription<Drive>(
     "/control/drive_safety", rclcpp::QoS(10).reliable().durability_volatile(),
@@ -276,10 +281,18 @@ void TaskExecutor::publish_view(bool task_changed)
   }
   const auto reason = resume_error(task());
   const std::string current = reason ? reason : "";
-  if (task_changed || current != last_resume_block_) {
+  const uint64_t eligible = !continue_error(task()) ? attempt_->soft_generation : 0;
+  if (task_changed || current != last_resume_block_ || eligible || last_eligible_) {
+    last_eligible_ = eligible;
     last_resume_block_ = current;
     msg::TaskView view;
     view.task = task();
+    if (eligible) {
+      view.soft_continue_generation = eligible;
+      view.reset_request_id = arbiter_->message.continue_request_id;
+      view.eligibility_sample_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        Clock::now().time_since_epoch()).count();
+    }
     view.resume_allowed = !reason;
     view.resume_block_reason = current;
     view_->publish(view);
@@ -625,48 +638,76 @@ void TaskExecutor::observe_estop()
   auto & execution = *attempt_;
   const auto sources = direct_estop_sources();
   if (execution.short_stop) {
-    if (sources & ~execution.short_sources) {
-      ++task().revision;
-      task().updated_at = now();
-      save();
-      publish();
+    if (!short_context()) {
+      execution.short_stop = false;
+      transition(Task::WAIT_ESTOP, "ESTOP_WAIT_EXPLICIT_RESUME");
     }
-    execution.short_sources = sources;
-  } else if (sources && !execution.stop_result) {
-    const bool reusable = task().status == Task::RUNNING && !task().continuous_follow &&
-      task().path.empty() && active_navigation_goal();
-    start_stop(Task::WAIT_ESTOP, reusable ? "ESTOP_SHORT_STOP" : "ESTOP_ACTIVE");
-    execution.short_stop = reusable;
-    execution.short_sources = sources;
+    return;
   }
+  if (!sources || execution.stop_result) {return;}
+  const bool reusable = sources == 4 && task().status == Task::RUNNING &&
+    !task().continuous_follow && task().path.empty() && active_navigation_goal() &&
+    arbiter_ && arbiter_->message.soft_generation &&
+    arbiter_->message.soft_generation == arbiter_->message.estop_generation &&
+    fresh(lease_, lease_timeout_) && lease_->message.active;
+  start_stop(Task::WAIT_ESTOP, reusable ? "ESTOP_SHORT_STOP" : "ESTOP_ACTIVE");
+  if (reusable) {
+    execution.soft_generation = arbiter_->message.soft_generation;
+    execution.stopped_lease = lease_->message;
+    execution.soft_until = std::min(execution.stopped_at + Millis(3000),
+      Clock::time_point(std::chrono::nanoseconds(arbiter_->message.continue_until_ns)));
+    execution.short_stop = short_context();
+  }
+}
+
+bool TaskExecutor::short_context() const
+{
+  const auto & a = *attempt_;
+  if (Clock::now() >= a.soft_until || !active_navigation_goal() ||
+    !fresh(lease_, lease_timeout_) || !lease_->message.active ||
+    (
+      lease_->message.principal != a.stopped_lease.principal ||
+      lease_->message.lease_id != a.stopped_lease.lease_id ||
+      lease_->message.lease_epoch != a.stopped_lease.lease_epoch ||
+      lease_->message.revision != a.stopped_lease.revision) ||
+    !fresh(arbiter_, drive_timeout_) || !fresh(drive_, drive_timeout_) ||
+    !drive_->message.healthy || drive_->message.emergency_stop ||
+    !automatic_drive(drive_->message) || readiness_error(task().binding, !task().goals.empty(), false))
+  {
+    return false;
+  }
+  const auto & d = drive_->message;
+  if (d.board_feedback && (!d.remote_estop_valid || d.remote_estop ||
+    !d.body_estop_config_known || (d.body_estop_configured && (!d.body_estop_valid || d.body_estop))))
+  {
+    return false;
+  }
+  const auto & state = arbiter_->message;
+  if (!state.health_fresh || !state.drive_healthy || state.soft_generation != a.soft_generation) {
+    return false;
+  }
+  return state.app_soft_estop_active ?
+    state.estop_latched && state.estop_active && state.estop_generation == a.soft_generation :
+    !state.estop_latched && !state.estop_active && !state.continue_request_id.empty() &&
+    state.estop_generation > a.soft_generation;
 }
 
 const char * TaskExecutor::continue_error(const Task & selected) const
 {
   if (selected.task_id != journal_.latest_id || selected.status != Task::WAIT_ESTOP ||
-    !attempt_ || !attempt_->short_stop || Clock::now() - attempt_->stopped_at >= Millis(3000) ||
-    !active_navigation_goal())
+    !attempt_ || !attempt_->short_stop || !short_context())
   {
     return "ESTOP_CONTINUE_EXPIRED";
   }
-  if (direct_estop_sources() || (arbiter_ && arbiter_->message.estop_active)) {
-    return "ESTOP_ACTIVE";
-  }
-  if (!fresh(drive_, drive_timeout_) || !fresh(arbiter_, drive_timeout_) ||
-    !arbiter_->message.health_fresh || !drive_->message.healthy ||
-    !automatic_drive(drive_->message))
-  {
-    return "ESTOP_CONTINUE_UNAVAILABLE";
-  }
-  if (!stopped() || !arbiter_->message.standstill_confirmed ||
+  // Arbiter stopped() is deliberately false during an active latch. Require a fresh
+  // measured zero after NONE, and the arbiter's own standstill after explicit reset.
+  if (!stopped() || (!arbiter_->message.estop_active && !arbiter_->message.standstill_confirmed) ||
     !accepted_arbiter(attempt_->revoke) || attempt_->zero_confirm_ns == 0 ||
     stamp_ns(drive_->message.stamp) <= attempt_->zero_confirm_ns)
   {
     return "WAITING_FOR_STANDSTILL";
   }
-  const auto readiness = readiness_error(selected.binding, !selected.goals.empty(), false);
-  return readiness && std::string_view(readiness) == "NOT_READY" ?
-    "ESTOP_CONTINUE_UNAVAILABLE" : readiness;
+  return nullptr;
 }
 
 bool TaskExecutor::accepted_arbiter(uint64_t epoch) const
@@ -689,7 +730,7 @@ void TaskExecutor::advance_stop()
     execution.zero_confirm_ns = stamp_ns(arbiter_->message.stamp);
   }
   if (execution.short_stop) {
-    if (Clock::now() - execution.stopped_at < Millis(3000) && active_navigation_goal()) {
+    if (short_context()) {
       return;
     }
     execution.short_stop = false;
@@ -767,9 +808,7 @@ void TaskExecutor::tick()
   }
 
   const auto since = Clock::now();
-  const bool continuing = execution.continue_generation && arbiter_ &&
-    execution.continue_generation == arbiter_->message.estop_generation;
-  if (estop() && !continuing) {
+  if (estop()) {
     start_stop(Task::WAIT_ESTOP, "ESTOP_ACTIVE");
   } else if (const auto guard = follow_guard_error()) {
     start_stop(Task::BLOCKED, guard);
@@ -1173,7 +1212,14 @@ void TaskExecutor::mutate(
       if (!finished(selected) && attempt_ && selected.task_id == journal_.latest_id) {
         start_stop(Task::CANCELED, "CANCEL_REQUESTED", false);
       }
-    } else if (req.operation == Request::CONTINUE) {
+    } else if (req.operation == Request::RESET_CONTINUE) {
+      if (!attempt_ || !arbiter_ || req.execution_epoch != selected.execution_epoch ||
+        req.soft_generation != attempt_->soft_generation || req.binding != selected.binding ||
+        arbiter_->message.continue_request_id != req.request_id || estop())
+      {
+        out.error_code = "ESTOP_CONTINUE_UNAVAILABLE";
+        return;
+      }
       if (const auto error = continue_error(selected)) {
         out.error_code = error;
         return;
@@ -1248,7 +1294,7 @@ void TaskExecutor::mutate(
     out.error_code = "STORAGE_FAILED";
     return;
   }
-  if (req.operation == Request::CONTINUE) {
+  if (req.operation == Request::RESET_CONTINUE) {
     authorize(attempt_->grant, Authorization::NAVIGATION, attempt_->continue_generation);
   }
   publish();

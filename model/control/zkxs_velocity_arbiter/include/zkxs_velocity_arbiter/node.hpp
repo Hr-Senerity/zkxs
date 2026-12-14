@@ -31,6 +31,9 @@ private:
   msg::ArbiterStatus status_message(Time stamp, const Output & result);
 
   Arbiter arbiter_;
+  int64_t continue_until_ns_{};
+  uint64_t soft_generation_{};
+  std::string continue_request_id_;
   std::string base_frame_;
   rclcpp::Publisher<Twist>::SharedPtr output_;
   rclcpp::Publisher<msg::ArbiterStatus>::SharedPtr status_;
