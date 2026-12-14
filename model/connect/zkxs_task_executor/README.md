@@ -16,7 +16,7 @@ ROS 2 Jazzy C++20 独立节点。负责单点和有序多点导航、查询与�
 | `/zkxs_task_executor/teleop`、`/teleop/cmd_vel` | 启用 `enable_teleop` 后，执行器校验租约、会话、序号、命令时效及幅度，再将 App 摇杆指令以 `AuthorizedTwist` 转发给仲裁器。启动会话需已停稳及当前没有导航交接、地图操作或其他速度授权。释放、失租、超时、急停或底盘不可用会撤销 `TELEOP` 授权。 |
 | `/navigate_to_pose`、`/navigate_through_poses` | 官方 Nav2 Actions。车内 `map`，单位米和弧度，使用各自的默认行为树。多点目标顺序保留。 |
 | `/zkxs_task_executor/begin_map_job` | `BeginMapJob`。校验车号、控制租约、版本以及导航任务占用。协调成套地图保存、加载和 `/initialpose`。 |
-| `/task_executor/map_view` | `MapView`。发布当前地图作业、运行模式、绑定及可供网关编码的栅格时间戳。 |
+| `/task_executor/map_view` | `MapView`。发布作业、模式、绑定、预览有效性和栅格时间戳。核对地图加载边界，供网关确认首图归属。稳定绑定及非零加载标识下，网关按变化推图，无需逐帧等待此消息。 |
 
 持续跟随启动一个带 `config/fleet_follow.xml` 的 Nav2 NavigateToPose Goal。执行器通过车内 `/goal_update` 更新本车目标，BT 以 2 Hz 重规划。该话题限执行器写入。与普通单车任务不同，持续跟随依赖活动租约和新鲜参考。执行器用 20 ms 的单调时钟检查周期监测本地截止时间，超期或失租后撤权、取消 Nav2 Goal，并等待仲裁与底盘确认停稳；已过期的 UPDATE 无法续期。恢复必须带新的有效参考。进程重启后沿用任务日志的人工恢复边界。
 

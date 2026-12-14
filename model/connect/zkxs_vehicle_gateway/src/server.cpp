@@ -51,11 +51,16 @@ struct Admission
 
 struct Wss : std::enable_shared_from_this<Wss>
 {
-  Wss(Tls stream, std::unique_ptr<Admission> slot, Api & api, bool media)
+  Wss(Tls stream, std::unique_ptr<Admission> slot, Api & api, net::thread_pool & workers,
+    bool media, bool map)
   : socket(std::move(stream)), timer(socket.get_executor()), slot(std::move(slot)), api(api),
-    media(media) {}
+    workers(workers), media(media), map(map) {}
 
-  ~Wss() {if (media) {api.close_media(cursor);}}
+  ~Wss()
+  {
+    if (media) {api.close_media(cursor);}
+    if (map) {api.close_map(cursor);}
+  }
 
   void start(Request message)
   {
@@ -92,7 +97,7 @@ struct Wss : std::enable_shared_from_this<Wss>
         auto data = Json::parse(beast::buffers_to_string(self->input.data()), nullptr, false);
         self->input.consume(self->input.size());
         if (!self->authenticated) {
-          auto reply = self->media ? self->api.open_media(self->cursor, data) :
+          auto reply = self->media || self->map ? self->api.open_media(self->cursor, data, self->map) :
             self->api.open(self->cursor, data);
           self->authenticated = reply.value("type", "") == "ready";
           self->finish = !self->authenticated;
@@ -141,7 +146,7 @@ struct Wss : std::enable_shared_from_this<Wss>
         // The application clock snapshot is the authoritative RFC3339 source.
         Json heartbeat{{"type", "heartbeat"}, {"vehicle_id", api.vehicle_id},
           {"server_at", api.server_time()}};
-        if (!media) {
+        if (!media && !map) {
           heartbeat["nx_resources"] = api.nx_resources();
         }
         enqueue(std::move(heartbeat));
@@ -153,7 +158,9 @@ struct Wss : std::enable_shared_from_this<Wss>
           queue.emplace_back(std::move(frame), text);
           write();
         }
-      } else if (!media && queue.size() <= 32) {
+      } else if (map && queue.empty()) {
+        poll_map(now);
+      } else if (!media && !map && queue.size() <= 32) {
         for (auto & event : api.events(cursor)) {
           if (event.at("type") == "resync_required") {
             finish = true;
@@ -165,6 +172,46 @@ struct Wss : std::enable_shared_from_this<Wss>
     if (!closed) {
       schedule();
     }
+  }
+
+  void invalidate_map()
+  {
+    if (map_invalid) {return;}
+    map_invalid = true;
+    map_revision.clear();
+    enqueue({{"type","invalidate"},{"vehicle_id",api.vehicle_id}});
+  }
+
+  void poll_map(std::chrono::steady_clock::time_point now)
+  {
+    const auto generation = api.map_generation();
+    if (generation != map_generation) {
+      if (map_generation) {invalidate_map();}
+      map_generation = generation;
+    }
+    if (!generation) {invalidate_map(); return;}
+    if (!queue.empty() || map_pending || now < next_map) {return;}
+    map_pending = true;
+    auto executor = socket.get_executor();
+    net::post(workers, [self = shared_from_this(), executor, generation, after = map_revision] {
+        Api::MapFrame frame;
+        try {frame = self->api.prepare_map(after);} catch (const std::exception &) {}
+        net::post(executor, [self, generation, frame = std::move(frame)]() mutable {
+            self->map_pending = false;
+            if (self->closed || !self->queue.empty() ||
+              self->api.map_generation() != generation) {return;}
+            if (frame.revision.empty()) {self->invalidate_map(); return;}
+            // An unchanged snapshot must not consume the next 2 Hz send slot.
+            if (frame.payload.empty()) {return;}
+            self->next_map = std::chrono::steady_clock::now() + 500ms;
+            if (!self->api.allow_map(self->cursor, frame.payload.size())) {return;}
+            self->map_generation = generation;
+            self->map_revision = std::move(frame.revision);
+            self->map_invalid = false;
+            self->queue.emplace_back(std::move(frame.payload), true);
+            self->write();
+          });
+      });
   }
 
   void enqueue(Json event)
@@ -210,6 +257,7 @@ struct Wss : std::enable_shared_from_this<Wss>
       if (media) {
         api.close_media(cursor);
       }
+      if (map) {api.close_map(cursor);}
       timer.cancel();
       Error ignored;
       beast::get_lowest_layer(socket).socket().close(ignored);
@@ -226,7 +274,12 @@ struct Wss : std::enable_shared_from_this<Wss>
   std::deque<std::pair<std::string,bool>> queue;
   std::chrono::steady_clock::time_point pong_at, next_heartbeat, write_at;
   bool writing{}, authenticated{}, finish{}, closed{};
-  const bool media;
+  net::thread_pool & workers;
+  const bool media, map;
+  bool map_pending{}, map_invalid{};
+  std::uint64_t map_generation{};
+  std::string map_revision;
+  std::chrono::steady_clock::time_point next_map{};
 };
 
 struct Https : std::enable_shared_from_this<Https>
@@ -327,9 +380,10 @@ struct Https : std::enable_shared_from_this<Https>
   void request(Request message)
   {
     const bool media = message.target() == "/api/v1/media";
-    if (ws::is_upgrade(message) && (message.target() == "/api/v1/events" || media)) {
+    const bool map = message.target() == "/api/v1/map/stream";
+    if (ws::is_upgrade(message) && (message.target() == "/api/v1/events" || media || map)) {
       if (input.size() == 0) {
-        std::make_shared<Wss>(std::move(stream), std::move(slot), api, media)->start(std::move(message));
+        std::make_shared<Wss>(std::move(stream), std::move(slot), api, workers, media, map)->start(std::move(message));
       }
       return;
     }

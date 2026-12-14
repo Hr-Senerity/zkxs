@@ -107,63 +107,86 @@ def exercise(client, identity, args, node, fixture_session, task_executor, execu
 
     heartbeat = node.create_timer(.1, publish_stopped)
 
-    def stopped():
-        current = group(nav_group)
-        return current if current['available'] else None
+    def change(name, snapshot, edits):
+        return request | dict(group=name, request_id=str(uuid.uuid4()),
+                              expected_group_revision=snapshot['group_revision'], values=edits)
 
-    nav = eventually(stopped)
-    pending_values = nav['default_values'] | {'xy_goal_tolerance': .19}
-    stage = request | dict(group=nav_group, request_id=str(uuid.uuid4()),
-                           expected_group_revision=nav['group_revision'], values=pending_values)
-    renew()
-    pending = client.request('POST', '/parameters', 202, stage, operator)
-    assert pending['status'] == 'ACCEPTED'
-
-    def staged():
-        stopped()
-        result = client.request('GET', '/parameters?request_id=' + stage['request_id'], 200, token=operator)
-        return result if result['status'] != 'ACCEPTED' else None
-
-    result = eventually(staged)
-    assert result['status'] == 'PENDING_START' and result['pending_values'] == pending_values, result
-    assert result['effective_values'] is None
-    assert json.loads((identity / 'p1-parameters.json').read_text())[nav_group]['values'] == pending_values
-    print('PASS fresh managed STOPPED opens staging; original UUID and durable startup file carry pending values')
-
-    controller = rclpy.create_node('controller_server')
-    for key, value in pending_values.items():
-        plugin = 'goal_checker' if key in ('xy_goal_tolerance', 'yaw_goal_tolerance') else 'progress_checker'
-        controller.declare_parameter(f'{plugin}.{key}', value)
-    controller.declare_parameter('goal_checker.plugin', 'zkxs_dwb_hot::HotGoalChecker')
-    controller.declare_parameter('progress_checker.plugin', 'zkxs_dwb_hot::HotProgressChecker')
-    executor.add_node(controller)
-    try:
-        node.destroy_timer(heartbeat)
-        node.destroy_publisher(program)
-
-        def active_values():
-            view = group(nav_group)
-            return view if view['effective_values'] == pending_values and view['pending_values'] is None else None
-
-        started = eventually(active_values)
-        live = stage | dict(request_id=str(uuid.uuid4()), expected_group_revision=started['group_revision'],
-                            values=pending_values | {'xy_goal_tolerance': .23})
+    def absent(name, edits):
+        view = group(name)
+        assert not view['available'] and view['effective_values'] is None
         renew()
-        client.request('POST', '/parameters', 202, live, operator)
+        reply = client.request('POST', '/parameters', 503, change(name, view, edits), operator)
+        assert reply['error']['code'] == 'NOT_READY'
 
-        def applied_live():
-            result = client.request('GET', '/parameters?request_id=' + live['request_id'], 200, token=operator)
-            return result if result['status'] == 'APPLIED' else None
+    eventually(lambda: client.request('GET', '/state', 200, token=operator)['program']['state'] == 'STOPPED')
+    absent(nav_group, {'xy_goal_tolerance': .19})
+    absent('nav2_critics', {'path_align': 4.})
+    absent('mola_gicp', dict(max_icp_iterations=10, decimated_points_map=8000, decimated_points_icp=2000))
+    node.destroy_timer(heartbeat)
+    node.destroy_publisher(program)
+    print('PASS no staging for missing Nav2 or MOLA services even with a STOPPED program')
 
-        live_result = eventually(applied_live)
-        assert live_result['effective_values']['xy_goal_tolerance'] == .23
-        historical = client.request('GET', '/parameters?request_id=' + stage['request_id'], 200, token=operator)
-        assert historical['status'] == 'APPLIED' and historical['effective_values'] == pending_values
-        assert group(nav_group)['startup_values'] == pending_values
+    goals = dict(xy_goal_tolerance=.15, yaw_goal_tolerance=.2, required_movement_radius=.2,
+                 required_movement_angle=.3, movement_time_allowance=6.)
+    scales = dict(path_align=6., goal_align=8., path_dist=6., goal_dist=3.,
+                  base_obstacle=.02, obstacle_footprint=.02)
+    writes = []
+
+    def start_controller():
+        controller = rclpy.create_node('controller_server')
+        for key, value in goals.items():
+            plugin = 'goal_checker' if key in ('xy_goal_tolerance', 'yaw_goal_tolerance') else 'progress_checker'
+            controller.declare_parameter(f'{plugin}.{key}', value)
+        for key, value in scales.items():
+            critic = ''.join(word.title() for word in key.split('_'))
+            controller.declare_parameter(f'FollowPath.{critic}.scale', value)
+        controller.declare_parameter('goal_checker.plugin', 'zkxs_dwb_hot::HotGoalChecker')
+        controller.declare_parameter('progress_checker.plugin', 'zkxs_dwb_hot::HotProgressChecker')
+        controller.declare_parameter('FollowPath.plugin', 'zkxs_dwb_hot::HotDwbLocalPlanner')
+        controller.add_post_set_parameters_callback(lambda params: writes.append([p.name for p in params]))
+        executor.add_node(controller)
+        return controller
+
+    def online(name, expected):
+        return eventually(lambda: v if (v := group(name))['available'] and
+                          v['effective_values'] == expected else None)
+
+    controller = start_controller()
+    try:
+        for name, base, key, value, ros_key in (
+            (nav_group, goals, 'xy_goal_tolerance', .23, 'goal_checker.xy_goal_tolerance'),
+            ('nav2_critics', scales, 'path_align', 4., 'FollowPath.PathAlign.scale'),
+        ):
+            snapshot = online(name, base)
+            assert not {'default_values', 'startup_values', 'pending_values', 'configuration_source'} & snapshot.keys()
+            renew()
+            for invalid in ({}, {key: None}, {key: True}, {'unknown': 1}, {key: base[key]},
+                            {key: value, 'base_obstacle': 0.}):
+                client.request('POST', '/parameters', 422, change(name, snapshot, invalid), operator)
+            assert not writes
+            edit = change(name, snapshot, {key: value})
+            client.request('POST', '/parameters', 202, edit, operator)
+            route = '/parameters?request_id=' + edit['request_id']
+            result = eventually(receipt)
+            assert result['status'] == 'APPLIED' and result['effective_values'] == base | {key: value}
+            assert client.request('POST', '/parameters', 200, edit, operator) == result
+            assert writes == [[ros_key]]
+            writes.clear()
+            assert online(name, result['effective_values'])['group_revision'] != snapshot['group_revision']
     finally:
         executor.remove_node(controller)
         controller.destroy_node()
-    print('PASS consumed startup receipt remains APPLIED after a distinct live update')
+    eventually(lambda: not group('nav2_critics')['available'])
+    absent('nav2_critics', {'path_align': 5.})
+    controller = start_controller()
+    try:
+        online(nav_group, goals)
+        online('nav2_critics', scales)
+        assert receipt() == result and not writes
+    finally:
+        executor.remove_node(controller)
+        controller.destroy_node()
+    print('PASS Nav2 live subsets, null/empty/collision rejection, node restart and historical receipt')
 
     initial_budget = dict(max_icp_iterations=16, decimated_points_map=10000, decimated_points_icp=3000)
     observed_budget = ('startup', initial_budget)
