@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from launch import LaunchDescription
+from zkxs_device_launch import claim_group
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
@@ -45,10 +46,13 @@ def start_navigation(context):
     if not map_topic or (map_file and not Path(map_file).is_file()):
         raise ValueError('Navigation requires a valid map_topic and, if provided, a readable map_file')
     rewrites = {'map_topic': map_topic}
-    if LaunchConfiguration('planner').perform(context) == 'smac_2d':
-        rewrites['planner_server.ros__parameters.GridBased.plugin'] = (
-            'nav2_smac_planner::SmacPlanner2D'
-        )
+    planner = LaunchConfiguration('planner').perform(context)
+    if planner != 'configured':
+        rewrites['planner_server.ros__parameters.GridBased.plugin'] = {
+            'cost_aware_smac_2d': 'zkxs_cost_aware_smac::CostAwareSmac2D',
+            'smac_2d': 'nav2_smac_planner::SmacPlanner2D',
+        }[planner]
+        rewrites['global_costmap.global_costmap.ros__parameters.rolling_window'] = 'false'
     params = ParameterFile(
         RewrittenYaml(
             source_file=str(config), root_key=None, param_rewrites=rewrites,
@@ -66,7 +70,10 @@ def start_navigation(context):
     actions = [
         Node(package=package, executable=executable, name=name, output='screen',
              parameters=[params, controller_overrides] if name == 'controller_server' and
-             controller_overrides else [params], remappings=[('cmd_vel', '/navigation/cmd_vel')])
+             controller_overrides else [params], remappings=[
+                 ('cmd_vel', '/navigation/recovery_cmd_vel' if name == 'behavior_server'
+                  else '/navigation/cmd_vel'),
+             ])
         for package, executable, name in servers
     ]
     names = [name for _, _, name in servers]
@@ -108,12 +115,13 @@ def generate_launch_description():
             description='OccupancyGrid topic for the static costmap layer.',
         ),
         DeclareLaunchArgument(
-            'planner', default_value='cost_aware_smac_2d', choices=['cost_aware_smac_2d', 'smac_2d'],
-            description='Planner implementation registered as GridBased.',
+            'planner', default_value='configured', choices=['configured', 'cost_aware_smac_2d', 'smac_2d'],
+            description='Use the configured GridBased planner or select a 2D fallback.',
         ),
         DeclareLaunchArgument(
             'required_nodes', default_value='false', choices=['true', 'false'],
             description='Terminate the managed Nav2 launch if a required node exits.',
         ),
+        OpaqueFunction(function=claim_group, args=['navigation']),
         OpaqueFunction(function=start_navigation),
     ])

@@ -1,0 +1,23 @@
+# Published after writer completion. Exact claim is required before reading.
+string<=95 camera_id
+string<=95 optical_frame
+uint64 generation
+uint64 seq
+int64 stamp_ns
+uint32 slot
+uint32 width
+uint32 height
+uint32 y_offset
+uint32 uv_offset
+uint32 y_pitch
+uint32 uv_pitch
+uint32 NV12=842094158
+uint32 fourcc
+uint8 PITCH_LINEAR=1
+uint8 layout
+uint8 BT601=1
+uint8 BT709=2
+uint8 matrix
+uint8 LIMITED=1
+uint8 FULL=2
+uint8 range

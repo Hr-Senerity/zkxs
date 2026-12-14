@@ -446,6 +446,32 @@ def exercise(client, root, args, sim, board):
     settling = safe(lambda data: data['drive_mode'] == 'AUTO' and data['standstill_confirmed'])
     assert settling['chassis_estop_active'] is False
     assert settling['body_estop_configured'] is True
+    from std_msgs.msg import Float32
+    quality = sim.node.create_publisher(Float32, '/lidar_odometry/pose_quality', 1)
+    sim.localization_method = 'SLAM'
+    eventually(lambda: state()['localization']['method'] == 'SLAM')
+    eventually(lambda: quality.get_subscription_count() > 0)
+    def match(value):
+        quality.publish(Float32(data=value))
+        return state()['localization']['confidence'] == value
+    assert state()['localization']['confidence'] is None
+    eventually(lambda: match(0.0))
+    eventually(lambda: match(.75))
+    sim.binding.coordinate_epoch += 1
+    eventually(lambda: state()['localization']['confidence'] is None)
+    eventually(lambda: match(.5))
+    quality.publish(Float32(data=1.25))
+    eventually(lambda: state()['localization']['confidence'] is None)
+    eventually(lambda: match(.25))
+    time.sleep(.65)
+    assert state()['localization']['confidence'] is None
+    sim.localization_method = 'RTK'
+    eventually(lambda: state()['localization']['method'] == 'RTK')
+    quality.publish(Float32(data=.5))
+    time.sleep(.3)
+    assert state()['localization']['confidence'] is None
+    sim.localization_method = 'SLAM'
+    print('PASS confidence zero/value, binding change, invalid, expiry, non-MOLA', flush=True)
     plain = write('/control/leases', 201, state()['control']['revision'])
     plain_fields = {key: plain[key] for key in ('lease_id', 'lease_epoch')}
     body = dict(vehicle_id=args.vehicle, request_id=str(uuid.uuid4()),
@@ -463,9 +489,20 @@ def exercise(client, root, args, sim, board):
     assert denied['error']['code'] == 'LEASE_EXPIRED'
     lease = write('/control/leases', 201, state()['control']['revision'])
     fields = {key: lease[key] for key in ('lease_id', 'lease_epoch')}
-    write('/safety/estop/soft', 200, state()['safety']['revision'], active=False, **fields)
-    write('/safety/estop/reset', 200, state()['safety']['revision'], **fields)
-    print('PASS soft-stop permissions, independent release/reset and idempotent receipt', flush=True)
+    write('/safety/estop/soft', 422, state()['safety']['revision'], active=False, **fields)
+    assert write('/safety/estop/reset', 200, state()['safety']['revision'],
+                 clear_app_soft=True, **fields)['reset_outcome'] == 'RESET_ONLY'
+    print('PASS no-task soft stop and idempotent receipt, independent release disabled', flush=True)
+
+    def quick():
+        safe(lambda s: s['soft_continue_available'])
+        selected = get_task()
+        target = dict(task_id=selected['task_id'], execution_epoch=selected['execution_epoch'],
+                      task_revision=selected['revision'])
+        reply = write('/safety/estop/reset', 200, state()['safety']['revision'],
+                      clear_app_soft=True, continue_task=target, **fields)
+        assert reply['reset_outcome'] == 'CONTINUED' and not reply['safety']['estop_latched']
+        return task_is(lambda task: task['status'] == 'RUNNING')
 
     def renew():
         write('/control/leases/' + lease['lease_id'] + '/renew', 200,
@@ -577,9 +614,8 @@ def exercise(client, root, args, sim, board):
     cut = time.monotonic()
     time.sleep(.15)
     assert not board_motion(board, cut)
-    released = soft(False)
-    assert released['app_soft_estop_active'] is False and released['estop_latched'] is True
-    continued = action('continue')['task']
+    assert action('continue', 404)['error']['code'] == 'NOT_FOUND'
+    continued = quick()
     assert continued['status'] == 'RUNNING' and continued['execution_epoch'] == initial['execution_epoch']
     eventually(lambda: board_motion(board, cut))
     assert len(sim.goals) == 1
@@ -591,11 +627,12 @@ def exercise(client, root, args, sim, board):
     multi = submit(points)
     path = '/tasks/' + multi['task_id']
     task_is(lambda task: (task.get('feedback') or {}).get('remaining_poses') == 1)
+    eventually(lambda: (t := state().get('active_task')) and t['task_id'] == multi['task_id'] and
+               t['status'] == 'RUNNING')
     assert soft(True)['app_soft_estop_active']
     task_is(lambda task: task['status'] == 'WAIT_ESTOP')
     time.sleep(.15)
-    assert soft(False)['app_soft_estop_active'] is False
-    assert action('continue')['task']['execution_epoch'] == multi['execution_epoch']
+    assert quick()['execution_epoch'] == multi['execution_epoch']
     assert len(sim.through_goals) == 1
     board.safety = 5
     safe(lambda info: info['remote_estop_active'] is True)
@@ -605,15 +642,17 @@ def exercise(client, root, args, sim, board):
     safe(lambda info: info['body_estop_active'] is True)
     board.safety = 6
     safe(lambda info: info['remote_estop_active'] is False and info['chassis_estop_active'] is True)
-    assert soft(False)['chassis_estop_active'] is True
+    assert not state()['safety']['soft_continue_available']
+    write('/safety/estop/reset', 409, state()['safety']['revision'], clear_app_soft=True, **fields)
     # The task timer expires without any operator request or renewal.
     time.sleep(3.15)
     board.safety = 4
     safe(lambda info: info['chassis_estop_active'] is False)
     lease = write('/control/leases', 201, state()['control']['revision'])
     fields = {key: lease[key] for key in ('lease_id', 'lease_epoch')}
-    assert action('continue', 409)['error']['code'] == 'ESTOP_CONTINUE_EXPIRED'
-    write('/safety/estop/reset', 200, state()['safety']['revision'], **fields)
+    assert action('continue', 404)['error']['code'] == 'NOT_FOUND'
+    assert write('/safety/estop/reset', 200, state()['safety']['revision'],
+                 clear_app_soft=True, **fields)['reset_outcome'] == 'RESET_ONLY'
     task_is(lambda task: task['resume_allowed'])
     resumed = action('resume')['task']
     assert resumed['execution_epoch'] != multi['execution_epoch']
@@ -666,7 +705,18 @@ def exercise(client, root, args, sim, board):
     print('PASS sustained manual takeover: no NX command, terminal only after wheel stop, no new Goal',
           flush=True)
     assert soft(True)['app_soft_estop_active'] is True
-    assert soft(False)['drive_mode'] == 'MANUAL'
+    assert write('/safety/estop/reset', 200, state()['safety']['revision'],
+                 clear_app_soft=True, **fields)['reset_outcome'] == 'RESET_ONLY'
+    with board.lock:
+        board.left = board.right = -1.
+    for bits, valid, expected in ((8, 7, 'PARK'), (12, 7, None), (4, 7, 'AUTO'),
+                                  (8, 3, None), (0, 7, 'MANUAL')):
+        with board.lock:
+            board.safety, board.valid = bits, valid
+        safe(lambda s: s['drive_mode'] == expected and s['standstill_confirmed'] is False)
+        eventually(lambda: (state()['speed'] or {}).get('linear_x_mps', 0) < 0)
+    board.left = board.right = 0.
+    print('PASS park/manual/auto/reserved/invalid modes with reverse wheel feedback', flush=True)
     board.safety = 4
     safe(lambda info: info['drive_mode'] == 'AUTO')
     with board.lock:

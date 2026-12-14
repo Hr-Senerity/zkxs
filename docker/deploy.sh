@@ -14,13 +14,11 @@ case "$mode" in
     *) exit 2 ;;
 esac
 (( EUID == 0 )) && test -r "$env_file"
-compose() {
-    local files=(--env-file "$env_file")
-    [[ ! -r "$connect_env" ]] || files+=(--env-file "$connect_env")
-    docker compose --project-directory "$root" "${files[@]}" \
-        -f "$root/docker/robot_core/compose.yaml" -f "$root/docker/vision/compose.yaml" \
-        -f "$root/docker/compose.deploy.yaml" "$@"
-}
+source "$root/docker/deploy-compose.sh"
+if [[ "$mode" != stop ]]; then
+    select_dds_mode
+    compose config --format json | /usr/bin/python3 -B "$root/scripts/preflight_deploy.py" --runtime "$dds_mode"
+fi
 
 case "$mode" in
     start)
@@ -29,15 +27,22 @@ case "$mode" in
 import json, pathlib, sys
 config = json.load(sys.stdin)
 for role in ("robot_core", "vision"):
+    service = config["services"][role]
+    dds_root = pathlib.Path(next(v["source"] for v in service["volumes"]
+                                 if v["target"] == "/etc/zkxs/fastdds"))
+    profile = pathlib.Path(service["environment"]["FASTRTPS_DEFAULT_PROFILES_FILE"])
+    host_profile = dds_root / profile.relative_to("/etc/zkxs/fastdds")
+    if not host_profile.is_file():
+        sys.exit(f"Missing Fast DDS profile for {role}: {host_profile}")
     mount = next(v["source"] for v in config["services"][role]["volumes"]
                  if v["target"] == "/workspace/zkxs")
     prefix = pathlib.Path(mount) / "install" / role
-    for asset in ("setup.bash", f"track_launch/share/track_launch/{role}/{role}.launch.py"):
-        # A symlink-install target may only resolve inside the container.
-        path = prefix / asset
-        if not (path.is_file() or path.is_symlink()):
-            sys.exit(f"Build {role} with scripts/deploy.sh before starting: {prefix / asset}")
+    # --runtime already checked the selected role entry and its configuration.
+    path = prefix / "setup.bash"
+    if not (path.is_file() or path.is_symlink()):
+        sys.exit(f"Build {role} with scripts/deploy.sh before starting: {path}")
 '
+        prepare_camera_directory
         compose up -d --no-build --pull never --wait --wait-timeout 60 robot_core vision
         compose ps
         ;;

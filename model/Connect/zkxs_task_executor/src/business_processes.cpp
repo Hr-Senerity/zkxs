@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <regex>
+#include <stdexcept>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <thread>
@@ -22,11 +24,20 @@ namespace
 {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
+
+std::string vehicle_share(rclcpp::Node & node)
+{
+  const auto package = node.declare_parameter("program_vehicle_package", std::string{});
+  if (!std::regex_match(package, std::regex("[a-z][a-z0-9_]*"))) {
+    throw std::invalid_argument("Business control requires a resolved program_vehicle_package");
+  }
+  return ament_index_cpp::get_package_share_directory(package);
+}
 }
 
 BusinessProcesses::BusinessProcesses(rclcpp::Node & node)
 : node_(node),
-  share_(ament_index_cpp::get_package_share_directory("track_launch")),
+  share_(vehicle_share(node)),
   nav_map_topic_(node.declare_parameter("program_navigation_map_topic", std::string("/map"))),
   nav_map_file_(node.declare_parameter("program_navigation_map_file", std::string())),
   navigation_active_(node.create_client<std_srvs::srv::Trigger>(

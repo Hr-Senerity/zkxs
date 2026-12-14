@@ -266,6 +266,9 @@ inline void DestinationPointCloudRos::sendImuData(const std::shared_ptr<ImuData>
 #endif  // ROS_FOUND
 
 #ifdef ROS2_FOUND
+#include <atomic>
+#include <chrono>
+#include <memory>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #ifdef ENABLE_IMU_DATA_PARSE
@@ -278,9 +281,10 @@ namespace robosense
 namespace lidar
 {
 
-inline sensor_msgs::msg::PointCloud2 toRosMsg(const LidarPointCloudMsg& rs_msg, const std::string& frame_id, bool send_by_rows, bool airy_denoise_enabled = false)
+inline sensor_msgs::msg::PointCloud2::UniquePtr toRosMsg(const LidarPointCloudMsg& rs_msg, const std::string& frame_id, bool send_by_rows, bool airy_denoise_enabled = false)
 {
-  sensor_msgs::msg::PointCloud2 ros_msg;
+  auto cloud = std::make_unique<sensor_msgs::msg::PointCloud2>();
+  auto& ros_msg = *cloud;
 
   int fields = 4;
 #ifdef POINT_TYPE_XYZIF
@@ -414,7 +418,7 @@ inline sensor_msgs::msg::PointCloud2 toRosMsg(const LidarPointCloudMsg& rs_msg, 
   ros_msg.header.stamp.nanosec = (uint32_t)round((rs_msg.timestamp - ros_msg.header.stamp.sec) * 1e9);
   ros_msg.header.frame_id = frame_id;
 
-  return ros_msg;
+  return cloud;
 }
 #ifdef ENABLE_IMU_DATA_PARSE
 sensor_msgs::msg::Imu toRosMsg(const std::shared_ptr<ImuData>& data, const std::string& frame_id)
@@ -440,6 +444,11 @@ class DestinationPointCloudRos : virtual public DestinationPointCloud
 {
 public:
 
+  explicit DestinationPointCloudRos(rclcpp::Node* publisher_node = nullptr)
+    : node_ptr_(publisher_node)
+  {
+  }
+
   virtual void init(const YAML::Node& config);
   virtual void sendPointCloud(const LidarPointCloudMsg& msg);
 #ifdef ENABLE_IMU_DATA_PARSE
@@ -448,8 +457,10 @@ public:
   virtual ~DestinationPointCloudRos() = default;
 
 private:
-  std::shared_ptr<rclcpp::Node> node_ptr_;
+  std::shared_ptr<rclcpp::Node> standalone_node_;
+  rclcpp::Node* node_ptr_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub_;
+  rclcpp::TimerBase::SharedPtr subscriber_check_;
 #ifdef ENABLE_IMU_DATA_PARSE
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_pub_;
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_raw_pub_;
@@ -487,13 +498,31 @@ inline void DestinationPointCloudRos::init(const YAML::Node& config)
   size_t ros_queue_length;
   yamlRead<size_t>(config["ros"], "ros_queue_length", ros_queue_length, 100);
 
-  static int node_index = 0;
-  std::stringstream node_name;
-  node_name << "rslidar_points_destination_" << node_index++;
-
-  node_ptr_.reset(new rclcpp::Node(node_name.str()));
+  if (!node_ptr_)
+  {
+    static std::atomic<int> node_index{0};
+    standalone_node_ = std::make_shared<rclcpp::Node>(
+        "rslidar_points_destination_" + std::to_string(node_index++));
+    node_ptr_ = standalone_node_.get();
+  }
 
   pub_ = node_ptr_->create_publisher<sensor_msgs::msg::PointCloud2>(ros_send_topic, rclcpp::QoS(ros_queue_length).best_effort());
+  if (node_ptr_->get_node_options().use_intra_process_comms())
+  {
+    // A callback already taken by an executor can outlive the timer owner.
+    subscriber_check_ = node_ptr_->create_wall_timer(std::chrono::seconds(2),
+      [publisher = std::weak_ptr(pub_), logger = node_ptr_->get_logger(),
+        clock = node_ptr_->get_clock()]()
+      {
+        auto pub = publisher.lock();
+        if (pub && pub->get_subscription_count() > pub->get_intra_process_subscription_count())
+        {
+          RCLCPP_WARN_THROTTLE(logger, *clock, 10000,
+            "External subscriber on raw point cloud %s. Use /rslidar_points_filtered for diagnostics.",
+            pub->get_topic_name());
+        }
+      });
+  }
   RCLCPP_INFO(node_ptr_->get_logger(), "Airy fixed-neighborhood denoise: %s", airy_denoise_enabled_ ? "enabled" : "disabled");
 
 #ifdef ENABLE_IMU_DATA_PARSE
@@ -528,7 +557,7 @@ inline void DestinationPointCloudRos::sendPointCloud(const LidarPointCloudMsg& m
   causal_trace::emit("pc2_convert_begin",msg.timestamp);
   auto cloud = toRosMsg(msg, frame_id_, send_by_rows_, airy_denoise_enabled_);
   causal_trace::emit("pc2_publish_begin",msg.timestamp);
-  pub_->publish(cloud);
+  pub_->publish(std::move(cloud));
   causal_trace::emit("pc2_publish_end",msg.timestamp);
 }
 #ifdef ENABLE_IMU_DATA_PARSE

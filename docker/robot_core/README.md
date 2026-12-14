@@ -1,12 +1,12 @@
 # robot_core 容器环境
 
-目标为 Jetson Orin NX，容器使用 ARM64 Ubuntu 24.04 和 ROS 2 Jazzy。镜像包含 Nav2 定位、规划和控制组件、SLAM Toolbox、`robot_localization`、Fast DDS、Python 串口库及 `v4l-utils`。Compose 默认运行等待进程，可用 `exec robot_core bash` 进入容器。
+目标为 Jetson Orin NX，容器使用 ARM64 Ubuntu 24.04 和 ROS 2 Jazzy。镜像提供系统库、`robot_localization`、Fast DDS、Python 串口库及 `v4l-utils`。Compose 默认运行等待进程，可用 `exec robot_core bash` 进入容器。
 
 ## Jetson 开发容器
 
-以下独立等待容器供首次构建使用。联合部署的日常常驻由 [main 的双容器 systemd 单元](https://github.com/Hr-Senerity/zkxs/blob/main/README.md#jetson-双容器部署)统一管理。使用同一工作树切换启动方式时，先停止独立实例。
+以下独立等待容器供首次构建使用。联合部署的日常常驻由 [双容器 systemd 单元](../zkxs.service)统一管理。使用同一工作树切换启动方式时，先停止独立实例。
 
-单独调试 Core 时，在 NX 以开发用户检出 `dev/robot_core`，例如 `/home/nvidia/zkxs-dev/robot_core`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖将当前检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 Core 的 colcon 模板。DDS 和设备映射沿用基础配置。
+单独调试 Core 时，在 NX 以开发用户使用已包含本次源码迁移的目标分支，例如本地 `feature/vehicle-startup`，不假定远端已经提供此分支。下文假设检出目录为 `/home/nvidia/zkxs-dev/robot_core`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖将当前检出目录绑定到 `/workspace/zkxs`，从该目录查找 `model/` 和 Core 的 colcon 模板。DDS 和设备映射沿用基础配置。
 
 使用独立的 USB 投影目录和 Compose 项目，便于同时保留其他实例。以下命令假定已有 Jetson 本地镜像，并使用独立的 USB 投影定时器。
 
@@ -22,38 +22,79 @@ sudo systemd-run --unit=zkxs-dev-robot-core-usb --property=StartLimitIntervalSec
   --on-active=1s --on-unit-inactive=1s --timer-property=AccuracySec=250ms \
   --setenv=ROBOT_USB_DEV_DIR="$ROBOT_USB_DEV_DIR" \
   /bin/bash /run/zkxs-dev-robot-core/project-usb-devices.sh
-docker compose --project-directory "$PWD" -p zkxs-dev-robot-core \
+source docker/deploy-compose.sh
+camera_overlay | docker compose --project-directory "$PWD" -p zkxs-dev-robot-core \
   -f docker/robot_core/compose.yaml -f docker/robot_core/compose.dev.yaml \
-  up -d --no-build --pull never robot_core
+  -f - up -d --no-build --pull never robot_core
 ```
 
 开发实例为 `zkxs-dev-robot-core-robot_core-1`。已存在且运行的开发 USB 定时器可继续使用。独立投影目录和临时定时器在 Jetson 重启后需要重新建立。
 
-### Orbbec 源码
+### Core 一次构建
 
-`model/drivers/OrbbecSDK_ROS2` 使用官方 Git 子模块，跟踪 `v2-main`，实际检出由父仓库的 gitlink 固定。每次切换或拉取分支后，在 Jetson 的检出目录执行：
+OrbbecSDK_ROS2（导入基线 ffba347）和 [MOLA](#mola-运行与隔离验收) 直接随 zkxs 检出。厂商 SDK、模型和符号链接必须完整保留。Nav2 仍是固定提交的官方子模块，在宿主检出后执行 `git submodule update --init --recursive -- model/planning/navigation2`。
 
-```bash
-git submodule update --init --recursive
-```
-
-容器内从 `/workspace/zkxs` 使用 colcon 模板。`packages-up-to` 显式选择 `track_launch`、设备包和 Nav2 实车所需组件，安装在 `install/robot_core`。镜像提供外部依赖，Nav2 由 `model/planning/navigation2` 固定源码提供。
+在 Core 容器的新 shell 里使用以下入口。不要预先加载旧工作区。手动和部署共用 [包选择](colcon-defaults.yaml) 与 [分包参数](core-package-options.cmake)，同一输出目录一次只运行一个构建。
 
 ```bash
-COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
+cd /workspace/zkxs
+source /opt/ros/jazzy/setup.bash
+export COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml"
+export MAKEFLAGS=-j4 CMAKE_BUILD_PARALLEL_LEVEL=4
+colcon build
 ```
+
+部署用 `bash scripts/build-workspace.sh robot_core`，也只调用一次 colcon。脚本加构建锁，跟踪系统包及构建配置变化，并核查安装文件。两角色均由各自的 colcon 模板默认并行构建最多 4 个包，每包最多 4 路编译。在容器内调用构建脚本时可显式设置 `COLCON_PARALLEL_WORKERS` 覆盖包并发数。Core 产物位于 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。Vision 使用独立模板和产物。Core 与 Vision 的 colcon 模板均默认使用 `Release`，原 `RelWithDebInfo` 参数保留为注释。MOLA 沿用模板的构建类型，具体优化参数由工具链和上游目标决定。分包脚本只关闭随 MOLA 维护的 `mp2p_icp` 测试、Python 和应用。网关首次构建仍需能获取 Cargo.lock 所列依赖或提供离线源。镜像检查继续要求源码版 Nav2 和 APT 提供的 MOLA 系统库。
+
+**已有统一构建缓存。** 若直接手动复用旧输出，首次请将上面的构建命令改为 `colcon build --cmake-clean-cache`，清除旧的 MOLA 编译参数。后续可恢复 `colcon build`。部署脚本按系统包清单、Core colcon 模板和分包脚本的输入哈希检测变化，自动追加 `--cmake-clean-cache`。
+
+### 从旧分离构建升级
+
+1. 先在旧检出用 `git submodule foreach --recursive 'git status --short'` 核对本地修改，另存修改、配置和运行数据。推荐使用新的 Linux 检出，防止旧子模块的 .git 文件和普通目录混杂。部署预检会拦截残留子仓和损坏的 ARM64 SDK 链接。
+2. 在切换窗口停旧实例，使用新检出和空的 Core 输出目录执行完整部署。宿主预检（含 `--check`）和容器构建脚本发现 `build/robot_core/_mola_build` 或 `_p1_orbbec` 时直接阻断，失效软链接同样处理。不会搬迁、清除旧 build、install 或已有备份。仅删除标志无法使原 CMake 缓存和安装链接有效。
+3. 统一构建后可增量编译。脚本沿用 `build/robot_core/_mola-build.lock` 串行构建，系统库或编译选项变化后刷新缓存。直接手动 `colcon build` 不持锁，也不做上述旧布局检查，请从干净目录开始，勿与脚本并发。回退时使用对应历史版本另行构建。
+
+## MOLA 运行与隔离验收
+
+上游导入版本见 [定位源码](../../model/localization/README.md)。`model/localization/mola/external/` 包含 mola_common 0.7.0、mola_imu_preintegration 3.1.0 和 mp2p_icp 3.2.0。metric maps 与 mp2p 各自保留 robin-map bd14e68，更新时要核对两处。imgui、implot 随可视化包维护。Bridge、近场导航及 GICP 调参改动已在源码中，不再下载 MOLA 源码或重放补丁。[镜像](Dockerfile) 仍提供 libevent、Boost、MRPT、GTSAM 等二进制依赖。
+
+只有 `lidar_odometry/deskewed_scan` 使用事件发布；其积压队列最多保留两帧，另可有一帧正在发送。队列溢出丢弃最旧待发帧，`/diagnostics` 中的 `<bridge>/deskewed_scan` 报告队列深度、溢出丢弃及发布错误累计值。
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source install/robot_core/local_setup.bash
+ros2 launch track_launch mola.launch.py
+```
+
+独立 MOLA 入口默认待命，勿与 Task 已托管的同名进程并行。Nav2 保持暂停，直至收到当前坐标基准下的新配准扫描、可用的 TF 链及匹配栅格。Smoother 可以在只有轮里程计时提前提供预测输出，单独看到 TF 不能判定 LiDAR 已完成配准。
+
+### 隔离验收入口
+
+测试域须与车载业务域不同。下列入口各在一个配置相同环境的 shell 中运行。为栅格的 `map_root` 指定隔离测试目录，Nav2 在验证地图接收时省略 `map_file`，由独立栅格提供唯一的 `/map`。测试使用合成输入或离线录包，保持底盘驱动和速度仲裁输出链关闭。
+
+```bash
+export ROS_DOMAIN_ID=183
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 launch track_launch date_adapter.launch.py
+ros2 launch track_launch mola.launch.py
+ros2 launch track_launch mola_grid.launch.py params_file:=/tmp/isolated-grid.yaml
+```
+
+先订阅滤后点云、校正 IMU、MOLA 去畸变点云、`/tf` 和 `/map`。由测试输入提供带源时间戳的点云、IMU、`/odom`、`odom → base_link` 和 `base_link → rslidar`。车端业务接入之前，通过 MOLA 运行时服务配置和启停建图模式，并通过独立栅格的 `save_map`、`load_map` 验证配对文件。建图时可开启关键帧记录，配对保存包含 `mola.simplemap`。车端配置将 MOLA 退出时的散文件输出置空。
+
+地图接口验收可仅启动 Nav2 的两套代价地图，使用工作区 `nav2.yaml` 中已有的两个命名空间。检查全局静态层接收 `/map`，同时订阅局部层的 `costmap_updates` 观察障碍格。切换时先将 Nav2 测试节点置为 Inactive，再停 MOLA 扫描处理并加载地图，随后以对应地图的初始位姿重定位。收到切换后采集且配准成功的去畸变帧、该帧时间可查的 TF 链和目标版本栅格后，恢复代价地图。此流程核对地图与 TF 就绪顺序，任务拒绝和恢复由 Task 联验单独覆盖。
 
 ## 网络
 
-`robot_core` 默认使用 `network_mode: host`。应用直接通过 NX 的接口、地址和路由通信。网关由应用选择监听地址和端口，端口与宿主进程共用。LAN 访问范围由应用监听配置和 NX 防火墙决定。ROS 默认使用域 `42` 和 Fast DDS UDPv4。开发电脑上的 RViz2 使用相同域，并需要局域网允许 DDS 发现和流量。
+`robot_core` 默认使用 `network_mode: host`。旧命令如另行指定 host 覆盖文件，请删除对应的额外 `-f` 参数，保留角色基础配置和需要的开发或部署覆盖。应用直接通过 NX 的接口、地址和路由通信。网关由应用选择监听地址和端口，端口与宿主进程共用。LAN 访问范围由应用监听配置和 NX 防火墙决定。ROS 默认使用域 `42` 和 Fast DDS UDPv4。开发电脑上的 RViz2 使用相同域，并需要局域网允许 DDS 发现和流量。
 
 ## Orbbec 设备权限与恢复
 
-联合部署会在 Jetson 宿主安装并加载 `/etc/udev/rules.d/99-zkxs-usb.rules`。非集线器 USB 设备的总线节点由规则设为 `0660`，属组为 Core 的 `ROBOT_USB_SERIAL_GID`，默认是 `dialout`（20）。规则覆盖已插入和后续热插拔的设备。USB 串口和 V4L2 节点沿用宿主各自的设备权限。需要从多台相机中选择一台时，可在 [docker/zkxs.env](../zkxs.env) 设置 `ROBOT_ORBBEC_SERIAL`，相机 USB 授权不依赖此设置。独立 Compose 调试时，在宿主提供同等的 USB 总线节点授权。
+联合部署会在 Jetson 宿主安装并加载 `/etc/udev/rules.d/99-zkxs-usb.rules`。非集线器 USB 设备的总线节点由规则设为 `0660`，属组为 Core 的 `ROBOT_USB_SERIAL_GID`，默认是 `dialout`（20）。规则覆盖已插入和后续热插拔的设备。USB 串口和 V4L2 节点沿用宿主各自的设备权限。需要从多台相机中选择一台时，可在[车型相机配置](../../model/launch/track_launch/robot_core/config/devices/orbbec.yaml)设置 `serial_number`，相机 USB 授权不依赖此设置。独立 Compose 调试时，在宿主提供同等的 USB 总线节点授权。
 
-core 主 launch 只待命。调试相机时，在 core 容器内加载 `/workspace/zkxs/install/robot_core/setup.bash` 后，运行 `ros2 launch track_launch orbbec.launch.py`。独立入口使用 V4L2，保留 `/camera` 命名空间。子进程退出时独立入口最多重试两次，每次间隔两秒。用 Ctrl+C 停止独立入口。验证恢复时，订阅彩色和深度话题确认收到新帧。 [相机启动参数](../../model/launch/track_launch/README.md)
+Core 依车型 startup.yaml 启动设备，默认相机手动启动。调试相机时，在 core 容器内加载 `/workspace/zkxs/install/robot_core/setup.bash` 后，运行 `ros2 launch track_launch orbbec.launch.py`。独立入口使用 V4L2，保留 `/camera` 命名空间。子进程退出时独立入口最多重试两次，每次间隔两秒。用 Ctrl+C 停止独立入口。验证恢复时，订阅彩色和深度话题确认收到新帧。 [相机启动参数](../../model/launch/track_launch/README.md)
 
-Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加载配置。两个容器从同一工作树启动时共用这份文件。若从不同检出目录启动，用同一个绝对目录设置 `ZKXS_FASTDDS_CONFIG_DIR`，该目录须包含 `profiles.xml`。已有容器首次接入挂载需重建一次。之后在宿主编辑 XML，重启相关 ROS 2 进程即可，无需重建容器或镜像。
+Fast DDS 在进程启动时从只读挂载的 `config/fastdds` 加载配置。正式部署的传输模式见下文。编辑已挂载的 XML 后重启相关 ROS 2 进程即可。切换传输模式需要按部署配置重建受影响的容器。
 
 ## USB 设备
 
@@ -70,35 +111,17 @@ Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加�
 
 专用目录 `/dev/zkxs-robot-core-dev` 在宿主 devtmpfs 上硬链接设备，保留其所有者、模式和 ACL。容器把该目录只读挂到 `/dev`，使用 UID/GID `1000:1000`，并补充 NX 的 `dialout`、`video`、`plugdev` 组。设备 cgroup 允许 USB 串口、V4L2 和 USB 总线的动态次设备号读写。能否打开节点仍受宿主设备权限限制。需要 USB 控制或写访问时，按设备用途在宿主配置 udev 权限，并核对 UID/GID 或 ACL。改变同一设备节点的权限会反映到容器。变更容器补充组需一次重建。
 
-容器维持非特权、无附加 capabilities 和 `no-new-privileges`。专用目录只包含上述 USB 类设备和基础字符设备，宿主磁盘、板载串口和 CSI 节点不在其中。每个独立部署使用自己的目录及 PTY 实例，`/dev/shm` 由容器使用专用 tmpfs。交互终端使用 `docker compose exec`，启动一次性任务时用 `run -T`。
+容器维持非特权、无附加 capabilities 和 `no-new-privileges`。投影除 USB 与基础节点外，只增列已有的 `nvmap`、`host1x-fence`、`dri/renderD128`、`nvgpu/igpu0/ctrl`、`v4l2-nvenc` 字符设备。Orin NX 上 VIC 转换需要读写 `/dev/nvgpu/igpu0/ctrl`，新增设备规则后需重新部署并重建 Core 容器。宿主磁盘、板载串口和 CSI 节点不在其中。每个独立部署使用自己的目录及 PTY 实例，`/dev/shm` 由容器使用专用 tmpfs。交互终端使用 `docker compose exec`，启动一次性任务时用 `run -T`。
 
-## 旧单容器部署参考
+联合部署及其 systemd 启动均使用 `docker/deploy-compose.sh` 的 `camera_overlay`。按当前设备主次号逐个放行 rw，追加 render 节点的非零组号，避免在只读 /dev 下创建节点。宿主存在相应目录时，将 `/usr/src/jetson_multimedia_api/include`、`/usr/lib/aarch64-linux-gnu/nvidia` 和 `/usr/lib/aarch64-linux-gnu/libv4l/plugins/nv` 分别只读挂到原路径，以保留插件相对链接。NVIDIA 库再只读挂至 `/opt/zkxs-jetson`，由网关目标的 DT_RPATH 解析间接依赖，不覆盖容器全局 LD_LIBRARY_PATH。变更宿主开发包、设备号或组后需重新解析配置并重建容器。须另行实测 NVENC 和 VIC。Track 的媒体开关见 `robot_core/config/function/business.yaml`，彩色池开关和套接字见车型 `robot_core/config/devices/orbbec.yaml`。默认使用 1280×720、30 fps YUYV，经 VIC 写入 6 槽 NV12 共享池。
 
-常用 Orin NX 双容器安装、更新和启停从 [main 部署入口](https://github.com/Hr-Senerity/zkxs/blob/main/README.md#jetson-双容器部署)开始。以下命令用于旧版独立 core 或隔离设备验证。`zkxs-robot-core.service` 与联合 `zkxs.service` 互斥。联合部署仍使用本目录的 USB 投影服务与定时器。
+Gemini 345Lg 手动回退时，在车型配置中同时设置 `color_format: "MJPG"`、`enable_nv12_pool: false` 和 `align_mode: "SW"`。保持 `align_target_stream: "COLOR"`、`frame_aggregate_mode: "full_frame"`、`enable_frame_sync: true` 和 `depth_registration: true`。此档依靠 SDK 软件对齐，沿用硬件对齐会导致同像素取深度错误。确保两端已加载同一份车型配置，再重启相机、Vision 和网关。Vision 默认读 raw，可显式指定 `color_input:=mjpg`。网关不再提供 HEVC 或同帧识别预览，也不自动切换为 JPEG。详见[相机回退步骤](../../model/drivers/orbbec_drive/README.md)。
 
-需要 rootful Docker、Compose v2 和 devtmpfs。将部署仓库放到 root 管理的 `/opt/zkxs`。从该目录运行。已有旧版实例时，在约定的切换窗口停用旧 `zkxs-robot-core-serial.timer` 和 `zkxs-robot-core-usb-camera.timer`，再沿用原 Compose 项目名切换。首次加载 host 网络及设备目录会重建 `robot_core` 一次，之后 USB 插拔仅更新设备目录。
+联合部署时 Core 和 Vision 使用相同非 root UID:GID。宿主 `/run/zkxs-camera`（0700）只允许该用户访问，Core 可创建 `nv12.sock`，Vision 只读挂载目录并作为客户端连接。手动运行联合容器和开机运行共用此配置。单独开发容器不加入正式套接字目录，隔离联调使用独立目录并保持相同权限。
 
-部署配置可放在 root 管理的 `/etc/zkxs/robot-core.env`。默认值如下，数字组可用宿主的 `getent group dialout video plugdev` 核对。
+## 联合开机与独立调试
 
-```ini
-ROBOT_COMPOSE_PROJECT=zkxs
-ROBOT_USB_DEV_DIR=/dev/zkxs-robot-core-dev
-ROBOT_USB_SERIAL_GID=20
-ROBOT_USB_VIDEO_GID=44
-ROBOT_USB_USER_GID=46
-ROS_DOMAIN_ID=42
-```
-
-```bash
-docker compose --project-directory . -f docker/robot_core/compose.yaml build
-sudo install -m 0644 docker/robot_core/deploy/zkxs-robot-core{.service,-usb.service,-usb.timer} /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now zkxs-robot-core.service
-sudo journalctl -u zkxs-robot-core-usb.service -n 20
-docker compose -p zkxs --project-directory . -f docker/robot_core/compose.yaml exec robot_core bash
-```
-
-启动服务会在拉起容器前生成设备目录，并启动刷新定时器。仅在手动管理时，可单独启动 `zkxs-robot-core-usb.service` 和 `zkxs-robot-core-usb.timer`，再运行 Compose。独立验证需使用独立的 Compose 项目和 `ROBOT_USB_DEV_DIR`，例如 `/dev/zkxs-robot-core-dev-check`。同一 host 网络会共用监听端口，测试端口应单独选取。
+在本分支仓库根目录先执行 [`sudo bash scripts/deploy.sh`](../../scripts/deploy.sh) 完成构建并安装 `zkxs.service`、USB 投影服务与定时器。部署成功后执行 [`sudo bash scripts/start.sh`](../../scripts/start.sh) 启动双容器。旧主机上已安装的单 Core 自启单元不会自动卸载。若存在冲突，请在维护窗口停用旧自启并核对原实例退出，再切换联合服务。独立开发继续使用本目录的 `compose.yaml` 与 `compose.dev.yaml`。隔离验证须使用独立的 Compose 项目、设备投影目录、域和端口，不与在线服务争用设备。
 
 如 NX 无法直达 Docker Hub，可在构建前设置已经验证的 Jazzy ARM64 基础镜像来源。Ubuntu Noble ARM64 和 ROS Noble 官方 apt 源已在该 NX 验证。
 
@@ -116,9 +139,43 @@ docker compose --project-directory . -p zkxs \
   -f docker/vision/compose.yaml up -d
 ```
 
+## 部署时选择 Fast DDS 传输
+
+Jetson 正式部署默认使用 `ZKXS_DDS_MODE=mixed`，让 `robot_core` 与 `vision` 共用宿主 IPC、`/dev/shm` 和 SHM + UDPv4 配置。同机通信可使用 SHM，跨机 DDS 仍可使用 UDPv4。在 `docker/zkxs.env` 设置 `ZKXS_DDS_MODE=udp` 后执行完整部署，可切回 UDPv4。
+
+首次从含此改动的检出运行 `sudo bash scripts/deploy.sh --check`，再执行 `sudo bash scripts/deploy.sh` 安装运行脚本、Compose 覆盖及 XML。执行 `sudo bash scripts/start.sh` 将模式应用到两个服务。在维护窗口使用 `sudo bash scripts/start.sh` 应用安装后的配置，Compose 会重建受影响的容器。systemd 开机启动与 `scripts/start.sh --reload` 都读取此设置。若增量更新发现运行文件缺失或与工作区不一致，先执行完整部署。自定义 `ZKXS_FASTDDS_CONFIG_DIR` 时，该目录需包含相应的 `profiles.xml` 或 `shm/profiles.xml`。
+
+## Foxglove 只读调试
+
+Bridge 随 Core 镜像安装，默认关闭。整车启动、Task、车型配置和容器重启均不会拉起它。先按部署流程更新镜像，旧镜像缺少专用组件时，在维护窗口用 `sudo bash scripts/deploy.sh --build-images robot_core` 重建并重新启动 Core。只在可信 NX 上使用，宿主及共享 host 网络的本地进程也能连接回环端口。
+
+在 NX 的部署检出目录手动执行。脚本只操作已部署且运行中的单个 Core，不会拉起容器。在独立开发容器内也可直接执行 `bash /workspace/zkxs/scripts/foxglove.sh start`。
+
+```bash
+sudo bash scripts/foxglove.sh status
+sudo bash scripts/foxglove.sh start
+```
+
+在 Windows 另开一个终端，替换用户名和 NX 主机名后建立隧道。Foxglove 客户端选择 Foxglove WebSocket 连接 `ws://127.0.0.1:18765`。NX 仅监听 `127.0.0.1:8765`，无需开通局域网端口。
+
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18765:127.0.0.1:8765 nvidia@NX
+```
+
+退出时断开客户端，按 Ctrl+C 关闭隧道，再在 NX 执行 `sudo bash scripts/foxglove.sh stop`。重复启动返回同一个 PID，端口已被其他程序占用时拒绝启动。故障日志在 Core 容器内的 `/tmp/zkxs-foxglove-<UID>/bridge.log`。
+
+复用 Core 的 ROS 域、Fast DDS 配置和已构建消息。仅允许按需订阅下列完整名称及查看相应连接图。禁用客户端发布、服务、参数读写及订阅、资产访问、远程访问、系统信息、转码和额外点云压缩通道。
+
+- 相机仅 `/camera/color/image_raw/compressed`，由相机驱动提供。无 RGB 原图、深度、相机点云或原始雷达。
+- 雷达和定位包括 `/rslidar_points_filtered`、`/lidar_odometry/deskewed_scan_points`、`/rslidar_imu_data_corrected`、`/state_estimation/pose`。
+- 里程计、地图和诊断包括 `/odom`、`/track_sdk/imu`、`/map`、`/tf`、`/tf_static`、`/diagnostics`。
+- Nav2 仅 `/plan`、`/local_plan`、`/global_costmap/costmap`、`/local_costmap/costmap`。
+
+Jazzy 3.6.3 原包的正则忽略大小写。镜像保留官方 APT 包及 SDK 动态库，从 ROS `deb-src` 取同版源码，校验 SHA-256 后仅为调试入口编译区分大小写的独立组件，并在删除订阅时唤醒执行器释放静默 DDS 读端。构建还需通过 HTTPS 获取上游 CMake 按架构锁定哈希的 [SDK 0.30.2](https://github.com/foxglove/foxglove-sdk/releases/tag/sdk%2Fv0.30.2) 归档。上游换版时需同步复核源码、[参数和协议](https://github.com/foxglove/foxglove-sdk/blob/main/ros/src/foxglove_bridge/README.md)、名单大小写、断开释放和拒写行为。不得直接以默认参数启动原包。SHM 只描述车内 DDS 传输，调试读取仍有序列化与网络开销。
+
 ## NX 实测
 
-L4T 36.4.3、Docker 27.5.1、Compose 2.32.4。复用在 NX 构建的 Jazzy ARM64 镜像。独立容器 `a9f7e233fe0627a4e3a7a78c9360d82c95ee9db7ec8a3f84d6640eda4c6e2e41` 的启动时间为 `2026-11-19T18:26:34.514086369Z`。宿主和容器共享相同网络命名空间及网卡列表。宿主通过回环地址直接访问容器监听端口。容器交互 PTY 和可写的私有 `/dev/shm` 可用。与 `vision` 的 host 覆盖合并通过 NX 原生 Compose 校验。
+L4T 36.4.3、Docker 27.5.1、Compose 2.32.4。复用在 NX 构建的 Jazzy ARM64 镜像。独立容器 `a9f7e233fe0627a4e3a7a78c9360d82c95ee9db7ec8a3f84d6640eda4c6e2e41` 的启动时间为 `2026-11-19T18:26:34.514086369Z`。宿主和容器共享相同网络命名空间及网卡列表。宿主通过回环地址直接访问容器监听端口。容器交互 PTY 和可写的私有 `/dev/shm` 可用。当时两角色的旧 host 覆盖合并通过 NX 原生 Compose 校验。当前两份基础配置已使用 host。
 
 | 验证 | 结果 |
 | --- | --- |
@@ -127,3 +184,9 @@ L4T 36.4.3、Docker 27.5.1、Compose 2.32.4。复用在 NX 构建的 Jazzy ARM64
 | 物理插回，18:29:13 UTC | 容器用宿主当前的 `/dev/video0` 和新的 `/dev/bus/usb/001/011` 恢复深度取帧与描述符读取。3 帧均含有效深度。 |
 
 各阶段容器 ID 和启动时间一致。NX 当时没有枚举出 `ttyUSB*` 或 `ttyACM*`，因此多串口并行、串口读写和 `/dev/robot-base` 的实物测试待有设备时完成。相机验证覆盖重新打开节点，长期运行的 ROS 2 相机驱动及需 USB 总线写权限的 SDK 需分别验证。
+
+混合 DDS 在部署预检、启动及重载前检查宿主 `/dev/shm`。每个参与者按 64 MiB 传输段加 4 MiB 管理开销估算，另留 64 MiB 公共余量。默认 16 个参与者共需 1152 MiB。增加传感器、导航或监视进程时，按峰值并发数调整 `ZKXS_DDS_SHM_PARTICIPANTS`。重复启动时仅抵扣本项目 Core、Vision 进程持锁的活动段已分配空间，检测到的活动段数量超过计划时按实际数量计算。无法核实归属时按剩余空间检查。空间不足时可设置 `ZKXS_DDS_MODE=udp` 并重跑部署预检。首次更新启动脚本和预检文件需完整部署，不能仅更新源码。
+
+在宿主机用 `python3 scripts/check-dds-host.py` 分别采集启动前、并发运行中和退出后的快照。
+`fastdds_shm` 统计当前版本的共享段文件、实际分配字节和宿主剩余容量。段文件可能残留或来自其他应用，
+不能直接作为在线参与者数。每段的元数据、端口和其他应用也占空间，预检预算只覆盖估算的载荷。

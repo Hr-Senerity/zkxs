@@ -1,6 +1,8 @@
 """Exercise the real gateway and archive transfer in a local-only Jetson ROS domain."""
 
 import argparse
+import base64
+import time
 from contextlib import ExitStack, closing
 import hashlib
 import json
@@ -77,12 +79,12 @@ def gateway(cleanup, directory, letter, port):
     config.write_text(json.dumps({'zkxs_vehicle_gateway': {'ros__parameters': {
         'vehicle_id': vehicle_id, 'identity_directory': str(identity), 'port': port,
         'bind_addresses': ['127.0.0.1'], 'map_root': str(map_root),
-        'enable_map_bundle_transfer': True,
+        'enable_map_bundle_transfer': True, 'enable_map_management': letter == 'b',
     }}}))
     log = cleanup.enter_context((directory / 'gateway.log').open('w'))
     process = subprocess.Popen(['ros2', 'launch', 'zkxs_vehicle_gateway', 'gateway.launch.py',
                                 'params_file:=' + str(config)], stdout=log, stderr=subprocess.STDOUT,
-                               start_new_session=True)
+                               env=dict(os.environ, ZKXS_VEHICLE_ID=vehicle_id), start_new_session=True)
     cleanup.callback(stop, process)
     client = Client(port, pin)
     wait_https(client)
@@ -121,7 +123,57 @@ def main():
         transfer(c, c_write, 'PUT', path, 422, body[:-1] + b'X', 'MAP_BUNDLE_INVALID')
         transfer(c, c_write, 'PUT', '/maps/test_map/v2/bundle', 422, body, 'MAP_BUNDLE_INVALID')
         assert transfer(b, b_read, 'GET', path, 200) == body
-        assert b.request('GET', '/maps', 200, token=b_read)['maps'] == [dict(map_id='test_map', version='v1')]
+        preview = '/maps/test_map/v1/preview'
+        transfer(b, None, 'GET', preview, 401, code='UNAUTHORIZED')
+        transfer(a, a_read, 'GET', preview, 403, code='FORBIDDEN')
+        archived = root_b / 'test_map' / 'v1'
+        digest = hashlib.sha256((archived / 'manifest.json').read_bytes()).hexdigest()
+        row = dict(map_id='test_map', version='v1', preview_digest=digest)
+        assert b.request('GET', '/maps', 200, token=b_read)['maps'] == [row]
+        result = b.request('GET', preview, 200, token=b_read)
+        assert len(json.dumps(result)) <= 360000
+        png = base64.b64decode(result.pop('png_base64'), validate=True)
+        assert png.startswith(b'\x89PNG\r\n\x1a\n') and len(png) <= 256 * 1024
+        assert result == dict(row, vehicle_id='zkxs-bundle-b', encoding='occupancy_png8',
+                              width_px=2, height_px=2)
+        transfer(b, b_read, 'GET', preview, 429, code='QUOTA_EXCEEDED')
+        with closing(Connection(b.host, b.port, b.fingerprint)) as conn:
+            conn.request('GET', '/api/v1/map/preview', headers={'Authorization': 'Bearer ' + b_read})
+            assert conn.getresponse().status == 204  # independent live quota, no active grid
+        transfer(b, b_write, 'GET', '/maps/../v1/preview', 422, code='INVALID_ARGUMENT')
+        pgm = archived / 'map.pgm'
+        original = pgm.read_bytes()
+        pgm.write_bytes(original[:-1] + b'X')
+        time.sleep(.27)
+        transfer(b, b_read, 'GET', preview, 404, code='MAP_VERSION_NOT_FOUND')
+        pgm.unlink()
+        pgm.symlink_to(root_a / 'test_map' / 'v1' / 'map.pgm')
+        time.sleep(.27)
+        transfer(b, b_read, 'GET', preview, 404, code='MAP_VERSION_NOT_FOUND')
+        assert b.request('GET', '/maps', 200, token=b_read)['maps'] == []
+        pgm.unlink()
+        pgm.write_bytes(original)
+        manifest = archived / 'manifest.json'
+        raw = manifest.read_bytes()
+        manifest.write_bytes(b'{}')
+        assert b.request('GET', '/maps', 200, token=b_read)['maps'] == [
+            dict(map_id='test_map', version='v1')]
+        time.sleep(.27)
+        transfer(b, b_read, 'GET', preview, 404, code='MAP_VERSION_NOT_FOUND')
+        large = b'P5\n2048 2048\n255\n' + bytes([0, 205, 254, 254] * (1024 * 1024))
+        changed = json.loads(raw)
+        changed['sha256']['map.pgm'] = hashlib.sha256(large).hexdigest()
+        pgm.write_bytes(large)
+        manifest.write_text(json.dumps(changed))
+        time.sleep(.27)
+        resized = b.request('GET', preview, 200, token=b_read)
+        assert resized['preview_digest'] == hashlib.sha256(manifest.read_bytes()).hexdigest() != digest
+        assert resized['width_px'] == resized['height_px'] == 1024
+        assert len(base64.b64decode(resized['png_base64'], validate=True)) <= 256 * 1024
+        manifest.write_bytes(raw)
+        pgm.write_bytes(original)
+        print('PASS archive preview: digest, permissions, bounds, independent quota, traversal, '
+              'tampered image and symlink rejected', flush=True)
         assert c.request('GET', '/maps', 200, token=c_read)['maps'] == []
         assert not list(root_c.rglob('.saving-*')) and not list(root_b.rglob('.saving-*'))
         after = b.request('GET', '/state', 200, token=b_read)

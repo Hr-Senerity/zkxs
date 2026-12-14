@@ -72,36 +72,47 @@ def exercise_timing(client, root, args, fixture):
         return next(e['t_ms'] for e in reversed(snapshot['events'])
                     if e.get('reason') == reason and e.get('task_id') == task_id)
 
-    def short_stop(release=True):
-        fixture.set_inputs({'remote': 'on'})
+    def short_stop():
+        send(renewal, 200, body(state()['control']['revision'], **lease))
+        # The ROS action can appear before the gateway has its RUNNING view.
+        eventually(lambda: (task := state().get('active_task')) and
+                   task['task_id'] == path.split('/')[-1] and task['status'] == 'RUNNING')
+        send('/safety/estop/soft', 200, body(state()['safety']['revision'], active=True, **lease))
         started = stage('ESTOP_SHORT_STOP', path.split('/')[-1])
         observe(lambda s: s['arbiter']['state'] == 0 and s['nx_velocity']['linear_x'] == 0)
-        if release:
-            fixture.set_inputs({'remote': 'off'})
-            eventually(lambda: state()['safety']['chassis_estop_active'] is False)
+        eventually(lambda: state()['safety']['soft_continue_available'])
         return started
 
+    def reset_body():
+        task = active_task()
+        return body(state()['safety']['revision'], clear_app_soft=True, **lease,
+                    continue_task=dict(task_id=task['task_id'], execution_epoch=task['execution_epoch'],
+                                       task_revision=task['revision']))
+
     def reset():
-        send('/safety/estop/reset', 200, body(state()['safety']['revision'], **lease))
+        send(renewal, 200, body(state()['control']['revision'], **lease))
+        assert send('/safety/estop/reset', 200, reset_body())['reset_outcome'] == 'RESET_ONLY'
 
     def cancel():
+        send(renewal, 200, body(state()['control']['revision'], **lease))
         operation('cancel')
         eventually(lambda: active_task()['status'] == 'CANCELED')
 
     path = start([.5])
     first_uuid = current_goal()
     started = short_stop()
+    request = reset_body()
     keep_until(started + 2600)
-    request = body(active_task()['revision'], **lease)
     attempted = fixture.elapsed_ms() - started
-    reply = send(path + '/continue', 202, request)
+    reply = send('/safety/estop/reset', 200, request)
+    assert attempted < 3000 and reply['reset_outcome'] == 'CONTINUED', (attempted, reply['reset_outcome'])
     observed = stage('ESTOP_CONTINUED', path.split('/')[-1]) - started
     same = observe(lambda s: s['arbiter']['state'] == 3)
     assert same['goal_count'] == 1 and same['goals'][-1]['uuid'] == first_uuid
-    assert send(path + '/continue', 202, request) == reply
+    assert send('/safety/estop/reset', 200, request) == reply
     assert fixture.operate({'command': 'snapshot'})['arbiter']['lease_epoch'] == same['arbiter']['lease_epoch']
     print(f'PASS inside: request={attempted:.1f} ms, continued={observed:.1f} ms, UUID={first_uuid}, '
-          f'epoch={reply["task"]["execution_epoch"]}, replay same receipt and one grant', flush=True)
+          f'epoch={active_task()["execution_epoch"]}, replay same receipt and one grant', flush=True)
     cancel()
 
     path = start([.5, 1., 1.5])
@@ -109,11 +120,14 @@ def exercise_timing(client, root, args, fixture):
     fixture.operate({'command': 'goal', 'uuid': old, 'remaining': 2})
     eventually(lambda: (active_task().get('feedback') or {}).get('remaining_poses') == 2)
     started = short_stop()
+    keep_until(started + 2700)
+    assert state()['safety']['soft_continue_available']
     keep_until(started + 3250)
+    assert not state()['safety']['soft_continue_available']
     attempted = fixture.elapsed_ms() - started
-    rejection = operation('continue', 409)
+    rejection = operation('continue', 404)
     waiting = stage('ESTOP_WAIT_EXPLICIT_RESUME', path.split('/')[-1]) - started
-    assert rejection['error']['code'] == 'ESTOP_CONTINUE_EXPIRED'
+    assert rejection['error']['code'] == 'NOT_FOUND'
     reset()
     eventually(lambda: active_task()['resume_allowed'])
     resumed = operation('resume')['task']
@@ -126,13 +140,13 @@ def exercise_timing(client, root, args, fixture):
 
     path = start([.5])
     old = current_goal()
-    started = short_stop(release=False)
+    started = short_stop()
     fixture.operate({'command': 'goal', 'uuid': old, 'abort': True})
     ended = stage('ESTOP_WAIT_EXPLICIT_RESUME', path.split('/')[-1]) - started
-    fixture.set_inputs({'remote': 'off'})
+    eventually(lambda: not state()['safety']['soft_continue_available'])
     eventually(lambda: state()['safety']['chassis_estop_active'] is False)
     attempted = fixture.elapsed_ms() - started
-    assert operation('continue', 409)['error']['code'] == 'ESTOP_CONTINUE_EXPIRED'
+    assert operation('continue', 404)['error']['code'] == 'NOT_FOUND'
     assert ended < 3000 and attempted < 3000
     reset()
     eventually(lambda: active_task()['resume_allowed'])
@@ -148,8 +162,9 @@ def exercise_timing(client, root, args, fixture):
     before = fixture.operate({'command': 'snapshot'})
     fixture.set_inputs({'state': 'off'})
     observe(lambda s: not s['drive']['state_fresh'])
+    eventually(lambda: not state()['safety']['drive_feedback_fresh'])
     attempted = fixture.elapsed_ms() - started
-    assert operation('continue', 409)['error']['code'] == 'ESTOP_CONTINUE_UNAVAILABLE'
+    assert send('/safety/estop/reset', 409, reset_body())['error']['code'] == 'DRIVE_FEEDBACK_STALE'
     outage = fixture.operate({'command': 'snapshot'})
     assert outage['arbiter']['lease_epoch'] == before['arbiter']['lease_epoch']
     assert outage['serial']['nonzero'] == before['serial']['nonzero']
