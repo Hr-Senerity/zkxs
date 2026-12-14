@@ -3,7 +3,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -30,13 +29,10 @@ public:
   using Authorize = std::function<bool()>;
   using Complete = std::function<void(Json)>;
   using Record = std::function<void(const Json &)>;
-  using ConfirmStartup = std::function<bool(const std::string &, const Json &, Json)>;
 
-  VehicleParameters(rclcpp::Node & node, const VehicleMedia & media,
-    std::filesystem::path startup_file, Authorize can_stage, ConfirmStartup confirm_startup);
+  VehicleParameters(rclcpp::Node & node, const VehicleMedia & media);
   ~VehicleParameters();
-  std::optional<Json> view(const std::string & group) const;
-  std::optional<Json> startup_result(const std::string & group, const std::string & request) const;
+  std::optional<Json> view(const std::string & group);
   std::string submit(
     const std::string & group, const Json & request, const std::string & revision, const Json & values,
     Authorize authorize, Record record, Complete complete);
@@ -66,9 +62,7 @@ private:
     std::vector<Field> fields;
     std::uint64_t revision{1};
     Json effective = nullptr;
-    Json defaults = nullptr;
-    Json startup = nullptr;
-    bool startup_reported{false};
+    bool nav2{false};
     std::chrono::steady_clock::time_point sampled_at{};
     std::optional<Confirmation> uncertain;
     bool busy{false};
@@ -96,13 +90,9 @@ private:
   std::optional<Json> read_mola(std::string * token = nullptr);
   Json describe(const Group & group) const;
   void observe(Group & group, Json values);
-  void save_startup(const std::string & key, const Json & item);
 
   rclcpp::Node & node_;
   const VehicleMedia & media_;
-  const std::filesystem::path startup_file_;
-  const Authorize can_stage_;
-  const ConfirmStartup confirm_startup_;
   std::map<std::string, Group> groups_;
   mutable std::mutex mutex_;
   std::condition_variable_any wake_;

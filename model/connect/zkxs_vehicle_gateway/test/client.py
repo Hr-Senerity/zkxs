@@ -45,14 +45,14 @@ class Client:
 
 
 class EventStream:
-    def __init__(self, client, token, vehicle, cursor=None, first='ready'):
+    def __init__(self, client, token, vehicle, cursor=None, first='ready', path='/events'):
         self.connection = Connection(client.host, client.port, client.fingerprint)
         self.connection.connect()
         self.socket = self.connection.sock
         self.reader = self.socket.makefile('rb')
         key = base64.b64encode(os.urandom(16)).decode()
         self.socket.sendall((
-            f'GET /api/v1/events HTTP/1.1\r\nHost: {client.host}:{client.port}\r\n'
+            f'GET /api/v1{path} HTTP/1.1\r\nHost: {client.host}:{client.port}\r\n'
             'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n'
             f'Sec-WebSocket-Key: {key}\r\n\r\n').encode())
         assert self.reader.readline().split()[1] == b'101'
@@ -81,15 +81,22 @@ class EventStream:
         self.socket.sendall(b'\x81' + length + mask + payload)
 
     def receive(self):
-        head = self.reader.read(2)
-        if not head or head[0] == 0x88:
-            raise EOFError()
-        assert head[0] == 0x81 and not head[1] & 0x80
-        length = head[1]
-        if length >= 126:
-            width = 2 if length == 126 else 8
-            length = int.from_bytes(self.reader.read(width), 'big')
-        return json.loads(self.reader.read(length))
+        payload = bytearray()
+        opcode = 1
+        while True:
+            head = self.reader.read(2)
+            if len(head) != 2 or head[0] == 0x88:
+                raise EOFError()
+            assert (head[0] & 0x7f) == opcode and not head[1] & 0x80
+            length = head[1]
+            if length >= 126:
+                width = 2 if length == 126 else 8
+                length = int.from_bytes(self.reader.read(width), 'big')
+            assert len(payload) + length <= 1024 * 1024
+            payload.extend(self.reader.read(length))
+            if head[0] & 0x80:
+                return json.loads(payload)
+            opcode = 0
 
     def until(self, condition, timeout=6):
         end = time.monotonic() + timeout

@@ -121,7 +121,7 @@ try {
                 $key = $request.vehicle_id ?? $vehicles[0].vehicle_id
                 $vehicle = $vehicles | Where-Object vehicle_id -eq $key
                 if (!$vehicle) { throw 'Unexpected isolated vehicle.' }
-                $base = "docker exec -w /workspace/zkxs zkxs-dev-robot_core-1 bash -lc 'source /opt/ros/jazzy/setup.bash && source install/robot_core/setup.bash && source /tmp/zkxs-map-transfer/install/local_setup.bash && python3 model/Connect/zkxs_vehicle_gateway/test/fixture_operator.py --root $FixtureRoot/$($vehicle.slot) --terminal $terminal --host $ip --port $($vehicle.port) --op"
+                $base = "docker exec -w /workspace/zkxs zkxs-dev-robot_core-1 bash -lc 'source /opt/ros/jazzy/setup.bash && source install/robot_core/setup.bash && source /tmp/zkxs-map-transfer/install/local_setup.bash && python3 model/connect/zkxs_vehicle_gateway/test/fixture_operator.py --root $FixtureRoot/$($vehicle.slot) --terminal $terminal --host $ip --port $($vehicle.port) --op"
                 if ($request.op -eq 'pair') {
                     $result = ConvertFrom-Json (Invoke-FixtureCommand "$base pair'") -AsHashtable
                     if ($result.vehicle_id -ne $key -or $result.terminal_id -ne $terminal -or

@@ -64,6 +64,7 @@ class SelectionTest(unittest.TestCase):
 
     def test_selection(self):
         validate(self.services)
+        self.assertTrue((self.track / 'robot_core/config/function/nav2.yaml').is_file())
         self.assertEqual(vehicle_package(self.root, None), 'track_launch')
         for bad in ('', '../track', 'missing', 'demo_bringup'):
             with self.assertRaises(ValueError):
@@ -171,8 +172,8 @@ class SelectionTest(unittest.TestCase):
         from launch import LaunchContext
         from launch_ros.utilities import evaluate_parameters, normalize_parameters
         roles = {
-            'zkxs_vehicle_gateway': 'model/Connect/zkxs_vehicle_gateway',
-            'zkxs_task_executor': 'model/Connect/zkxs_task_executor',
+            'zkxs_vehicle_gateway': 'model/connect/zkxs_vehicle_gateway',
+            'zkxs_task_executor': 'model/connect/zkxs_task_executor',
             'zkxs_velocity_arbiter': 'model/control/zkxs_velocity_arbiter',
         }
         identity = dict(ZKXS_GATEWAY_IDENTITY='/tmp/sample', ZKXS_VEHICLE_ID='test-42',
@@ -205,6 +206,7 @@ class SelectionTest(unittest.TestCase):
                 self.assertIs(data[key], True)
             self.assertEqual(data['vehicle_id'], 'test-42')
         self.assertEqual(task['program_vehicle_package'], selected.name)
+        self.assertNotIn('nav2_config_file', gateway)
         self.assertTrue(task['enable_teleop'] and gateway['enable_map_bundle_transfer'])
         self.assertIs(gateway['enable_media_preview'], True)
         self.assertIs(gateway['enable_nv12_preview'], True)
@@ -218,10 +220,18 @@ class SelectionTest(unittest.TestCase):
                 self.assertIs(defaults[package]['ros__parameters'][field], False)
 
     def test_installed(self):
+        runtime = self.track / 'robot_core/config/function/nav2.yaml'
         for role in ROLES:
             share = self.root / 'install' / role / 'track_launch/share/track_launch'
             shutil.copytree(self.track, share)
             shutil.copyfile(ROOT / 'scripts/vehicle_config.py', share / 'vehicle_config.py')
+        validate(self.services, installed=True)
+        copy = self.root / 'install/robot_core/track_launch/share/track_launch' / runtime.relative_to(self.track)
+        copy.write_bytes(b'# inconsistent')
+        with self.assertRaisesRegex(ValueError, 'installed Nav2'):
+            validate(self.services, installed=True)
+        copy.unlink()
+        copy.symlink_to(runtime)
         validate(self.services, installed=True)
         installed = share / 'vision/config/capabilities.yaml'
         original = installed.read_text()
