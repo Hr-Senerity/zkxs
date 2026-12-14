@@ -395,6 +395,23 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
       {"media_profiles", media_.profiles()}}},
     {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}, {"vision", vision_json(nullptr)}};
   state_["capabilities"]["parameters"] = true;
+  // Recover outstanding receipts only. The controller always starts from nav2.yaml.
+  Json pending_nav2 = Json::object();
+  for (const auto * key : {"nav2_goal_progress", "nav2_critics"}) {
+    const auto row = store_.one(
+      "SELECT principal,id,response FROM requests WHERE intent='parameters' AND created>? "
+      "AND json_extract(response,'$.group')=? AND json_extract(response,'$.status') "
+      "IN ('PENDING_START','APPLIED') ORDER BY rowid DESC LIMIT 1",
+      {std::to_string(seconds_now() - request_window), key});
+    if (row) {
+      const auto receipt = Json::parse(row->at(2));
+      if (receipt.at("status") == "PENDING_START") {
+        pending_nav2[key] = {{"request", {{"principal", row->at(0)}, {"id", row->at(1)},
+          {"token", sha256(row->at(0) + ':' + row->at(1))}}},
+          {"values", receipt.at("pending_values")}, {"confirmed", false}};
+      }
+    }
+  }
   parameters_ = std::make_unique<VehicleParameters>(ros_, media_, directory / "p1-parameters.json", [this] {
     const auto sample = ros_.sample();
     const auto age = sample.program ? ros_.age_ms(sample.program->stamp) : std::nullopt;
@@ -416,7 +433,7 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
       RCLCPP_ERROR(ros_.get_logger(), "Could not persist the startup parameter receipt");
       return false;
     }
-  });
+  }, pending_nav2);
   tick();
 }
 

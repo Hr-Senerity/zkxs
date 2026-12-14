@@ -7,6 +7,9 @@
 #include <future>
 #include <numbers>
 #include <random>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <rclcpp/parameter_map.hpp>
 #include <yaml-cpp/yaml.h>
 
 namespace zkxs_vehicle_gateway
@@ -100,7 +103,8 @@ bool confirmed(const std::string & group, const Json & requested, const Json & a
 }
 
 VehicleParameters::VehicleParameters(rclcpp::Node & node, const VehicleMedia & media,
-  std::filesystem::path startup_file, Authorize can_stage, ConfirmStartup confirm_startup)
+  std::filesystem::path startup_file, Authorize can_stage, ConfirmStartup confirm_startup,
+  const Json & pending_nav2)
 : node_(node), media_(media), startup_file_(std::move(startup_file)), can_stage_(std::move(can_stage)),
   confirm_startup_(std::move(confirm_startup))
 {
@@ -147,24 +151,168 @@ VehicleParameters::VehicleParameters(rclcpp::Node & node, const VehicleMedia & m
     "/controller_server", {{"FollowPath.plugin", "zkxs_dwb_hot::HotDwbLocalPlanner"}});
   groups_.at("mola_gicp").defaults = {{"max_icp_iterations", 16},
     {"decimated_points_map", 10000}, {"decimated_points_icp", 3000}};
-  groups_.at("nav2_goal_progress").defaults = {{"xy_goal_tolerance", 0.15},
-    {"yaw_goal_tolerance", 0.20}, {"required_movement_radius", 0.10},
-    {"required_movement_angle", 0.50}, {"movement_time_allowance", 25.0}};
-  groups_.at("nav2_critics").defaults = {{"path_align", 24.0}, {"goal_align", 20.0},
-    {"path_dist", 24.0}, {"goal_dist", 20.0}, {"base_obstacle", 0.02}, {"obstacle_footprint", 0.02}};
+  nav2_file_ = node_.declare_parameter<std::string>("nav2_config_file", "");
+  for (const auto * key : {"nav2_goal_progress", "nav2_critics"}) {
+    auto & group = groups_.at(key);
+    group.nav2 = true;
+    if (pending_nav2.contains(key)) {group.startup = pending_nav2.at(key);}
+  }
+  refresh_nav2();
   if (std::filesystem::exists(startup_file_)) {
     std::ifstream stream(startup_file_);
     const auto saved = Json::parse(stream);
-    for (auto & [key, group] : groups_) {
-      if (!group.defaults.is_null() && saved.contains(key)) {
-        group.startup = saved.at(key);
-      }
+    if (saved.contains("mola_gicp")) {
+      groups_.at("mola_gicp").startup = saved.at("mola_gicp");
     }
   }
   worker_ = std::jthread([this](std::stop_token stop) {run(stop);});
 }
 
 VehicleParameters::~VehicleParameters() = default;
+
+namespace
+{
+std::string nav_text(const std::filesystem::path & path)
+{
+  if (std::filesystem::is_symlink(path) || !std::filesystem::is_regular_file(path)) {
+    throw std::runtime_error("Expected regular file: " + path.string());
+  }
+  std::ifstream stream(path, std::ios::binary);
+  stream.exceptions(std::ios::badbit | std::ios::failbit);
+  return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+}
+
+Json controller_params(const std::filesystem::path & path)
+{
+  auto params = Json::object();
+  const auto nodes = rclcpp::parameter_map_from_yaml_file(path, "/controller_server");
+  for (const auto & param : nodes.at("/controller_server")) {
+    params[param.get_name()] = value_of(param);
+  }
+  return params;
+}
+
+YAML::Node scalar_at(YAML::Node current, std::string name)
+{
+  while (current.IsMap()) {
+    if (auto direct = current[name]; direct && direct.IsScalar()) {return direct;}
+    const auto dot = name.find('.');
+    if (dot == std::string::npos) {break;}
+    current.reset(current[name.substr(0, dot)]);
+    name.erase(0, dot + 1);
+  }
+  throw std::runtime_error("Missing numeric YAML field " + name);
+}
+}
+
+void VehicleParameters::refresh_nav2()
+{
+  if (nav2_file_.empty()) {return;}
+  const auto factory = nav2_file_.parent_path() / "nav2.default.yaml";
+  try {
+    const auto runtime = nav_text(nav2_file_), defaults = nav_text(factory);
+    if (runtime == nav2_source_ && defaults == factory_source_) {return;}
+    const auto config = controller_params(nav2_file_), base = controller_params(factory);
+    for (const auto * key : {"nav2_goal_progress", "nav2_critics"}) {
+      auto & g = groups_.at(key);
+      for (const auto & [name, plugin] : g.required_parameters) {
+        if (config.at(name) != plugin || base.at(name) != plugin) {
+          throw std::runtime_error("Unsupported " + name);
+        }
+      }
+      Json values = Json::object(), initial = Json::object();
+      for (const auto & field : g.fields) {
+        values[field.key] = config.at(field.parameter);
+        initial[field.key] = base.at(field.parameter);
+        if (!accepts(field.schema, initial.at(field.key)) || !accepts(field.schema, values.at(field.key))) {
+          throw std::runtime_error(std::string("Invalid parameter ") + field.parameter);
+        }
+      }
+      if (g.runtime != values || g.defaults != initial) {++g.revision;}
+      g.runtime = std::move(values);
+      g.defaults = std::move(initial);
+      if (!g.startup.is_null() && g.startup.at("values") != g.runtime) {
+        g.startup = nullptr;  // A manual edit superseded a pending save.
+      }
+    }
+    nav2_source_ = runtime;
+    factory_source_ = defaults;
+  } catch (const std::exception & e) {
+    RCLCPP_ERROR_THROTTLE(node_.get_logger(), *node_.get_clock(), 10000, "Nav2 configuration: %s", e.what());
+    nav2_source_.clear();
+    factory_source_.clear();
+    for (const auto * key : {"nav2_goal_progress", "nav2_critics"}) {
+      auto & g = groups_.at(key);
+      if (!g.runtime.is_null()) {++g.revision;}
+      g.runtime = g.defaults = nullptr;
+    }
+  }
+}
+
+void VehicleParameters::write_nav2(Group & group, const Json & item)
+{
+  refresh_nav2();
+  if (group.runtime.is_null() || group.runtime != item.at("previous") ||
+    group.defaults != item.at("defaults"))
+  {
+    throw std::runtime_error("Nav2 configuration changed during apply");
+  }
+  // Patch scalar tokens only. Do not re-emit lists, comments, quoted footprints or substitutions.
+  auto source = nav2_source_;
+  const auto params = YAML::Load(source)["controller_server"]["ros__parameters"];
+  std::map<std::size_t, std::pair<std::string, std::string>, std::greater<>> edits;
+  for (const auto & field : group.fields) {
+    const auto & value = item.at("values").at(field.key);
+    if (group.runtime.at(field.key) == value) {continue;}
+    const auto scalar = scalar_at(params, field.parameter);
+    const auto pos = static_cast<std::size_t>(scalar.Mark().pos);
+    const auto old = scalar.Scalar();
+    if (old.empty() || source.compare(pos, old.size(), old) != 0) {
+      throw std::runtime_error("Expected a plain numeric scalar");
+    }
+    edits.emplace(pos, std::make_pair(old, Json(value.get<double>()).dump()));
+  }
+  if (edits.empty()) {return;}
+  for (const auto & [pos, edit] : edits) {source.replace(pos, edit.first.size(), edit.second);}
+  auto name = (nav2_file_.parent_path() / ".nav2.yaml.XXXXXX").string();
+  int fd = ::mkstemp(name.data());
+  if (fd < 0) {throw std::runtime_error("Cannot stage Nav2 file");}
+  try {
+    struct stat info{};
+    if (::stat(nav2_file_.c_str(), &info) || ::fchmod(fd, info.st_mode & 0777) ||
+      ::write(fd, source.data(), source.size()) != static_cast<ssize_t>(source.size()) || ::fsync(fd))
+    {
+      throw std::runtime_error("Cannot write Nav2 file");
+    }
+    const int closed = ::close(fd);
+    fd = -1;
+    if (closed) {throw std::runtime_error("Cannot close Nav2 file");}
+    const auto check = controller_params(name);
+    for (const auto & field : group.fields) {
+      if (check.at(field.parameter) != item.at("values").at(field.key)) {
+        throw std::runtime_error("Nav2 staged values differ from request");
+      }
+    }
+    if (nav_text(nav2_file_) != nav2_source_ ||
+      nav_text(nav2_file_.parent_path() / "nav2.default.yaml") != factory_source_)
+    {
+      throw std::runtime_error("Concurrent Nav2 edit");
+    }
+    std::filesystem::rename(name, nav2_file_);
+  } catch (...) {
+    if (fd >= 0) {::close(fd);}
+    ::unlink(name.c_str());
+    throw;
+  }
+  nav2_source_ = std::move(source);
+  group.runtime = item.at("values");
+}
+
+VehicleParameters::Json VehicleParameters::startup_values(const Group & group)
+{
+  if (group.nav2) {return group.runtime;}
+  return group.startup.is_null() ? Json(nullptr) : group.startup.at("values");
+}
 
 void VehicleParameters::add(std::string group, std::vector<Field> fields, const std::string & node,
   std::map<std::string, std::string> required_parameters)
@@ -193,20 +341,29 @@ VehicleParameters::Json VehicleParameters::describe(const Group & group) const
   const auto fresh = std::chrono::steady_clock::now() - group.sampled_at <= 3s;
   const auto live = fresh && !group.effective.is_null();
   const auto staged = !group.startup.is_null() && !group.startup.value("confirmed", false);
-  return {{"group_revision", std::to_string(group.revision)},
-    {"available", !group.uncertain && (live || (!group.defaults.is_null() && can_stage_()))},
+  const auto startup = startup_values(group);
+  const bool can_stage = !group.defaults.is_null() && can_stage_() &&
+    (!group.nav2 || (!group.getter->service_is_ready() && !group.setter->service_is_ready()));
+  Json view = {{"group_revision", std::to_string(group.revision)},
+    {"available", !group.uncertain && (!group.nav2 || !group.defaults.is_null()) &&
+      (live || can_stage)},
     {"effective_values", live ? group.effective : Json(nullptr)},
-    {"pending_values", staged ? group.startup.at("values") : Json(nullptr)},
-    {"startup_values", group.startup.is_null() ? Json(nullptr) : group.startup.at("values")}};
+    {"pending_values", staged ? startup : Json(nullptr)}, {"startup_values", startup}};
+  if (group.nav2) {
+    view["configuration_source"] = "nav2.yaml";
+    if (group.defaults.is_null()) {view["configuration_error"] = "NAV2_CONFIG_INVALID";}
+  }
+  return view;
 }
 
-std::optional<VehicleParameters::Json> VehicleParameters::view(const std::string & group) const
+std::optional<VehicleParameters::Json> VehicleParameters::view(const std::string & group)
 {
   const std::lock_guard lock(mutex_);
   const auto it = groups_.find(group);
   if (it == groups_.end()) {
     return std::nullopt;
   }
+  if (it->second.nav2) {refresh_nav2();}
   auto view = describe(it->second);
   view["default_values"] = it->second.defaults;
   view["fields"] = Json::object();
@@ -230,6 +387,7 @@ std::string VehicleParameters::submit(
     return "INVALID_ARGUMENT";
   }
   auto & group = found->second;
+  if (group.nav2) {refresh_nav2();}
   const auto baseline = describe(group);
   if (baseline["available"] != true && !group.uncertain) {
     return "NOT_READY";
@@ -243,11 +401,23 @@ std::string VehicleParameters::submit(
   if (group.busy) {
     return "PARAMETER_GROUP_BUSY";
   }
-  if (!values.is_object() || values.size() != group.fields.size()) {
+  Json startup;
+  auto target = values;
+  if (group.nav2) {
+    if (!values.is_object() || values.empty()) {return "INVALID_ARGUMENT";}
+    target = group.runtime;
+    for (const auto & [name, value] : values.items()) {
+      if (!target.contains(name)) {return "INVALID_ARGUMENT";}
+      target[name] = value.is_null() ? group.defaults.at(name) : value;
+    }
+    startup = {{"request", request}, {"values", target}, {"previous", group.runtime},
+      {"defaults", group.defaults}, {"confirmed", false}};
+  }
+  if (!target.is_object() || target.size() != group.fields.size()) {
     return "INVALID_ARGUMENT";
   }
   for (const auto & field : group.fields) {
-    if (!values.contains(field.key) || !accepts(field.schema, values[field.key])) {
+    if (!target.contains(field.key) || !accepts(field.schema, target[field.key])) {
       return "INVALID_ARGUMENT";
     }
   }
@@ -259,7 +429,8 @@ std::string VehicleParameters::submit(
   if (key == "mola_gicp" && values["decimated_points_icp"] > values["decimated_points_map"]) {
     return "INVALID_ARGUMENT";
   }
-  work_.push_back({key, request, values, baseline["effective_values"], std::move(authorize), std::move(complete)});
+  work_.push_back({key, request, target, baseline["effective_values"], std::move(authorize),
+    std::move(complete), std::move(startup)});
   try {
     record(baseline);
   } catch (...) {
@@ -272,10 +443,11 @@ std::string VehicleParameters::submit(
 }
 
 std::optional<VehicleParameters::Json> VehicleParameters::startup_result(
-  const std::string & key, const std::string & request) const
+  const std::string & key, const std::string & request)
 {
   const std::lock_guard lock(mutex_);
   const auto & group = groups_.at(key);
+  if (group.nav2) {refresh_nav2();}
   auto result = describe(group);
   if (group.startup.is_null() || group.startup.at("request").at("token") != request) {
     result["status"] = "FAILED";
@@ -283,7 +455,7 @@ std::optional<VehicleParameters::Json> VehicleParameters::startup_result(
     return result;
   }
   if (group.startup.value("confirmed", false)) {
-    result["effective_values"] = group.startup.at("values");
+    result["effective_values"] = startup_values(group);
     result["status"] = "APPLIED";
     result["error"] = nullptr;
     return result;
@@ -293,9 +465,17 @@ std::optional<VehicleParameters::Json> VehicleParameters::startup_result(
 
 void VehicleParameters::save_startup(const std::string & key, const Json & item)
 {
+  auto & group = groups_.at(key);
+  if (group.nav2) {
+    write_nav2(group, item);
+    group.startup = item;
+    group.startup_reported = false;
+    ++group.revision;
+    return;
+  }
   auto saved = Json::object();
   for (const auto & [name, group] : groups_) {
-    if (!group.startup.is_null()) {
+    if (!group.nav2 && !group.startup.is_null()) {
       saved[name] = group.startup;
     }
   }
@@ -307,7 +487,6 @@ void VehicleParameters::save_startup(const std::string & key, const Json & item)
   output << saved.dump() << '\n';
   output.close();
   std::filesystem::rename(temporary, startup_file_);
-  auto & group = groups_.at(key);
   group.startup = item;
   group.startup_reported = false;
   ++group.revision;
@@ -445,6 +624,23 @@ void VehicleParameters::observe(Group & group, Json values)
   }
 }
 
+bool VehicleParameters::rollback_nav2(
+  const Group & group, const Json & baseline, std::optional<Json> & actual)
+{
+  actual.reset();
+  try {
+    auto request = std::make_shared<Set::Request>();
+    for (const auto & field : group.fields) {
+      request->parameters.push_back(wire_value(field.parameter, field.schema, baseline.at(field.key)));
+    }
+    const auto restored = call(*group.setter, std::move(request));
+    actual = read(group);
+    return restored && restored->result.successful && actual && *actual == baseline;
+  } catch (const std::exception &) {
+    return false;
+  }
+}
+
 void VehicleParameters::apply(Work work)
 {
   auto & group = groups_.at(work.group);
@@ -478,14 +674,26 @@ void VehicleParameters::apply(Work work)
     } else {
       actual = mola ? read_mola() : read(group);
     }
-    if (!safe_camera) {
+    bool changed = false;
+    if (group.nav2) {
+      const std::lock_guard lock(mutex_);
+      refresh_nav2();
+      changed = group.runtime != work.startup.at("previous") ||
+        group.defaults != work.startup.at("defaults");
+    }
+    if (changed) {
+      fail("STALE_REVISION", "The vehicle Nav2 configuration changed after acceptance");
+    } else if (!safe_camera) {
       fail("NOT_READY", "RGB dependencies are active or could not be verified");
-    } else if (!actual && work.baseline.is_null() && can_stage_()) {
+    } else if (!actual && work.baseline.is_null() && can_stage_() &&
+      (!group.nav2 || (!group.getter->service_is_ready() && !group.setter->service_is_ready())))
+    {
       if (!work.authorize()) {
         fail("LEASE_EXPIRED", "The original lease is no longer current");
       } else {
         const std::lock_guard lock(mutex_);
-        save_startup(work.group, {{"request", work.request}, {"values", work.values}, {"confirmed", false}});
+        save_startup(work.group, group.nav2 ? work.startup :
+          Json{{"request", work.request}, {"values", work.values}, {"confirmed", false}});
         status = "PENDING_START";
       }
     } else if (!actual) {
@@ -565,7 +773,26 @@ void VehicleParameters::apply(Work work)
       if (result && !result->result.successful) {
         fail("INVALID_ARGUMENT", result->result.reason);
       } else if (result && actual && *actual == work.values) {
-        status = "APPLIED";
+        if (group.nav2) {
+          work.startup["confirmed"] = true;
+          try {
+            const std::lock_guard lock(mutex_);
+            save_startup(work.group, work.startup);
+            group.startup_reported = true;
+            status = "APPLIED";
+          } catch (const std::exception &) {
+            // Never acknowledge a live-only change as a durable save.
+            acknowledged = false;
+            if (rollback_nav2(group, work.baseline, actual)) {
+              fail("STORAGE_FAILED", "Startup write failed; previous controller values restored");
+            } else {
+              status = "UNCERTAIN";
+              fail("UPSTREAM_UNCONFIRMED", "Could not confirm rollback after startup write failed");
+            }
+          }
+        } else {
+          status = "APPLIED";
+        }
       } else {
         status = "UNCERTAIN";
         fail("UPSTREAM_UNCONFIRMED", "Parameter write or effective values could not be confirmed");
@@ -581,7 +808,8 @@ void VehicleParameters::apply(Work work)
     const std::lock_guard lock(mutex_);
     observe(group, actual.value_or(Json(nullptr)));
     if (status == "UNCERTAIN") {
-      group.uncertain = Confirmation{work.values, std::move(token), acknowledged, work.complete};
+      group.uncertain = Confirmation{work.values, std::move(token), acknowledged, work.complete,
+        std::move(work.startup), std::move(work.baseline)};
     }
     result = describe(group);
   }
@@ -614,23 +842,31 @@ void VehicleParameters::run(std::stop_token stop)
       Json startup_request;
       Json startup_result;
       {
-        const std::lock_guard lock(mutex_);
+        std::unique_lock lock(mutex_);
+        if (group.nav2 && !group.startup.is_null() && !group.startup_reported) {refresh_nav2();}
         observe(group, actual.value_or(Json(nullptr)));
         if (actual && !group.startup.is_null() && !group.startup.value("confirmed", false) &&
-          *actual == group.startup.at("values") && (key != "mola_gicp" || token == "startup"))
+          *actual == startup_values(group) && (key != "mola_gicp" || token == "startup"))
         {
           auto consumed = group.startup;
           consumed["confirmed"] = true;
           try {
-            save_startup(key, consumed);
+            if (group.nav2) {
+              group.startup = consumed;
+              ++group.revision;
+            } else {
+              save_startup(key, consumed);
+            }
           } catch (const std::exception &) {
             RCLCPP_ERROR(node_.get_logger(), "Could not persist startup confirmation for %s", key.c_str());
           }
         }
-        if (!group.startup.is_null() && group.startup.value("confirmed", false) && !group.startup_reported) {
+        if (!group.startup.is_null() && group.startup.value("confirmed", false) &&
+          !group.startup_reported && !group.defaults.is_null())
+        {
           startup_request = group.startup.at("request");
           startup_result = describe(group);
-          startup_result["effective_values"] = group.startup.at("values");
+          startup_result["effective_values"] = startup_values(group);
           startup_result["status"] = "APPLIED";
           startup_result["error"] = nullptr;
         }
@@ -639,12 +875,31 @@ void VehicleParameters::run(std::stop_token stop)
           confirmed(key, old->values, *actual) && (key != "camera_rgb" ||
           (group.camera_facts.is_object() && group.camera_facts["stream_active"] == old->values.at("enabled"))))
         {
+          bool rolled_back = false;
+          if (group.nav2) {
+            auto item = old->startup;
+            item["confirmed"] = true;
+            try {
+              save_startup(key, item);
+              group.startup_reported = true;
+            } catch (const std::exception &) {
+              // Never retry a stale file write over a subsequent manual edit.
+              group.uncertain->acknowledged = false;
+              lock.unlock();
+              rolled_back = rollback_nav2(group, old->baseline, actual);
+              lock.lock();
+              observe(group, actual.value_or(Json(nullptr)));
+              if (!rolled_back) {continue;}
+            }
+          }
           complete = std::move(group.uncertain->complete);
           group.uncertain.reset();
           ++group.revision;
           result = describe(group);
-          result["status"] = "APPLIED";
-          result["error"] = nullptr;
+          result["status"] = rolled_back ? "FAILED" : "APPLIED";
+          result["error"] = rolled_back ?
+            Json{{"code", "STORAGE_FAILED"}, {"message", "Save failed; previous controller values restored"}} :
+            Json(nullptr);
         }
       }
       if (complete) {

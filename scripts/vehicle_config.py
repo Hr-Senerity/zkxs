@@ -206,10 +206,16 @@ def validate(services, installed=False):
         for key in keys:
             if not isinstance(params, dict) or key not in params:
                 raise ValueError(f'{path}: missing {node}.ros__parameters.{key}')
-    functions = ('date_adapter', 'mola', 'mola_grid', 'mola-navigation-deskew', 'nav2')
+    functions = ('date_adapter', 'mola', 'mola_grid', 'mola-navigation-deskew', 'nav2.default')
     for name in functions:
         mapping(config / 'function' / (name + '.yaml'))
-    trees = list(behavior_trees(config / 'function/nav2.yaml', selected))
+    factory = config / 'function/nav2.default.yaml'
+    runtime = config / 'function/nav2.yaml'
+    trees = list(behavior_trees(factory, selected))
+    if runtime.is_symlink():
+        raise ValueError(f'{runtime}: runtime must be a local file')
+    if installed or runtime.exists():
+        trees = list(behavior_trees(runtime, selected))
     source_business = business_parameters(config / 'function/business.yaml')
     for name, distance in (('apriltag', 'stop'), ('qr', 'follow')):
         path = root / 'model/vision/zkxs_vision_control/config' / (name + '.yaml')
@@ -238,7 +244,7 @@ def validate(services, installed=False):
         if installed:
             assets = [role + '/' + role + '.launch.py']
             if role == 'robot_core':
-                assets += ['vehicle_config.py', 'robot_core/config/startup.yaml',
+                assets += ['vehicle_config.py', 'robot_core/config/startup.yaml', 'robot_core/config/function/nav2.yaml',
                            'robot_core/config/function/business.yaml',
                            'robot_core/config/devices/track_sdk.yaml',
                            'robot_core/config/devices/orbbec.yaml', 'robot_core/config/devices/airy.yaml']
@@ -255,8 +261,8 @@ def validate(services, installed=False):
                     path = root / path.readlink().relative_to('/workspace/zkxs')
                 if not path.is_file():
                     raise ValueError(f'Missing installed {path}')
-                if asset.endswith('/nav2.yaml') and list(behavior_trees(path, selected)) != trees:
-                    raise ValueError(f'{path}: installed behavior tree references differ from source')
+                if asset.endswith('/nav2.yaml') and not path.samefile(runtime):
+                    raise ValueError(f'{path}: use symlink-install to share the vehicle Nav2 file')
                 if asset == 'vision/config/capabilities.yaml' and vision_features(path) != ids:
                     raise ValueError(f'{path}: installed vision configuration differs from source')
                 if asset.endswith('/business.yaml'):

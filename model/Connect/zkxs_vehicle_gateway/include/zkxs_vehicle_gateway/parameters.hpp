@@ -33,10 +33,11 @@ public:
   using ConfirmStartup = std::function<bool(const std::string &, const Json &, Json)>;
 
   VehicleParameters(rclcpp::Node & node, const VehicleMedia & media,
-    std::filesystem::path startup_file, Authorize can_stage, ConfirmStartup confirm_startup);
+    std::filesystem::path startup_file, Authorize can_stage, ConfirmStartup confirm_startup,
+    const Json & pending_nav2 = Json::object());
   ~VehicleParameters();
-  std::optional<Json> view(const std::string & group) const;
-  std::optional<Json> startup_result(const std::string & group, const std::string & request) const;
+  std::optional<Json> view(const std::string & group);
+  std::optional<Json> startup_result(const std::string & group, const std::string & request);
   std::string submit(
     const std::string & group, const Json & request, const std::string & revision, const Json & values,
     Authorize authorize, Record record, Complete complete);
@@ -60,6 +61,8 @@ private:
     std::string token;
     bool acknowledged;
     Complete complete;
+    Json startup;
+    Json baseline;
   };
   struct Group
   {
@@ -67,6 +70,8 @@ private:
     std::uint64_t revision{1};
     Json effective = nullptr;
     Json defaults = nullptr;
+    bool nav2{false};
+    Json runtime = nullptr;
     Json startup = nullptr;
     bool startup_reported{false};
     std::chrono::steady_clock::time_point sampled_at{};
@@ -86,6 +91,7 @@ private:
     Json baseline;
     Authorize authorize;
     Complete complete;
+    Json startup;
   };
   void add(std::string group, std::vector<Field> fields, const std::string & node = {},
     std::map<std::string, std::string> required_parameters = {});
@@ -95,6 +101,12 @@ private:
   std::optional<Json> read_camera(Group & group, std::string * token = nullptr);
   std::optional<Json> read_mola(std::string * token = nullptr);
   Json describe(const Group & group) const;
+  static Json startup_values(const Group & group);
+  void refresh_nav2();
+  void write_nav2(Group & group, const Json & item);
+  bool rollback_nav2(const Group & group, const Json & baseline, std::optional<Json> & actual);
+  std::filesystem::path nav2_file_;
+  std::string nav2_source_, factory_source_;
   void observe(Group & group, Json values);
   void save_startup(const std::string & key, const Json & item);
 

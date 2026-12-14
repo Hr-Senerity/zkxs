@@ -1,5 +1,7 @@
 /build/
 /install/
+/model/launch/*/robot_core/config/function/nav2.yaml
+/model/launch/*/robot_core/config/function/.nav2.yaml.*
 /log/
 /docs/
 /maps/mola_grid/

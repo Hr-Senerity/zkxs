@@ -114,7 +114,7 @@ def exercise(client, identity, args, node, fixture_session, task_executor, execu
     nav = eventually(stopped)
     pending_values = nav['default_values'] | {'xy_goal_tolerance': .19}
     stage = request | dict(group=nav_group, request_id=str(uuid.uuid4()),
-                           expected_group_revision=nav['group_revision'], values=pending_values)
+                           expected_group_revision=nav['group_revision'], values={'xy_goal_tolerance': .19})
     renew()
     pending = client.request('POST', '/parameters', 202, stage, operator)
     assert pending['status'] == 'ACCEPTED'
@@ -127,7 +127,12 @@ def exercise(client, identity, args, node, fixture_session, task_executor, execu
     result = eventually(staged)
     assert result['status'] == 'PENDING_START' and result['pending_values'] == pending_values, result
     assert result['effective_values'] is None
-    assert json.loads((identity / 'p1-parameters.json').read_text())[nav_group]['values'] == pending_values
+    def saved_tolerance():
+        params = yaml.safe_load((args.directory / 'nav2.yaml').read_text())
+        return params['controller_server']['ros__parameters']['goal_checker']['xy_goal_tolerance']
+
+    assert saved_tolerance() == .19
+    assert group(nav_group)['startup_values'] == pending_values
     print('PASS fresh managed STOPPED opens staging; original UUID and durable startup file carry pending values')
 
     controller = rclpy.create_node('controller_server')
@@ -147,7 +152,7 @@ def exercise(client, identity, args, node, fixture_session, task_executor, execu
 
         started = eventually(active_values)
         live = stage | dict(request_id=str(uuid.uuid4()), expected_group_revision=started['group_revision'],
-                            values=pending_values | {'xy_goal_tolerance': .23})
+                            values={'xy_goal_tolerance': .23})
         renew()
         client.request('POST', '/parameters', 202, live, operator)
 
@@ -159,7 +164,18 @@ def exercise(client, identity, args, node, fixture_session, task_executor, execu
         assert live_result['effective_values']['xy_goal_tolerance'] == .23
         historical = client.request('GET', '/parameters?request_id=' + stage['request_id'], 200, token=operator)
         assert historical['status'] == 'APPLIED' and historical['effective_values'] == pending_values
-        assert group(nav_group)['startup_values'] == pending_values
+        saved = group(nav_group)
+        assert saved['startup_values'] == live_result['effective_values']
+        assert saved['configuration_source'] == 'nav2.yaml' and saved_tolerance() == .23
+        reset = live | dict(request_id=str(uuid.uuid4()), expected_group_revision=saved['group_revision'],
+                            values={'xy_goal_tolerance': None})
+        renew()
+        client.request('POST', '/parameters', 202, reset, operator)
+        eventually(lambda: client.request('GET', '/parameters?request_id=' + reset['request_id'], 200,
+                                          token=operator)['status'] == 'APPLIED')
+        cleared = group(nav_group)
+        assert cleared['startup_values'] == cleared['effective_values'] == nav['default_values']
+        assert saved_tolerance() == nav['default_values']['xy_goal_tolerance']
     finally:
         executor.remove_node(controller)
         controller.destroy_node()

@@ -498,6 +498,12 @@ def run(args, cleanup, stopping):
     params = {'vehicle_id': args.vehicle,
         'vehicle_name': 'Gateway validation', 'bind_addresses': list(dict.fromkeys(
             ['127.0.0.1', args.bind])), 'port': args.port, 'identity_directory': str(identity)}
+    if args.scenario == 'parameters':
+        template = (Path(__file__).resolve().parents[3] /
+                    'launch/track_launch/robot_core/config/function/nav2.default.yaml').read_bytes()
+        for filename in ('nav2.default.yaml', 'nav2.yaml'):
+            (args.directory / filename).write_bytes(template)
+        params['nav2_config_file'] = str(args.directory / 'nav2.yaml')
     if args.scenario == 'private_follow':
         params.update(enable_fleet_follow=True)
     if args.scenario in ('fleet','fleet_follow'):
