@@ -395,28 +395,7 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
       {"media_profiles", media_.profiles()}}},
     {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}, {"vision", vision_json(nullptr)}};
   state_["capabilities"]["parameters"] = true;
-  parameters_ = std::make_unique<VehicleParameters>(ros_, media_, directory / "p1-parameters.json", [this] {
-    const auto sample = ros_.sample();
-    const auto age = sample.program ? ros_.age_ms(sample.program->stamp) : std::nullopt;
-    return age && *age <= 1000 && sample.program->vehicle_id == vehicle_id &&
-           sample.program->state == "STOPPED";
-  }, [this](const std::string & group, const Json & request, Json result) {
-    const std::lock_guard lock(mutex_);
-    try {
-      const auto principal = request.at("principal").get<std::string>();
-      const auto id = request.at("id").get<std::string>();
-      result["vehicle_id"] = vehicle_id;
-      result["group"] = group;
-      result["request_id"] = id;
-      store_.execute("UPDATE requests SET status=200,response=? WHERE principal=? AND id=? "
-        "AND intent='parameters' AND json_extract(response,'$.status') IN ('PENDING_START','ACCEPTED','UNCERTAIN')",
-        {result.dump(), principal, id});
-      return true;
-    } catch (const std::exception &) {
-      RCLCPP_ERROR(ros_.get_logger(), "Could not persist the startup parameter receipt");
-      return false;
-    }
-  });
+  parameters_ = std::make_unique<VehicleParameters>(ros_, media_);
   tick();
 }
 
@@ -1025,18 +1004,6 @@ Reply Api::parameter_read(const std::string & path, const Actor & actor)
     return error("NOT_FOUND", id);
   }
   auto result = Json::parse(row->front());
-  if (result["status"] == "PENDING_START") {
-    if (auto updated = parameters_->startup_result(
-        result.at("group").get<std::string>(), sha256(actor.principal + ':' + id)))
-    {
-      (*updated)["vehicle_id"] = result.at("vehicle_id");
-      (*updated)["group"] = result.at("group");
-      (*updated)["request_id"] = id;
-      store_.execute("UPDATE requests SET status=200,response=? WHERE principal=? AND id=?",
-        {updated->dump(), actor.principal, id});
-      result = std::move(*updated);
-    }
-  }
   if (!parameter_operations_.contains({actor.principal, id}) && result["status"] == "ACCEPTED") {
     result["status"] = "UNCERTAIN";
     result["error"] = {{"code", "INTERRUPTED"}, {"message", "Gateway restarted before confirmation"}};
@@ -1079,7 +1046,7 @@ Reply Api::parameter_write(const Json & body, const Actor & actor, const std::st
       result["request_id"] = id;
     };
   const auto failure = parameters_->submit(
-    group, {{"token", sha256(actor.principal + ':' + id)}, {"principal", actor.principal}, {"id", id}},
+    group, {{"token", sha256(actor.principal + ':' + id)}},
     group_revision, body.at("values"),
     [this, actor, body] {
       const std::lock_guard lock(mutex_);
@@ -2231,7 +2198,7 @@ Reply Api::map_preview(const Actor & actor, std::string_view etag)
   return {200,std::move(data),tag};
 }
 
-Json Api::open_media(Stream & stream, const Json & object)
+Json Api::open_media(Stream & stream, const Json & object, bool map)
 {
   std::lock_guard lock(mutex_);
   try {
@@ -2247,18 +2214,43 @@ Json Api::open_media(Stream & stream, const Json & object)
     stream.token_hash = sha256(access);
     stream.unpair_generation = unpair_generation_;
     auto actor = authenticate(stream.token_hash);
-    if (!actor || media_.profiles().empty()) {
+    if (!actor || (map ? !maps_.enabled() : media_.profiles().empty())) {
       return error(actor ? "FORBIDDEN" : "UNAUTHORIZED").body;
     }
-    if (media_peers_.size() >= 2 || media_peers_.contains(actor->principal)) {
+    auto & peers = map ? map_peers_ : media_peers_;
+    if (peers.size() >= 2 || peers.contains(actor->principal)) {
       return error("QUOTA_EXCEEDED").body;
     }
-    media_peers_.emplace(actor->principal,true);
-    stream.media_principal = actor->principal;
+    peers.emplace(actor->principal,true);
+    (map ? stream.map_principal : stream.media_principal) = actor->principal;
     return {{"type","ready"},{"vehicle_id",vehicle_id},{"epoch",epoch_}};
   } catch (const std::exception &) {
     return error("UNAUTHORIZED").body;
   }
+}
+
+Api::MapFrame Api::prepare_map(const std::string & after_revision)
+{
+  auto data = maps_.preview(after_revision, true);
+  if (data.is_null()) {return {};}
+  if (data.is_boolean()) {return {after_revision, {}};}
+  auto revision = data.at("grid_revision").get<std::string>();
+  data["vehicle_id"] = vehicle_id;
+  Json frame{{"type", "map"}, {"vehicle_id", vehicle_id}, {"data", std::move(data)}};
+  return {std::move(revision), frame.dump()};
+}
+
+bool Api::allow_map(const Stream & stream, std::size_t bytes)
+{
+  std::lock_guard lock(mutex_);
+  return authenticate(stream.token_hash) && consume_media(stream.map_principal, bytes);
+}
+
+void Api::close_map(Stream & stream)
+{
+  std::lock_guard lock(mutex_);
+  map_peers_.erase(stream.map_principal);
+  stream.map_principal.clear();
 }
 
 Json Api::media_command(Stream & stream, const Json & object)
@@ -2656,8 +2648,9 @@ void Api::reconcile()
     replace["capabilities"] = std::move(changed_capabilities);
   }
   const char * chassis = "UNKNOWN";
-  if (drive_fresh && sample.drive->board_feedback && sample.drive->board_online &&
-    sample.drive->state_fresh && sample.drive->chassis_fault_valid)
+  const bool board_live = drive_fresh && sample.drive->board_feedback &&
+    sample.drive->board_online && sample.drive->state_fresh;
+  if (board_live && sample.drive->chassis_fault_valid)
   {
     chassis = sample.drive->chassis_fault ? "FAULT" : "ONLINE";
   }
@@ -2704,7 +2697,8 @@ void Api::reconcile()
     {"localization", ready ? "READY" : "UNAVAILABLE"},
     {"drive", !safe_fresh ? "UNKNOWN" : sample.drive->healthy ? "READY" : "DEGRADED"},
     {"lidar", sample.lidar}, {"lidar_detail", sample.lidar_detail},
-    {"chassis", chassis}, {"battery_pct", nullptr}});
+    {"chassis", chassis},
+    {"battery_pct", board_live && sample.battery_pct ? Json(*sample.battery_pct) : Json(nullptr)}});
   if (!pose_.is_null() && (binding_changed_ ||
     (replace.contains("localization") && !ready)))
   {
