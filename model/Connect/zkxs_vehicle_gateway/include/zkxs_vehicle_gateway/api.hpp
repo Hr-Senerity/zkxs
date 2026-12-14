@@ -50,6 +50,11 @@ public:
     {
       std::string id;
       std::uint64_t last{}, sequence{};
+      std::size_t profile{};
+      std::uint64_t encoder{}, au_seq{};
+      bool recognition{}, waiting_idr{true};
+      std::chrono::steady_clock::time_point seen;
+      std::deque<Json> sent;
     };
     std::string token_hash;
     std::string epoch;
@@ -64,7 +69,7 @@ public:
   Json open(Stream & stream, const Json & object);
   Json open_media(Stream & stream, const Json & object);
   Json media_command(Stream & stream, const Json & object);
-  std::string media_frame(Stream & stream);
+  std::string media_frame(Stream & stream, bool & text);
   void close_media(Stream & stream);
   std::vector<Json> events(Stream & stream);
   bool valid(const Stream & stream);
@@ -143,14 +148,15 @@ private:
   Reply fleet_grid_read(const std::string & path, std::string_view etag, bool reference_only = false);
   Json fleet_store_grid(const std::string & id, const Json & grid);
   const Json * fleet_grid(const Json & reference) const;
-  bool fleet_context_matches(const Json & context, const Json & binding) const;
+  bool fleet_context_matches(const Actor & actor, const Json & context, const Json & binding,
+    bool allow_private_follow = false) const;
   Reply fleet_follow_write(std::unique_lock<std::mutex> & lock, const std::string & path,
     const Json & body, const Actor & actor, const std::string & id, const std::string & digest,
     const std::optional<Store::Row> & prior);
   Reply transfer_bundle(std::string_view method, std::string_view target,
     std::string_view authorization, std::string_view body);
   void sync_job();
-  bool consume_media(const std::string & principal, std::size_t bytes);
+  bool consume_media(const std::string & principal, std::size_t bytes, bool video = false);
   Reply reset_write(std::unique_lock<std::mutex> & lock, const Json & body, const Actor & actor,
     const std::string & id, const std::string & digest, std::uint64_t expected,
     const std::optional<Store::Row> & prior, bool soft);
@@ -181,7 +187,7 @@ private:
   const std::vector<std::string> fleet_readers_;
   Json fleet_view_;
   std::unordered_map<std::string, std::deque<Json>> fleet_grids_;
-  std::string fleet_digest_;
+  std::string fleet_digest_, fleet_control_terminal_;
   std::uint64_t fleet_leader_{}, fleet_revision_{};
   Clock::time_point fleet_seen_{};
   std::mutex mutex_, writes_;
@@ -189,6 +195,12 @@ private:
   std::optional<RosAdapter::Binding> binding_;
   std::uint64_t control_revision_{}, lease_epoch_{}, safety_revision_{};
   std::uint64_t safety_generation_{};
+  struct SoftWindow {
+    Clock::time_point until;
+    std::uint64_t lease_epoch, control_revision, execution_epoch;
+    std::string task_id;
+  };
+  std::optional<SoftWindow> soft_window_;
   std::uint64_t revision_{}, pose_seq_{}, speed_seq_{};
   std::uint64_t unpair_generation_{};
   std::string epoch_;
@@ -201,9 +213,10 @@ private:
   bool binding_changed_{false};
   struct Budget
   {
-    Clock::time_point since{}, map_request{};
-    std::size_t bytes{};
+    Clock::time_point since{}, map_request{}, archive_request{};
+    double bytes{};
   };
+  std::mutex archive_encoder_;
   Budget vehicle_budget_;
   std::unordered_map<std::string,Budget> budgets_;
   std::unordered_map<std::string,bool> media_peers_;

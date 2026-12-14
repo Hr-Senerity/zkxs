@@ -1,4 +1,0 @@
-*.sh text eol=lf
-*.service text eol=lf
-*.timer text eol=lf
-*.patch text eol=lf whitespace=-blank-at-eol

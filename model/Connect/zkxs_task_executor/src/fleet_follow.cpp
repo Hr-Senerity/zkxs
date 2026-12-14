@@ -128,6 +128,12 @@ void TaskExecutor::fleet_request(const Fleet::Request & req, Fleet::Response & o
     return;
   }
   auto & ref = *fleet_reference_;
+  if (ref.last.lease_id != req.lease_id || ref.last.lease_epoch != req.lease_epoch ||
+    ref.last.principal != req.principal)
+  {
+    out.error_code = "LEASE_EXPIRED";
+    return;
+  }
   if (req.fleet_session_id != ref.last.fleet_session_id || req.leader_epoch != ref.last.leader_epoch ||
     req.reference_version != ref.last.reference_version ||
     req.registration_revision != ref.last.registration_revision || task().binding != req.binding)
@@ -161,12 +167,6 @@ void TaskExecutor::fleet_request(const Fleet::Request & req, Fleet::Response & o
     (task().status != Task::ACCEPTED && task().status != Task::RUNNING))
   {
     out.error_code = "NOT_READY";
-    return;
-  }
-  if (ref.last.lease_id != req.lease_id || ref.last.lease_epoch != req.lease_epoch ||
-    ref.last.principal != req.principal)
-  {
-    out.error_code = "LEASE_EXPIRED";
     return;
   }
   if (lease_->message.revision != req.expected_revision) {

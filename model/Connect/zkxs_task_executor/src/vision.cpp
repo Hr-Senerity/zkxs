@@ -74,7 +74,8 @@ const char * TaskExecutor::vision_safety_error() const
   }
   if (!fresh(drive_, drive_timeout_) || !drive_->message.healthy ||
     (drive_->message.board_feedback &&
-    (!drive_->message.state_fresh || !drive_->message.mode_valid || !drive_->message.automatic_mode)) ||
+    (!drive_->message.board_online || drive_->message.parking_mode || !drive_->message.state_fresh ||
+      !drive_->message.mode_valid || !drive_->message.automatic_mode)) ||
     !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh || !arbiter_->message.drive_healthy)
   {
     return "DRIVE_UNAVAILABLE";

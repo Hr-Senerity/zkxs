@@ -35,8 +35,12 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "source/source.hpp"
 
+#include <atomic>
+#include <stdexcept>
+
 #include <rs_driver/api/lidar_driver.hpp>
 #include <rs_driver/utility/sync_queue.hpp>
+#include <rs_driver/utility/event_queue.hpp>
 
 namespace robosense
 {
@@ -65,21 +69,20 @@ protected:
 
   std::shared_ptr<lidar::LidarDriver<LidarPointCloudMsg>> driver_ptr_;
   SyncQueue<std::shared_ptr<LidarPointCloudMsg>> free_point_cloud_queue_;
-  SyncQueue<std::shared_ptr<LidarPointCloudMsg>> point_cloud_queue_;
+  EventQueue<std::shared_ptr<LidarPointCloudMsg>> point_cloud_queue_;
 #ifdef ENABLE_IMU_DATA_PARSE
   std::shared_ptr<ImuData> getImuData(void);
   void putImuData(const std::shared_ptr<ImuData>& msg);
   void processImuData();
   SyncQueue<std::shared_ptr<ImuData>> free_imu_data_queue_;
-  SyncQueue<std::shared_ptr<ImuData>> imu_data_queue_;
+  EventQueue<std::shared_ptr<ImuData>> imu_data_queue_;
   std::thread imu_data_process_thread_;
 #endif
   std::thread point_cloud_process_thread_;
-  bool to_exit_process_;
 };
 
 SourceDriver::SourceDriver(SourceType src_type)
-  : Source(src_type), to_exit_process_(false)
+  : Source(src_type)
 {
 }
 
@@ -167,7 +170,7 @@ inline void SourceDriver::init(const YAML::Node& config)
   if (!driver_ptr_->init(driver_param))
   {
     RS_ERROR << "Driver Initialize Error...." << RS_REND;
-    exit(-1);
+    throw std::runtime_error("RSLidar driver initialization failed");
   }
 }
 
@@ -183,10 +186,26 @@ inline SourceDriver::~SourceDriver()
 
 inline void SourceDriver::stop()
 {
-  driver_ptr_->stop();
+  if (driver_ptr_)
+  {
+    driver_ptr_->stop();
+  }
 
-  to_exit_process_ = true;
-  point_cloud_process_thread_.join();
+  // 管理器关停和析构都可能调用 stop，每个已启动的消费线程只等待一次。
+  point_cloud_queue_.close();
+#ifdef ENABLE_IMU_DATA_PARSE
+  imu_data_queue_.close();
+#endif
+  if (point_cloud_process_thread_.joinable())
+  {
+    point_cloud_process_thread_.join();
+  }
+#ifdef ENABLE_IMU_DATA_PARSE
+  if (imu_data_process_thread_.joinable())
+  {
+    imu_data_process_thread_.join();
+  }
+#endif
 }
 
 inline std::shared_ptr<LidarPointCloudMsg> SourceDriver::getPointCloud(void)
@@ -237,13 +256,9 @@ void SourceDriver::putImuData(const std::shared_ptr<ImuData>& msg)
 
 void SourceDriver::processImuData()
 {
-  while (!to_exit_process_)
+  std::shared_ptr<ImuData> msg;
+  while (imu_data_queue_.waitPop(msg))
   {
-    std::shared_ptr<ImuData> msg = imu_data_queue_.popWait(100);
-    if (msg.get() == NULL)
-    {
-      continue;
-    }
     sendImuData(msg);
 
     free_imu_data_queue_.push(msg);
@@ -252,13 +267,9 @@ void SourceDriver::processImuData()
 #endif
 void SourceDriver::processPointCloud()
 {
-  while (!to_exit_process_)
+  std::shared_ptr<LidarPointCloudMsg> msg;
+  while (point_cloud_queue_.waitPop(msg))
   {
-    std::shared_ptr<LidarPointCloudMsg> msg = point_cloud_queue_.popWait(1000);
-    if (msg.get() == NULL)
-    {
-      continue;
-    }
     causal_trace::emit("driver_cloud_dequeued",msg->timestamp);
     sendPointCloud(msg);
     

@@ -139,6 +139,7 @@ if(rclcpp_FOUND)
   include_directories(${rclcpp_INCLUDE_DIRS})
 
   find_package(ament_cmake REQUIRED)
+  find_package(rclcpp_components REQUIRED)
   find_package(sensor_msgs REQUIRED)
   find_package(rslidar_msg REQUIRED)
   find_package(std_msgs REQUIRED)                      
@@ -194,15 +195,29 @@ if(rclcpp_FOUND)
     sensor_msgs 
     rslidar_msg)
 
+  add_library(rslidar_sdk_component SHARED
+    node/rslidar_sdk_component.cpp
+    src/manager/node_manager.cpp)
+  target_link_libraries(rslidar_sdk_component ${YAML_CPP_LIBRARIES} ${rs_driver_LIBRARIES})
+  ament_target_dependencies(rslidar_sdk_component
+    rclcpp rclcpp_components rslidar_msg sensor_msgs std_msgs)
+  rclcpp_components_register_nodes(rslidar_sdk_component "robosense::lidar::RslidarSdkComponent")
+  install(TARGETS rslidar_sdk_component LIBRARY DESTINATION lib)
+
   install(TARGETS
     rslidar_sdk_node
     DESTINATION lib/${PROJECT_NAME})
 
-  install(FILES launch/start.py DESTINATION share/${PROJECT_NAME}/launch)
+  install(FILES launch/start.py launch/lidar_drive.launch.py DESTINATION share/${PROJECT_NAME}/launch)
   install(DIRECTORY config rviz DESTINATION share/${PROJECT_NAME})
   install(FILES LICENSE DESTINATION share/${PROJECT_NAME})
   install(FILES src/rs_driver/LICENSE DESTINATION share/${PROJECT_NAME}
           RENAME LICENSE.rs_driver)
+
+  if(BUILD_TESTING)
+    find_package(ament_cmake_gtest REQUIRED)
+    ament_add_gtest(test_event_queue test/test_event_queue.cpp TIMEOUT 30)
+  endif()
 
   ament_package()
 

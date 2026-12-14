@@ -1,6 +1,8 @@
 #include "zkxs_dwb_hot/hot_checkers.hpp"
 
 #include <cmath>
+#include <map>
+#include <mutex>
 #include <numbers>
 #include <stdexcept>
 #include <pluginlib/class_list_macros.hpp>
@@ -47,9 +49,30 @@ Handle::SharedPtr validate(const rclcpp_lifecycle::LifecycleNode::SharedPtr & no
 }
 }
 
+std::shared_ptr<std::atomic_bool> maneuverGate(
+  const std::shared_ptr<nav2_costmap_2d::Costmap2DROS> & costmap)
+{
+  using Key = std::weak_ptr<nav2_costmap_2d::Costmap2DROS>;
+  static std::map<Key, std::weak_ptr<std::atomic_bool>, std::owner_less<Key>> gates;
+  static std::mutex mutex;
+  const std::lock_guard<std::mutex> lock(mutex);
+  if (!costmap) {
+    return std::make_shared<std::atomic_bool>(false);
+  }
+  std::erase_if(gates, [](const auto & item) {return item.first.expired() || item.second.expired();});
+  auto & weak = gates[costmap];
+  if (auto gate = weak.lock()) {
+    return gate;
+  }
+  auto gate = std::make_shared<std::atomic_bool>(false);
+  weak = gate;
+  return gate;
+}
+
 void HotGoalChecker::initialize(const rclcpp_lifecycle::LifecycleNode::WeakPtr & parent,
   const std::string & name, std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap)
 {
+  maneuver_gate_ = maneuverGate(costmap);
   SimpleGoalChecker::initialize(parent, name, std::move(costmap));
   node_ = parent;
   keys_ = {name + ".xy_goal_tolerance", name + ".yaw_goal_tolerance",
@@ -75,6 +98,9 @@ void HotGoalChecker::update()
 bool HotGoalChecker::isGoalReached(const geometry_msgs::msg::Pose & query,
   const geometry_msgs::msg::Pose & goal, const geometry_msgs::msg::Twist & velocity)
 {
+  if (maneuver_gate_->load()) {
+    return false;
+  }
   update();
   return SimpleGoalChecker::isGoalReached(query, goal, velocity);
 }

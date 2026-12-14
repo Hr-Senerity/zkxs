@@ -34,6 +34,7 @@ public:
   };
   ArchiveEvidence archive_evidence(const RosAdapter::Binding & binding) const;
   Json list() const;
+  Json archived_preview(const std::string & id, const std::string & version) const;
   Json preview();
   std::shared_ptr<Begin::Response> start(const Begin::Request & request);
   bool ready() const;

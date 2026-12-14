@@ -182,10 +182,6 @@ struct MapCoordinator::Impl
     }
     pose_sub = ros.create_subscription<Odom>("/state_estimation/pose", rclcpp::SensorDataQoS(),
       [this](Odom::ConstSharedPtr value) {std::lock_guard lock(mutex); pose = std::move(value);});
-    drive_sub = ros.create_subscription<Drive>("/control/drive_safety", rclcpp::QoS(10).reliable(),
-      [this](Drive::ConstSharedPtr value) {std::lock_guard lock(mutex); drive = std::move(value);});
-    arbiter_sub = ros.create_subscription<Arbiter>("/control/arbiter_status", rclcpp::QoS(10).reliable(),
-      [this](Arbiter::ConstSharedPtr value) {std::lock_guard lock(mutex); arbiter = std::move(value);});
     ready_pub = ros.create_publisher<msg::Readiness>("/task_executor/readiness", 1);
     view_pub = ros.create_publisher<msg::MapView>(
       "/task_executor/map_view", rclcpp::QoS(1).reliable().transient_local());
@@ -575,8 +571,6 @@ struct MapCoordinator::Impl
   Drive::ConstSharedPtr drive;
   Arbiter::ConstSharedPtr arbiter;
   rclcpp::Subscription<Odom>::SharedPtr pose_sub;
-  rclcpp::Subscription<Drive>::SharedPtr drive_sub;
-  rclcpp::Subscription<Arbiter>::SharedPtr arbiter_sub;
   rclcpp::Publisher<msg::Readiness>::SharedPtr ready_pub;
   rclcpp::Publisher<msg::MapView>::SharedPtr view_pub;
   std::shared_ptr<tf2_ros::Buffer> tf;
@@ -596,6 +590,18 @@ struct MapCoordinator::Impl
 
 MapCoordinator::MapCoordinator(rclcpp::Node & node) : impl_(std::make_unique<Impl>(node)) {}
 MapCoordinator::~MapCoordinator() = default;
+
+void MapCoordinator::observe_arbiter(Arbiter::ConstSharedPtr value)
+{
+  std::lock_guard lock(impl_->mutex);
+  impl_->arbiter = std::move(value);
+}
+
+void MapCoordinator::observe_drive(Drive::ConstSharedPtr value)
+{
+  std::lock_guard lock(impl_->mutex);
+  impl_->drive = std::move(value);
+}
 
 bool MapCoordinator::busy() const
 {

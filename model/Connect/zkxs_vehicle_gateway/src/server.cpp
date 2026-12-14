@@ -114,7 +114,8 @@ struct Wss : std::enable_shared_from_this<Wss>
 
   void schedule()
   {
-    timer.expires_after(80ms);
+    timer.expires_after(media && (!cursor.media_subscriptions[0].id.empty() ||
+      !cursor.media_subscriptions[2].id.empty()) ? 8ms : (media && !cursor.media_subscriptions[1].id.empty() ? 20ms : 80ms));
     timer.async_wait([self = shared_from_this()](Error error) {
         if (!error) {
           self->tick();
@@ -146,9 +147,10 @@ struct Wss : std::enable_shared_from_this<Wss>
         enqueue(std::move(heartbeat));
       }
       if (media && queue.empty()) {
-        auto frame = api.media_frame(cursor);
+        bool text = false;
+        auto frame = api.media_frame(cursor, text);
         if (!frame.empty()) {
-          queue.emplace_back(std::move(frame), false);
+          queue.emplace_back(std::move(frame), text);
           write();
         }
       } else if (!media && queue.size() <= 32) {

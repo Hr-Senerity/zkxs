@@ -352,6 +352,7 @@ std::optional<VehicleParameters::Json> VehicleParameters::read_camera(Group & gr
   Json facts = nullptr;
   Json data = Json::object();
   if (camera_write_->service_is_ready()) {
+    const auto reader = media_.live_reader();
     const auto response = call(*camera_read_, std::make_shared<CameraRead::Request>());
     if (response && response->success) {
       data = Json::parse(response->data);
@@ -368,30 +369,34 @@ std::optional<VehicleParameters::Json> VehicleParameters::read_camera(Group & gr
         (*effective)["gain"] = nullptr;
       }
       std::size_t other_subscriptions = 0;
-      const auto preview_topic = media_.active_rgb_preview_topic();
+      facts["nv12_readers"] = data.contains("nv12_readers") ? data.at("nv12_readers") : Json(0);
+      const auto & dependencies = facts.at("driver_dependencies");
+      const bool independent = dependencies.is_object() &&
+        dependencies.contains("depth_registration") && dependencies.at("depth_registration") == false &&
+        dependencies.contains("colored_point_cloud") && dependencies.at("colored_point_cloud") == false &&
+        dependencies.contains("d2c_viewer") && dependencies.at("d2c_viewer") == false;
+      // A live encoder proves a recent claim from this pool. Require the
+      // same instance across the service read and a unique local graph owner.
+      bool own_notice = false;
       for (const auto & [topic, types] : node_.get_topic_names_and_types()) {
         (void)types;
         if (topic.starts_with("/camera/color/")) {
-          std::size_t owned = 0;
-          for (const auto & subscriber : node_.get_subscriptions_info_by_topic(topic)) {
-            if (topic == preview_topic && subscriber.node_name() == node_.get_name() &&
-              subscriber.node_namespace() == node_.get_namespace() &&
-              subscriber.topic_type() == "sensor_msgs/msg/Image")
-            {
-              ++owned;
-            } else {
-              ++other_subscriptions;
-            }
-          }
-          // Jazzy does not expose a subscription's own RMW GID. If the expected gateway
-          // endpoint is duplicated, do not classify either endpoint as preview-only.
-          if (owned > 1) {
-            other_subscriptions += owned;
-          }
+          const auto subs = node_.get_subscriptions_info_by_topic(topic);
+          other_subscriptions += subs.size();
+          own_notice |= topic == "/camera/color/nv12/frame" && subs.size() == 1 &&
+            subs.front().node_name() == node_.get_name() &&
+            subs.front().node_namespace() == node_.get_namespace();
         }
       }
+      const bool own = reader && own_notice && other_subscriptions == 1 &&
+        facts["nv12_readers"] == 1 && data.at("stream_active") == true &&
+        std::ranges::count(node_.get_node_names(), std::string(node_.get_fully_qualified_name())) == 1 &&
+        reader == media_.live_reader();
+      facts["gateway_nv12_reader"] = own;
+      if (own) {--other_subscriptions;}
       facts["downstream_non_preview_subscriptions"] = other_subscriptions;
-      facts["preview_only"] = other_subscriptions != 0 ? Json(false) : facts["driver_preview_only"];
+      facts["preview_only"] = independent && !other_subscriptions &&
+        (own || (facts["nv12_readers"] == 0 && facts["driver_preview_only"] == true));
     }
   }
   const std::lock_guard lock(mutex_);
@@ -454,9 +459,28 @@ void VehicleParameters::apply(Work work)
   const auto fail = [&](const char * code, const std::string & message) {
       error = {{"code", code}, {"message", message}};
     };
+  bool safe_camera = !camera;
   try {
-    actual = camera ? read_camera(group) : mola ? read_mola() : read(group);
-    if (!actual && work.baseline.is_null() && can_stage_()) {
+    if (camera) {
+      media_.pause_video(true);
+      // Give DDS graph and the producer time to observe the disconnect.
+      for (int i = 0; i < 8; ++i) {
+        actual = read_camera(group);
+        {
+          std::lock_guard guard(mutex_);
+          safe_camera = actual && group.camera_facts.is_object() &&
+            group.camera_facts.at("preview_only") == true &&
+            group.camera_facts.at("nv12_readers") == 0;
+        }
+        if (safe_camera) {break;}
+        std::this_thread::sleep_for(50ms);
+      }
+    } else {
+      actual = mola ? read_mola() : read(group);
+    }
+    if (!safe_camera) {
+      fail("NOT_READY", "RGB dependencies are active or could not be verified");
+    } else if (!actual && work.baseline.is_null() && can_stage_()) {
       if (!work.authorize()) {
         fail("LEASE_EXPIRED", "The original lease is no longer current");
       } else {
@@ -551,6 +575,7 @@ void VehicleParameters::apply(Work work)
     status = sent ? "UNCERTAIN" : "FAILED";
     fail("UPSTREAM_FAILED", "Parameter operation failed in the target dependency");
   }
+  if (camera) {media_.pause_video(false);}
   Json result;
   {
     const std::lock_guard lock(mutex_);

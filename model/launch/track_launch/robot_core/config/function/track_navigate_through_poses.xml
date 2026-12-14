@@ -1,0 +1,52 @@
+<root BTCPP_format="4" main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="1" name="NavigateWithRearRecovery">
+      <RecoveryNode number_of_retries="1" name="ReplanBeforeRetreat">
+        <PipelineSequence name="Navigate">
+          <Script code="compute_path_error_code:=0; follow_path_error_code:=0"/>
+          <ControllerSelector selected_controller="{selected_controller}" default_controller="FollowPath" topic_name="controller_selector"/>
+          <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
+          <RateController hz="1.0">
+            <ReactiveSequence>
+              <RemovePassedGoals input_goals="{goals}" output_goals="{goals}" radius="0.7"/>
+              <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}" _onSuccess="backup_error_code:=0"/>
+            </ReactiveSequence>
+          </RateController>
+          <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
+        </PipelineSequence>
+        <ReactiveFallback name="WaitForFreshObstacleObservations">
+          <GoalUpdated/>
+          <Sequence>
+            <!-- After a blocked retreat, spend the outer retry on one fresh plan. -->
+            <Inverter>
+              <AreErrorCodesPresent error_code="{backup_error_code}" error_codes_to_check="714"/>
+            </Inverter>
+            <Fallback>
+              <AreErrorCodesPresent error_code="{compute_path_error_code}" error_codes_to_check="305;306;308"/>
+              <AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="104;105;106"/>
+            </Fallback>
+            <Wait wait_duration="0.65"/>
+          </Sequence>
+        </ReactiveFallback>
+      </RecoveryNode>
+      <ReactiveFallback name="RetreatOnlyIfReplanIsBlocked">
+        <GoalUpdated _onSuccess="backup_error_code:=0"/>
+        <Sequence name="RetreatWhenBlocked">
+          <Fallback>
+            <AreErrorCodesPresent error_code="{compute_path_error_code}" error_codes_to_check="305;308"/>
+            <AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="104;105;106"/>
+          </Fallback>
+          <!-- Preserve the reason the guarded recovery failed if it cannot back up. -->
+          <Script code="compute_path_error_code:=0; follow_path_error_code:=0"/>
+          <Fallback name="RetreatOrWaitForClearance">
+            <BackUp backup_dist="0.18" backup_speed="0.06" time_allowance="5.0" error_code_id="{backup_error_code}"/>
+            <Sequence>
+              <AreErrorCodesPresent error_code="{backup_error_code}" error_codes_to_check="714"/>
+              <Wait wait_duration="1.25"/>
+            </Sequence>
+          </Fallback>
+        </Sequence>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

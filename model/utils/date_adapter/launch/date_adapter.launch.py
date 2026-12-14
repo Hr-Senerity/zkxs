@@ -1,4 +1,6 @@
 from launch import LaunchDescription
+from launch.actions import OpaqueFunction
+from zkxs_device_launch import claim
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, OrSubstitution, PathJoinSubstitution
@@ -44,6 +46,9 @@ def generate_launch_description():
             'enable_deskew', default_value='false', choices=boolean_choices,
             description='Enable deskew in the point cloud node and start it if needed.',
         ),
+        OpaqueFunction(function=claim, args=['airy_imu_adapter'], condition=IfCondition(enable_imu)),
+        OpaqueFunction(function=claim, args=['pointcloud_filter'],
+                       condition=IfCondition(OrSubstitution(start_filter, enable_deskew))),
         Node(
             package='date_adapter', executable='airy_imu_adapter_buffered',
             name='airy_imu_adapter', parameters=[params_file],
