@@ -35,7 +35,9 @@ public:
   ArchiveEvidence archive_evidence(const RosAdapter::Binding & binding) const;
   Json list() const;
   Json archived_preview(const std::string & id, const std::string & version) const;
-  Json preview();
+  Json preview(std::string_view after_revision = {}, bool rate_limit = false);
+  // Changes across an ownership or availability boundary, including same-map reloads.
+  std::uint64_t preview_generation() const;
   std::shared_ptr<Begin::Response> start(const Begin::Request & request);
   bool ready() const;
   Json job() const;

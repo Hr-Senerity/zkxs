@@ -209,7 +209,8 @@ def validate(services, installed=False):
     functions = ('date_adapter', 'mola', 'mola_grid', 'mola-navigation-deskew', 'nav2')
     for name in functions:
         mapping(config / 'function' / (name + '.yaml'))
-    trees = list(behavior_trees(config / 'function/nav2.yaml', selected))
+    nav2 = config / 'function/nav2.yaml'
+    trees = list(behavior_trees(nav2, selected))
     source_business = business_parameters(config / 'function/business.yaml')
     for name, distance in (('apriltag', 'stop'), ('qr', 'follow')):
         path = root / 'model/vision/zkxs_vision_control/config' / (name + '.yaml')
@@ -238,7 +239,7 @@ def validate(services, installed=False):
         if installed:
             assets = [role + '/' + role + '.launch.py']
             if role == 'robot_core':
-                assets += ['vehicle_config.py', 'robot_core/config/startup.yaml',
+                assets += ['vehicle_config.py', 'robot_core/config/startup.yaml', 'robot_core/config/function/nav2.yaml',
                            'robot_core/config/function/business.yaml',
                            'robot_core/config/devices/track_sdk.yaml',
                            'robot_core/config/devices/orbbec.yaml', 'robot_core/config/devices/airy.yaml']
@@ -255,8 +256,8 @@ def validate(services, installed=False):
                     path = root / path.readlink().relative_to('/workspace/zkxs')
                 if not path.is_file():
                     raise ValueError(f'Missing installed {path}')
-                if asset.endswith('/nav2.yaml') and list(behavior_trees(path, selected)) != trees:
-                    raise ValueError(f'{path}: installed behavior tree references differ from source')
+                if asset.endswith('/nav2.yaml') and path.read_bytes() != nav2.read_bytes():
+                    raise ValueError(f'{path}: installed Nav2 configuration differs from source')
                 if asset == 'vision/config/capabilities.yaml' and vision_features(path) != ids:
                     raise ValueError(f'{path}: installed vision configuration differs from source')
                 if asset.endswith('/business.yaml'):

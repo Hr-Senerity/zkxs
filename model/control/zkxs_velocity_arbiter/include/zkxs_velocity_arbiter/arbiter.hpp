@@ -94,6 +94,7 @@ private:
   uint64_t epoch_{0}, last_sequence_{0};
   uint64_t estop_generation_{0};
   bool seen_sequence_{false}, healthy_{false}, estop_active_{false}, estop_latched_{false};
+  bool parking_healthy_{false};
   bool soft_estop_{false};
   bool reset_healthy_{false}, local_latch_{false}, local_parking_{false};
   uint8_t chassis_sources_{0};

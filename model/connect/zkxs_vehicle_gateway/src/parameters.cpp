@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <future>
 #include <numbers>
 #include <random>
@@ -99,10 +98,8 @@ bool confirmed(const std::string & group, const Json & requested, const Json & a
 }
 }
 
-VehicleParameters::VehicleParameters(rclcpp::Node & node, const VehicleMedia & media,
-  std::filesystem::path startup_file, Authorize can_stage, ConfirmStartup confirm_startup)
-: node_(node), media_(media), startup_file_(std::move(startup_file)), can_stage_(std::move(can_stage)),
-  confirm_startup_(std::move(confirm_startup))
+VehicleParameters::VehicleParameters(rclcpp::Node & node, const VehicleMedia & media)
+: node_(node), media_(media)
 {
   const auto metres = schema("number", -200.0, 200.0, "m");
   add("box", {
@@ -145,22 +142,8 @@ VehicleParameters::VehicleParameters(rclcpp::Node & node, const VehicleMedia & m
     {"base_obstacle", "FollowPath.BaseObstacle.scale", obstacle},
     {"obstacle_footprint", "FollowPath.ObstacleFootprint.scale", obstacle}},
     "/controller_server", {{"FollowPath.plugin", "zkxs_dwb_hot::HotDwbLocalPlanner"}});
-  groups_.at("mola_gicp").defaults = {{"max_icp_iterations", 16},
-    {"decimated_points_map", 10000}, {"decimated_points_icp", 3000}};
-  groups_.at("nav2_goal_progress").defaults = {{"xy_goal_tolerance", 0.15},
-    {"yaw_goal_tolerance", 0.20}, {"required_movement_radius", 0.10},
-    {"required_movement_angle", 0.50}, {"movement_time_allowance", 25.0}};
-  groups_.at("nav2_critics").defaults = {{"path_align", 24.0}, {"goal_align", 20.0},
-    {"path_dist", 24.0}, {"goal_dist", 20.0}, {"base_obstacle", 0.02}, {"obstacle_footprint", 0.02}};
-  if (std::filesystem::exists(startup_file_)) {
-    std::ifstream stream(startup_file_);
-    const auto saved = Json::parse(stream);
-    for (auto & [key, group] : groups_) {
-      if (!group.defaults.is_null() && saved.contains(key)) {
-        group.startup = saved.at(key);
-      }
-    }
-  }
+  groups_.at("nav2_goal_progress").nav2 = true;
+  groups_.at("nav2_critics").nav2 = true;
   worker_ = std::jthread([this](std::stop_token stop) {run(stop);});
 }
 
@@ -192,15 +175,12 @@ VehicleParameters::Json VehicleParameters::describe(const Group & group) const
 {
   const auto fresh = std::chrono::steady_clock::now() - group.sampled_at <= 3s;
   const auto live = fresh && !group.effective.is_null();
-  const auto staged = !group.startup.is_null() && !group.startup.value("confirmed", false);
   return {{"group_revision", std::to_string(group.revision)},
-    {"available", !group.uncertain && (live || (!group.defaults.is_null() && can_stage_()))},
-    {"effective_values", live ? group.effective : Json(nullptr)},
-    {"pending_values", staged ? group.startup.at("values") : Json(nullptr)},
-    {"startup_values", group.startup.is_null() ? Json(nullptr) : group.startup.at("values")}};
+    {"available", live && !group.uncertain},
+    {"effective_values", live ? group.effective : Json(nullptr)}};
 }
 
-std::optional<VehicleParameters::Json> VehicleParameters::view(const std::string & group) const
+std::optional<VehicleParameters::Json> VehicleParameters::view(const std::string & group)
 {
   const std::lock_guard lock(mutex_);
   const auto it = groups_.find(group);
@@ -208,7 +188,6 @@ std::optional<VehicleParameters::Json> VehicleParameters::view(const std::string
     return std::nullopt;
   }
   auto view = describe(it->second);
-  view["default_values"] = it->second.defaults;
   view["fields"] = Json::object();
   for (const auto & field : it->second.fields) {
     view["fields"][field.key] = field.schema;
@@ -243,11 +222,21 @@ std::string VehicleParameters::submit(
   if (group.busy) {
     return "PARAMETER_GROUP_BUSY";
   }
-  if (!values.is_object() || values.size() != group.fields.size()) {
+  auto target = values;
+  if (group.nav2) {
+    if (!values.is_object() || values.empty()) {return "INVALID_ARGUMENT";}
+    target = group.effective;
+    for (const auto & [name, value] : values.items()) {
+      if (!target.contains(name) || !value.is_number()) {return "INVALID_ARGUMENT";}
+      target[name] = value;
+    }
+    if (target == group.effective) {return "INVALID_ARGUMENT";}
+  }
+  if (!target.is_object() || target.size() != group.fields.size()) {
     return "INVALID_ARGUMENT";
   }
   for (const auto & field : group.fields) {
-    if (!values.contains(field.key) || !accepts(field.schema, values[field.key])) {
+    if (!target.contains(field.key) || !accepts(field.schema, target[field.key])) {
       return "INVALID_ARGUMENT";
     }
   }
@@ -259,7 +248,8 @@ std::string VehicleParameters::submit(
   if (key == "mola_gicp" && values["decimated_points_icp"] > values["decimated_points_map"]) {
     return "INVALID_ARGUMENT";
   }
-  work_.push_back({key, request, values, baseline["effective_values"], std::move(authorize), std::move(complete)});
+  work_.push_back({key, request, target, baseline["effective_values"], std::move(authorize),
+    std::move(complete)});
   try {
     record(baseline);
   } catch (...) {
@@ -271,47 +261,6 @@ std::string VehicleParameters::submit(
   return {};
 }
 
-std::optional<VehicleParameters::Json> VehicleParameters::startup_result(
-  const std::string & key, const std::string & request) const
-{
-  const std::lock_guard lock(mutex_);
-  const auto & group = groups_.at(key);
-  auto result = describe(group);
-  if (group.startup.is_null() || group.startup.at("request").at("token") != request) {
-    result["status"] = "FAILED";
-    result["error"] = {{"code", "SUPERSEDED"}, {"message", "A later setting replaced this startup configuration"}};
-    return result;
-  }
-  if (group.startup.value("confirmed", false)) {
-    result["effective_values"] = group.startup.at("values");
-    result["status"] = "APPLIED";
-    result["error"] = nullptr;
-    return result;
-  }
-  return std::nullopt;
-}
-
-void VehicleParameters::save_startup(const std::string & key, const Json & item)
-{
-  auto saved = Json::object();
-  for (const auto & [name, group] : groups_) {
-    if (!group.startup.is_null()) {
-      saved[name] = group.startup;
-    }
-  }
-  saved[key] = item;
-  auto temporary = startup_file_;
-  temporary += ".tmp";
-  std::ofstream output(temporary, std::ios::trunc);
-  output.exceptions(std::ios::badbit | std::ios::failbit);
-  output << saved.dump() << '\n';
-  output.close();
-  std::filesystem::rename(temporary, startup_file_);
-  auto & group = groups_.at(key);
-  group.startup = item;
-  group.startup_reported = false;
-  ++group.revision;
-}
 
 std::optional<VehicleParameters::Json> VehicleParameters::read(const Group & group)
 {
@@ -438,8 +387,10 @@ std::optional<VehicleParameters::Json> VehicleParameters::read_mola(std::string 
 
 void VehicleParameters::observe(Group & group, Json values)
 {
-  group.sampled_at = std::chrono::steady_clock::now();
-  if (group.effective != values) {
+  const auto now = std::chrono::steady_clock::now();
+  const bool expired = !group.effective.is_null() && now - group.sampled_at > 3s;
+  group.sampled_at = now;
+  if (group.effective != values || expired) {
     ++group.revision;
     group.effective = std::move(values);
   }
@@ -480,14 +431,6 @@ void VehicleParameters::apply(Work work)
     }
     if (!safe_camera) {
       fail("NOT_READY", "RGB dependencies are active or could not be verified");
-    } else if (!actual && work.baseline.is_null() && can_stage_()) {
-      if (!work.authorize()) {
-        fail("LEASE_EXPIRED", "The original lease is no longer current");
-      } else {
-        const std::lock_guard lock(mutex_);
-        save_startup(work.group, {{"request", work.request}, {"values", work.values}, {"confirmed", false}});
-        status = "PENDING_START";
-      }
     } else if (!actual) {
       fail("NOT_READY", "Parameter node unavailable");
     } else if (*actual != work.baseline) {
@@ -556,6 +499,7 @@ void VehicleParameters::apply(Work work)
     } else {
       auto request = std::make_shared<Set::Request>();
       for (const auto & field : group.fields) {
+        if (group.nav2 && work.values.at(field.key) == work.baseline.at(field.key)) {continue;}
         request->parameters.push_back(wire_value(field.parameter, field.schema, work.values.at(field.key)));
       }
       sent = true;
@@ -611,29 +555,9 @@ void VehicleParameters::run(std::stop_token stop)
       }
       Complete complete;
       Json result;
-      Json startup_request;
-      Json startup_result;
       {
-        const std::lock_guard lock(mutex_);
+        std::lock_guard lock(mutex_);
         observe(group, actual.value_or(Json(nullptr)));
-        if (actual && !group.startup.is_null() && !group.startup.value("confirmed", false) &&
-          *actual == group.startup.at("values") && (key != "mola_gicp" || token == "startup"))
-        {
-          auto consumed = group.startup;
-          consumed["confirmed"] = true;
-          try {
-            save_startup(key, consumed);
-          } catch (const std::exception &) {
-            RCLCPP_ERROR(node_.get_logger(), "Could not persist startup confirmation for %s", key.c_str());
-          }
-        }
-        if (!group.startup.is_null() && group.startup.value("confirmed", false) && !group.startup_reported) {
-          startup_request = group.startup.at("request");
-          startup_result = describe(group);
-          startup_result["effective_values"] = group.startup.at("values");
-          startup_result["status"] = "APPLIED";
-          startup_result["error"] = nullptr;
-        }
         const auto & old = group.uncertain;
         if (actual && old && (old->token.empty() ? old->acknowledged : token == old->token) &&
           confirmed(key, old->values, *actual) && (key != "camera_rgb" ||
@@ -649,10 +573,6 @@ void VehicleParameters::run(std::stop_token stop)
       }
       if (complete) {
         complete(std::move(result));
-      }
-      if (!startup_request.is_null() && confirm_startup_(key, startup_request, std::move(startup_result))) {
-        const std::lock_guard lock(mutex_);
-        group.startup_reported = true;
       }
     }
     std::unique_lock lock(mutex_);

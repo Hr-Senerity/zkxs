@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <filesystem>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -24,6 +25,24 @@ using Binding = RosAdapter::Binding;
 using Grid = VehicleMaps::Grid;
 using Time = builtin_interfaces::msg::Time;
 namespace fs = std::filesystem;
+
+std::int64_t stamp_ns(const Time & stamp)
+{
+  return static_cast<std::int64_t>(stamp.sec) * 1000000000LL + stamp.nanosec;
+}
+
+bool valid_grid(const Grid & grid)
+{
+  const auto & info = grid.info;
+  const auto & p = info.origin.position;
+  const auto & q = info.origin.orientation;
+  const auto norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
+  return grid.header.frame_id == "map" && info.width && info.height &&
+         info.width <= 4096 && info.height <= 4096 && grid.data.size() == info.width * info.height &&
+         std::isfinite(info.resolution) && info.resolution > 0 && std::isfinite(p.x) &&
+         std::isfinite(p.y) && std::isfinite(p.z) && std::isfinite(norm) && std::abs(norm - 1.) < .01 &&
+         std::ranges::any_of(grid.data, [](auto cell) {return cell >= 0;});
+}
 
 bool map_part(std::string_view value)
 {
@@ -140,14 +159,36 @@ struct VehicleMaps::Impl
     scoped = ros.create_subscription<MapView>("/task_executor/map_view",
       rclcpp::QoS(1).reliable().transient_local(), [this](MapView::ConstSharedPtr message) {
         std::lock_guard lock(mutex);
+        if (view && stamp_ns(message->stamp) <= stamp_ns(view->stamp)) {return;}
+        if (view && message->binding != view->binding) {
+          // An old frame cannot prove a new coordinate epoch, even for the same archive.
+          floor = last_verified_stamp;
+          confirmed_load.reset();
+          ++generation;
+        }
+        if (!message->preview_available || (view && !fresh_locked())) {
+          if (confirmed_load) {++generation;}
+          confirmed_load.reset();
+        }
         view = std::move(message);
+        confirm_locked();
       });
     map = ros.create_subscription<Grid>("/map", rclcpp::QoS(1).reliable().transient_local(),
       [this](Grid::ConstSharedPtr message) {
+        if (message->header.frame_id != "map") {return;}
+        const bool usable = valid_grid(*message);
         std::lock_guard lock(mutex);
-        if (message->header.frame_id == "map") {
-          grid = std::move(message);
+        const auto stamp = stamp_ns(message->header.stamp);
+        if (stamp <= 0 || (grid && stamp <= stamp_ns(grid->header.stamp))) {return;}
+        if (grid && (usable != grid_valid || message->info.map_load_time != grid->info.map_load_time)) {
+          ++generation;
+          if (message->info.map_load_time != grid->info.map_load_time) {confirmed_load.reset();}
         }
+        grid = std::move(message);
+        grid_valid = usable;
+        stamps.emplace_back(stamp, stamp_ns(grid->info.map_load_time));
+        if (stamps.size() > 32) {stamps.pop_front();}
+        confirm_locked();
       });
     begin = ros.create_client<Begin>("/zkxs_task_executor/begin_map_job");
   }
@@ -158,10 +199,38 @@ struct VehicleMaps::Impl
     return age && *age <= 800;
   }
 
+  void confirm_locked()
+  {
+    if (!view || !view->preview_available || !view->binding.coordinate_epoch ||
+      (view->binding.kind != Binding::SAVED_MAP && view->binding.kind != Binding::LOCALIZATION_SESSION) ||
+      !grid) {return;}
+    const auto proof = stamp_ns(view->grid_stamp);
+    if (confirmed_load) {
+      last_verified_stamp = std::max(last_verified_stamp, proof);
+      return;
+    }
+    // Initial pose changes the coordinate epoch without asking the frozen grid to republish.
+    // Task explicitly re-attests the loaded archive after the successful localization job.
+    const bool frozen_pose = view->binding.kind == Binding::SAVED_MAP &&
+      view->job.type == "initial_pose" && view->job.status == "SUCCEEDED" &&
+      !view->map_digest.empty() && !view->map_digest_revoked && view->grid_stamp == grid->header.stamp;
+    if (proof <= floor && !frozen_pose) {return;}
+    for (const auto & [stamp, load] : stamps) {
+      if (stamp == stamp_ns(view->grid_stamp) && load == stamp_ns(grid->info.map_load_time)) {
+        confirmed_load = load;
+        last_verified_stamp = std::max(last_verified_stamp, proof);
+        floor = 0;
+        ++generation;
+        return;
+      }
+    }
+  }
+
   bool preview_matches_locked() const
   {
-    return fresh_locked() && view->preview_available && grid &&
-           grid->header.stamp == view->grid_stamp;
+    return fresh_locked() && view->preview_available && grid_valid && confirmed_load &&
+           *confirmed_load == stamp_ns(grid->info.map_load_time) &&
+           (*confirmed_load != 0 || view->grid_stamp == grid->header.stamp);
   }
 
   RosAdapter & ros;
@@ -172,7 +241,12 @@ struct VehicleMaps::Impl
   std::mutex encode_mutex;
   MapView::ConstSharedPtr view;
   Grid::ConstSharedPtr grid, encoded_grid;
-  Binding encoded_scope;
+  std::deque<std::pair<std::int64_t, std::int64_t>> stamps;
+  std::optional<std::int64_t> confirmed_load;
+  std::int64_t floor{}, last_verified_stamp{};
+  bool grid_valid{};
+  std::uint64_t generation{1}, encoded_generation{};
+  std::chrono::steady_clock::time_point encoded_at{};
   Json encoded;
   std::uint64_t image_revision{};
   rclcpp::Subscription<MapView>::SharedPtr scoped;
@@ -307,10 +381,12 @@ Json VehicleMaps::archived_preview(const std::string & id, const std::string & v
   }
 }
 
-Json VehicleMaps::preview()
+Json VehicleMaps::preview(std::string_view after_revision, bool rate_limit)
 {
+  std::lock_guard encode_lock(impl_->encode_mutex);
   Binding scope;
   Grid::ConstSharedPtr input;
+  std::uint64_t generation;
   {
     std::lock_guard lock(impl_->mutex);
     if (!impl_->preview_matches_locked()) {
@@ -318,54 +394,61 @@ Json VehicleMaps::preview()
     }
     scope = impl_->view->binding;
     input = impl_->grid;
+    generation = impl_->generation;
   }
-  if (!input || !input->info.width || !input->info.height || input->info.width > 4096 ||
-    input->info.height > 4096 || input->data.size() != input->info.width * input->info.height ||
-    std::ranges::all_of(input->data, [](auto x) {return x < 0;}))
+  if (impl_->encoded_generation == generation && impl_->encoded_grid)
   {
-    return nullptr;
-  }
-  std::lock_guard encode_lock(impl_->encode_mutex);
-  if (impl_->encoded_grid && impl_->encoded_scope == scope &&
-    input->info == impl_->encoded_grid->info && input->data == impl_->encoded_grid->data)
-  {
-    std::lock_guard lock(impl_->mutex);
-    return impl_->preview_matches_locked() && impl_->view->binding == scope ?
-           impl_->encoded : Json(nullptr);
-  }
-  cv::Mat image(input->info.height, input->info.width, CV_8UC1);
-  for (unsigned y = 0; y < input->info.height; ++y) {
-    for (unsigned x = 0; x < input->info.width; ++x) {
-      const auto cell = input->data[y * input->info.width + x];
-      image.at<unsigned char>(input->info.height - 1 - y, x) = cell < 0 ? 205 : cell >= 65 ? 0 : 254;
+    const bool throttled = rate_limit && std::chrono::steady_clock::now() - impl_->encoded_at < 500ms;
+    if (throttled || input == impl_->encoded_grid ||
+      (input->info == impl_->encoded_grid->info && input->data == impl_->encoded_grid->data))
+    {
+      if (!throttled) {impl_->encoded_grid = input;}
+      std::lock_guard lock(impl_->mutex);
+      if (!impl_->preview_matches_locked() || impl_->generation != generation) {return nullptr;}
+      if (after_revision == std::to_string(impl_->image_revision)) {return false;}
+      return impl_->encoded;
     }
   }
   std::vector<unsigned char> png;
-  double scale = 1.;
-  if (std::max(image.cols, image.rows) > 1024) {
-    scale = std::ceil(std::max(image.cols, image.rows) / 1024.);
-    cv::resize(image, image, {}, 1. / scale, 1. / scale, cv::INTER_NEAREST);
-  }
-  if (!cv::imencode(".png", image, png) || png.size() > 256 * 1024) {
-    return nullptr;
+  const int width = input->info.width, height = input->info.height;
+  int scale = (std::max(width, height) + 1023) / 1024;
+  cv::Mat thumb;
+  while (true) {
+    thumb.create((height + scale - 1) / scale, (width + scale - 1) / scale, CV_8UC1);
+    for (int y = 0; y < thumb.rows; ++y) {
+      auto * row = thumb.ptr<unsigned char>(thumb.rows - 1 - y);
+      for (int x = 0; x < thumb.cols; ++x) {
+        const auto cell = input->data[y * scale * width + x * scale];
+        row[x] = cell < 0 ? 205 : cell >= 65 ? 0 : 254;
+      }
+    }
+    if (!cv::imencode(".png", thumb, png)) {return nullptr;}
+    if (png.size() <= 256 * 1024) {break;}
+    scale *= 2;
   }
   std::lock_guard lock(impl_->mutex);
-  if (!impl_->preview_matches_locked() || impl_->view->binding != scope ||
-    impl_->grid != input)
+  if (!impl_->preview_matches_locked() || impl_->generation != generation)
   {
     return nullptr;
   }
   impl_->encoded_grid = input;
-  impl_->encoded_scope = scope;
+  impl_->encoded_generation = generation;
+  impl_->encoded_at = std::chrono::steady_clock::now();
   const auto & frame = input->info.origin;
   const auto & q = frame.orientation;
   impl_->encoded = {{"binding", binding_json(scope)}, {"grid_revision", std::to_string(++impl_->image_revision)},
     {"stamp", {{"sec", input->header.stamp.sec}, {"nanosec", input->header.stamp.nanosec}, {"clock", "ros"}}},
-    {"width_px", image.cols}, {"height_px", image.rows}, {"resolution_m", input->info.resolution * scale},
+    {"width_px", thumb.cols}, {"height_px", thumb.rows}, {"resolution_m", input->info.resolution * scale},
     {"origin", {{"x_m", frame.position.x}, {"y_m", frame.position.y},
       {"yaw_rad", std::atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))}}},
     {"encoding", "occupancy_png8"}, {"png_base64", base64(png)}};
   return impl_->encoded;
+}
+
+std::uint64_t VehicleMaps::preview_generation() const
+{
+  std::lock_guard lock(impl_->mutex);
+  return impl_->preview_matches_locked() ? impl_->generation : 0;
 }
 
 std::shared_ptr<VehicleMaps::Begin::Response> VehicleMaps::start(const Begin::Request & request)
