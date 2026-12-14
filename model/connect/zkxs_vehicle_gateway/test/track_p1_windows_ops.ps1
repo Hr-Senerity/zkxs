@@ -81,7 +81,7 @@ function Get-FixtureArguments([hashtable]$Request) {
 }
 
 function Invoke-Fixture([string[]]$Arguments) {
-    $command = 'docker exec -w /workspace/zkxs zkxs-dev-robot_core-1 python3 -B model/Connect/zkxs_vehicle_gateway/test/track_p1_ops.py'
+    $command = 'docker exec -w /workspace/zkxs zkxs-dev-robot_core-1 python3 -B model/connect/zkxs_vehicle_gateway/test/track_p1_ops.py'
     if ($ProgramStatus) { $command += ' --program-status' }
     if ($Complete) { $command += ' --complete' }
     $info = [Diagnostics.ProcessStartInfo]::new($ssh)
