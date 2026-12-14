@@ -10,6 +10,7 @@ using Nanoseconds = int64_t;
 
 enum class Source : uint8_t {none, navigation, vision, teleop};
 enum class State : uint8_t {locked, waiting_for_stop, waiting_for_command, driving};
+enum class NavigationCommand : uint8_t {standard, planned, recovery};
 
 struct Time
 {
@@ -25,6 +26,7 @@ struct Limits
   double teleop_forward, teleop_reverse, teleop_yaw;
   Nanoseconds navigation_first_command_timeout{5000000000LL};
   Nanoseconds vision_first_command_timeout{5000000000LL};
+  double planned_reverse_speed{0.12}, planned_reverse_yaw{1.0};
 
   void validate() const;
 };
@@ -60,13 +62,16 @@ class Arbiter
 public:
   explicit Arbiter(Limits limits);
   void health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool standstill,
-    uint8_t chassis_sources = 0);
+    uint8_t chassis_sources = 0, bool automatic = true, bool local_reset = false,
+    bool parking = false);
   const char * set_soft_estop(Time now, bool active, uint64_t expected_generation);
   bool soft_estop() const {return soft_estop_;}
   void authorize(Time now, Nanoseconds stamp, uint64_t epoch, Source source, bool handoff_complete);
-  void command(Time now, Source source, const Command & command);
+  void command(Time now, Source source, const Command & command,
+    NavigationCommand navigation = NavigationCommand::standard);
   bool reset_estop(Time now);
-  const char * reset_estop_checked(Time now, std::optional<uint64_t> expected_generation);
+  const char * reset_estop_checked(Time now, std::optional<uint64_t> expected_generation,
+    bool clear_app_soft = false);
   Output tick(Time now);
 
 private:
@@ -79,6 +84,7 @@ private:
   bool health_fresh(Time now) const;
   void check(Time now);
   void revoke(const char * reason);
+  void wait_after_navigation_stop();
   bool stopped(Time now) const;
   Velocity limit(const Command & command) const;
 
@@ -89,11 +95,12 @@ private:
   uint64_t estop_generation_{0};
   bool seen_sequence_{false}, healthy_{false}, estop_active_{false}, estop_latched_{false};
   bool soft_estop_{false};
+  bool reset_healthy_{false}, local_latch_{false}, local_parking_{false};
   uint8_t chassis_sources_{0};
   bool standstill_{false}, handoff_complete_{false};
   const char * reason_{"NO_AUTHORIZATION"};
   std::optional<Sample> health_, authorization_, command_, zero_, stopped_since_, armed_;
-  std::optional<Nanoseconds> latest_ros_;
+  std::optional<Nanoseconds> latest_ros_, navigation_stop_at_, recovery_started_at_;
   Nanoseconds authorization_floor_{0};
   Velocity velocity_;
 };

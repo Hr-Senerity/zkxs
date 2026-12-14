@@ -41,6 +41,14 @@ ArbiterNode::ArbiterNode()
     "/navigation/cmd_vel", velocity, [this](Twist::ConstSharedPtr message) {
       arbiter_.command(sample_time(), Source::navigation, decode(*message));
     });
+  planned_nav_ = create_subscription<Twist>(
+    "/navigation/guarded_cmd_vel", latest, [this](Twist::ConstSharedPtr message) {
+      arbiter_.command(sample_time(), Source::navigation, decode(*message), NavigationCommand::planned);
+    });
+  recovery_ = create_subscription<Twist>(
+    "/navigation/recovery_cmd_vel", velocity, [this](Twist::ConstSharedPtr message) {
+      arbiter_.command(sample_time(), Source::navigation, decode(*message), NavigationCommand::recovery);
+    });
   const auto direct = [this, &velocity](const char * topic, Source source) {
       return create_subscription<msg::AuthorizedTwist>(
         topic, velocity, [this, source](msg::AuthorizedTwist::ConstSharedPtr message) {
@@ -54,11 +62,21 @@ ArbiterNode::ArbiterNode()
     "/control/drive_safety", rclcpp::QoS(10).reliable().durability_volatile(),
     [this](msg::DriveSafety::ConstSharedPtr message) {
       const bool automatic = !message->board_feedback ||
-        (message->mode_valid && message->automatic_mode);
+        (message->mode_valid && message->automatic_mode && !message->parking_mode);
       const auto sources = (message->remote_estop_valid && message->remote_estop ? 1 : 0) |
         (message->body_estop_valid && message->body_estop ? 2 : 0);
-      arbiter_.health(sample_time(), timestamp(message->stamp), message->healthy && automatic,
-        message->emergency_stop, message->standstill, sources);
+      const bool valid = !message->board_feedback || (message->board_online &&
+        message->state_fresh && message->mode_valid && message->standstill_valid &&
+        message->remote_estop_valid && message->body_estop_config_known &&
+        (!message->body_estop_configured || message->body_estop_valid) &&
+        !(message->automatic_mode && message->parking_mode));
+      if (!valid || !automatic || !message->healthy || sources || message->emergency_stop) {
+        continue_until_ns_ = 0;
+      }
+      arbiter_.health(sample_time(), timestamp(message->stamp), message->healthy && valid,
+        message->emergency_stop, message->standstill, sources, automatic,
+        message->board_feedback && valid && !automatic && message->healthy &&
+        !message->emergency_stop && !sources, message->parking_mode);
     });
   auth_ = create_subscription<msg::SpeedAuthorization>(
     "/control/speed_authorization", latest, [this](msg::SpeedAuthorization::ConstSharedPtr message) {
@@ -70,8 +88,7 @@ ArbiterNode::ArbiterNode()
           !message->handoff_complete || message->lease_epoch < current.epoch ||
           message->continue_estop_generation != current.estop_generation ||
           stamp <= 0 || stamp > time.ros || time.ros - stamp >= 100000000 ||
-          (current.estop_latched && (message->lease_epoch == current.epoch ||
-          arbiter_.reset_estop_checked(time, message->continue_estop_generation))))
+          current.estop_latched || current.estop_active || continue_request_id_.empty())
         {
           return;
         }
@@ -92,7 +109,18 @@ ArbiterNode::ArbiterNode()
     [this](srv::ResetEstop::Request::SharedPtr request,
       srv::ResetEstop::Response::SharedPtr response) {
       const auto stamp = sample_time();
-      const auto error = arbiter_.reset_estop_checked(stamp, request->expected_estop_generation);
+      const auto before = status_message(stamp, arbiter_.tick(stamp));
+      const auto error = arbiter_.reset_estop_checked(
+        stamp, request->expected_estop_generation, request->clear_app_soft);
+      if (!error) {
+        if (before.app_soft_estop_active && before.continue_until_ns > stamp.steady &&
+          request->clear_app_soft && !request->continue_request_id.empty())
+        {
+          continue_request_id_ = request->continue_request_id;
+        } else {
+          continue_until_ns_ = 0;
+        }
+      }
       response->success = !error;
       response->error_code = error ? error : "";
       response->status = status_message(stamp, arbiter_.tick(stamp));
@@ -103,8 +131,18 @@ ArbiterNode::ArbiterNode()
     [this](srv::SetSoftEstop::Request::SharedPtr request,
       srv::SetSoftEstop::Response::SharedPtr response) {
       const auto stamp = sample_time();
+      const auto before = arbiter_.tick(stamp);
       const auto error = arbiter_.set_soft_estop(stamp, request->active,
         request->expected_estop_generation);
+      if (!error) {
+        continue_request_id_.clear();
+        soft_generation_ = arbiter_.tick(stamp).estop_generation;
+        continue_until_ns_ = !before.estop_latched && !before.estop_active &&
+          before.health_fresh && before.drive_healthy &&
+          request->continue_until_ns > stamp.steady &&
+          request->continue_until_ns - stamp.steady <= 3000000000LL ?
+          request->continue_until_ns : 0;
+      }
       response->success = !error;
       response->error_code = error ? error : "";
       response->status = status_message(stamp, arbiter_.tick(stamp));
@@ -137,7 +175,9 @@ Limits ArbiterNode::parameters()
     declare_parameter("teleop_reverse_mps", 0.15, read_only()),
     declare_parameter("teleop_yaw_rad_s", 0.50, read_only()),
     duration("navigation_first_command_timeout_ms", 5000),
-    duration("vision_first_command_timeout_ms", 5000)};
+    duration("vision_first_command_timeout_ms", 5000),
+    declare_parameter("planned_reverse_speed_mps", 0.12, read_only()),
+    declare_parameter("planned_reverse_yaw_rad_s", 1.0, read_only())};
 }
 
 Time ArbiterNode::sample_time()
@@ -183,6 +223,16 @@ msg::ArbiterStatus ArbiterNode::status_message(Time stamp, const Output & result
   state.health_fresh = result.health_fresh;
   state.standstill_confirmed = result.standstill;
   state.reason = result.reason;
+  if (!result.health_fresh || !result.drive_healthy || stamp.steady >= continue_until_ns_ ||
+    (result.estop_latched && result.estop_generation != soft_generation_))
+  {
+    continue_until_ns_ = 0;
+  }
+  if (continue_until_ns_) {
+    state.soft_generation = soft_generation_;
+    state.continue_until_ns = continue_until_ns_;
+    state.continue_request_id = continue_request_id_;
+  }
   return state;
 }
 }

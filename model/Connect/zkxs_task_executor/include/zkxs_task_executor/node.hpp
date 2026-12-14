@@ -83,7 +83,9 @@ private:
     std::size_t first_goal{};
     uint64_t grant{0}, revoke{0};
     uint64_t continue_generation{0};
-    uint8_t short_sources{0};
+    uint64_t soft_generation{};
+    msg::ControlLease stopped_lease;
+    Clock::time_point soft_until{};
     bool short_stop{false};
     bool sent{false}, settled{false};
     uint8_t stop_result{0};
@@ -122,6 +124,8 @@ private:
   void observe_estop();
   uint8_t direct_estop_sources() const;
   bool active_navigation_goal() const;
+  bool short_context() const;
+  uint64_t last_eligible_{};
   const char * continue_error(const Task & selected) const;
   void advance_stop();
   void authorize(uint64_t epoch, uint8_t source, uint64_t continue_generation = 0);

@@ -14,8 +14,9 @@ if [[ ! -r "$setup" ]]; then
     exit 1
 fi
 source "$setup"
-share=$(ros2 pkg prefix --share track_launch)
+source /workspace/zkxs/docker/vehicle-package.sh
+share=$(ros2 pkg prefix --share "$vehicle_package")
 entry="$share/$service/$service.launch.py"
 test -r "$entry"
-echo "Starting track_launch $service/$service.launch.py"
+echo "Starting $vehicle_package $service/$service.launch.py"
 exec ros2 launch "$entry"

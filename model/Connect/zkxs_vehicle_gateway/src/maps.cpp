@@ -3,6 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <regex>
+#include "zkxs_vehicle_gateway/store.hpp"
 
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -27,6 +32,59 @@ bool map_part(std::string_view value)
              (c >= '0' && c <= '9') || c == '-' || c == '_';
     });
 }
+
+// Pin each directory separately. No archive component may redirect a preview read.
+struct File
+{
+  int fd;
+  File(int parent, const char * name, int flags = 0)
+  : fd(parent < 0 && parent != AT_FDCWD ? -1 :
+      ::openat(parent, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | flags)) {}
+  File(const File &) = delete;
+  File & operator=(const File &) = delete;
+  ~File() {if (fd >= 0) {::close(fd);}}
+};
+
+std::string small_file(int dir, const char * name, std::size_t limit)
+{
+  File file(dir, name);
+  struct stat s{};
+  if (file.fd < 0 || fstat(file.fd, &s) || !S_ISREG(s.st_mode) ||
+    s.st_size <= 0 || static_cast<std::size_t>(s.st_size) > limit) {return {};}
+  std::string data(s.st_size, '\0');
+  for (std::size_t pos = 0; pos < data.size();) {
+    const auto n = ::read(file.fd, data.data() + pos, data.size() - pos);
+    if (n <= 0) {return {};}
+    pos += n;
+  }
+  return data;
+}
+
+struct Archive
+{
+  File root, folder, dir;
+  std::string digest, image_hash;
+  Archive(const fs::path & base, const std::string & id, const std::string & version)
+  : root(AT_FDCWD, base.c_str(), O_DIRECTORY), folder(root.fd, id.c_str(), O_DIRECTORY),
+    dir(folder.fd, version.c_str(), O_DIRECTORY)
+  {
+    const auto raw = small_file(dir.fd, "manifest.json", 65536);
+    auto manifest = Json::parse(raw, nullptr, false);
+    if (!manifest.is_object() || manifest["schema"] != 1 || manifest["map_id"] != id ||
+      manifest["version"] != version || manifest["frame_id"] != "map" ||
+      !manifest["sha256"].is_object()) {return;}
+    for (const char * name : {"map.pgm", "map.yaml", "mola.mm", "mola.simplemap"}) {
+      auto & hash = manifest["sha256"][name];
+      if (!hash.is_string()) {return;}
+      const auto & hex = hash.get_ref<const std::string &>();
+      if (hex.size() != 64 || hex.find_first_not_of("0123456789abcdef") != std::string::npos) {return;}
+      struct stat s{};
+      if (fstatat(dir.fd, name, &s, AT_SYMLINK_NOFOLLOW) || !S_ISREG(s.st_mode)) {return;}
+    }
+    digest = sha256(raw);
+    image_hash = manifest["sha256"]["map.pgm"].get<std::string>();
+  }
+};
 
 bool bundle(const fs::path & path)
 {
@@ -194,7 +252,7 @@ VehicleMaps::ArchiveEvidence VehicleMaps::archive_evidence(const Binding & bindi
 Json VehicleMaps::list() const
 {
   Json result = Json::array();
-  if (!fs::is_directory(impl_->root)) {
+  if (fs::is_symlink(impl_->root) || !fs::is_directory(impl_->root)) {
     return result;
   }
   for (const auto & folder : fs::directory_iterator(impl_->root)) {
@@ -205,12 +263,48 @@ Json VehicleMaps::list() const
     for (const auto & entry : fs::directory_iterator(folder.path())) {
       const auto version = entry.path().filename().string();
       if (map_part(version) && bundle(entry.path())) {
-        result.push_back({{"map_id", name}, {"version", version}});
+        Json row{{"map_id", name}, {"version", version}};
+        Archive archive(impl_->root, name, version);
+        if (!archive.digest.empty()) {row["preview_digest"] = archive.digest;}
+        result.push_back(std::move(row));
       }
     }
   }
   std::sort(result.begin(), result.end());
   return result;
+}
+
+Json VehicleMaps::archived_preview(const std::string & id, const std::string & version) const
+{
+  if (!map_part(id) || !map_part(version)) {throw std::invalid_argument("Invalid map version");}
+  Archive archive(impl_->root, id, version);
+  if (archive.digest.empty()) {return nullptr;}
+  auto pgm = small_file(archive.dir.fd, "map.pgm", 4096 * 4096 + 64);
+  if (pgm.empty() || sha256(pgm) != archive.image_hash) {return nullptr;}
+  static const std::regex header("^P5\\n([0-9]{1,4}) ([0-9]{1,4})\\n255\\n");
+  std::smatch m;
+  if (!std::regex_search(pgm, m, header)) {return nullptr;}
+  const int w = std::stoi(m[1]), h = std::stoi(m[2]);
+  if (!w || !h || w > 4096 || h > 4096 ||
+    pgm.size() != static_cast<std::size_t>(m.length() + w * h)) {return nullptr;}
+  auto * pixels = reinterpret_cast<unsigned char *>(pgm.data() + m.length());
+  if (!std::all_of(pixels, pixels + w * h, [](unsigned char p) {
+      return p == 0 || p == 205 || p == 254;
+    })) {return nullptr;}
+  // Archive P5 is already north-up. Never decode arbitrary image formats from disk.
+  cv::Mat image(h, w, CV_8UC1, pixels);
+  std::vector<unsigned char> png;
+  for (int scale = (std::max(w, h) + 1023) / 1024; ; scale *= 2) {
+    cv::Mat thumb;
+    cv::resize(image, thumb, {std::max(1, w / scale), std::max(1, h / scale)}, 0, 0, cv::INTER_NEAREST);
+    if (!cv::imencode(".png", thumb, png)) {return nullptr;}
+    if (png.size() <= 256 * 1024) {
+      return {{"map_id", id}, {"version", version}, {"preview_digest", archive.digest},
+        {"encoding", "occupancy_png8"}, {"width_px", thumb.cols}, {"height_px", thumb.rows},
+        {"png_base64", base64(png)}};
+    }
+    if (scale >= std::max(w, h)) {return nullptr;}
+  }
 }
 
 Json VehicleMaps::preview()

@@ -1,4 +1,29 @@
 <?xml version="1.0"?>
 <robot name="track_sensor_kit">
   <link name="base_link"/>
+
+  <!-- 本车 base_link 取左右及前后测量基准的中点，地面为零高。xyz 单位为米，rpy 单位为弧度。 -->
+  <!-- Airy 水平正装，接口朝车头，雷达 +X 朝车尾。 -->
+  <link name="rslidar"/>
+  <joint name="rslidar_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="rslidar"/>
+    <origin xyz="-0.005 0 0.330" rpy="0 0 3.14159265359"/>
+  </joint>
+
+  <!-- C 板元件面朝上，USB 口朝车左。水平静置时原始 +Z 朝上，芯片偏航角待核。 -->
+  <link name="imu_link"/>
+  <joint name="imu_link_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="-0.075 0 0.160" rpy="0 0 0"/>
+  </joint>
+
+  <!-- 相机位姿由参考车的 base_link → rslidar → camera_link 两段变换合成。 -->
+  <link name="camera_link"/>
+  <joint name="camera_link_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="0.009 0 0.15" rpy="0 0 0"/>
+  </joint>
 </robot>

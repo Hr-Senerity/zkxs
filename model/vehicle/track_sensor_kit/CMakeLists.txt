@@ -3,6 +3,6 @@ project(track_sensor_kit)
 
 find_package(ament_cmake REQUIRED)
 
-install(DIRECTORY config launch urdf DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY launch urdf DESTINATION share/${PROJECT_NAME})
 
 ament_package()

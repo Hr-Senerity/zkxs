@@ -104,10 +104,10 @@ def serve(args):
             launch('zkxs_task_executor','task_executor.launch.py',vehicle_id=args.vehicle,
                    state_file=str(root/'tasks.cbor'),enable_follow_path=True,enable_fleet_follow=args.follow),
             launch('zkxs_vehicle_gateway','gateway.launch.py',vehicle_id=args.vehicle,vehicle_name=args.vehicle,
-                   port=args.port,bind_addresses=['127.0.0.1',args.bind],identity_directory=str(identity),
+                   port=args.port,bind_addresses=list(dict.fromkeys(['127.0.0.1',args.bind])),identity_directory=str(identity),
                    enable_follow_path=True,enable_fleet_follow=args.follow,enable_map_management=True,
-                   map_root=str(root/'maps'),fleet_session_id=args.session,fleet_view_publisher=args.publisher,
-                   fleet_view_readers=[args.reader])]
+                   map_root=str(root/'maps'), **(dict(fleet_session_id=args.session,
+                       fleet_view_publisher=args.publisher,fleet_view_readers=[args.reader]) if args.session else {}))]
         wait_https(Client(args.port,fingerprint))
         print(f'READY {args.vehicle} {args.bind}:{args.port}',flush=True)
         deadline=time.monotonic()+args.seconds
@@ -123,11 +123,14 @@ if __name__=='__main__':
     parser.add_argument('--bind',required=True)
     parser.add_argument('--port',type=int,required=True)
     parser.add_argument('--vehicle',required=True)
-    parser.add_argument('--session',required=True)
-    parser.add_argument('--publisher',required=True)
-    parser.add_argument('--reader',required=True)
+    parser.add_argument('--session')
+    parser.add_argument('--publisher')
+    parser.add_argument('--reader')
     parser.add_argument('--seconds',type=int,default=10800)
     parser.add_argument('--follow',action='store_true')
     parser.add_argument('--archive-evidence', action='store_true',
                         help='Simulate a shared archive MapView. Write "omit" or "revoked" to archive-evidence.')
-    serve(parser.parse_args())
+    args=parser.parse_args()
+    if len({bool(args.session),bool(args.publisher),bool(args.reader)}) != 1:
+        parser.error('Provide all three mirror options or none for a private coordinator')
+    serve(args)

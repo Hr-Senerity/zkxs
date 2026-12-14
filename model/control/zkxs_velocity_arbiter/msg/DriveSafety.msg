@@ -10,6 +10,8 @@ bool state_fresh
 bool standstill_valid
 bool mode_valid
 bool automatic_mode
+# Explicit STATE bit 3. Valid only with mode_valid, mutually exclusive with automatic_mode.
+bool parking_mode
 bool remote_estop_valid
 bool remote_estop
 bool body_estop_config_known
