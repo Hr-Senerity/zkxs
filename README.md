@@ -31,7 +31,7 @@ core exec -T robot_core bash scripts/build-workspace.sh robot_core &&
 core exec robot_core bash docker/run-launch.sh robot_core
 ```
 
-编译读取 `docker/robot_core/colcon-defaults.yaml`，产物位于 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。开发容器的主启动入口默认待命，可从容器内独立启动所需功能。USB 热插拔刷新见 [Core 容器说明](docker/robot_core/README.md#jetson-开发容器)。需要独立测试车端 API 时，见 [网关独立启用](model/Connect/zkxs_vehicle_gateway/README.md#独立启用)。
+编译读取 `docker/robot_core/colcon-defaults.yaml`，产物位于 `build/robot_core`、`install/robot_core` 和 `log/robot_core`。开发容器的主启动入口默认待命，可从容器内独立启动所需功能。USB 热插拔刷新见 [Core 容器说明](docker/robot_core/README.md#jetson-开发容器)。需要独立测试车端 API 时，见 [网关独立启用](model/connect/zkxs_vehicle_gateway/README.md#独立启用)。
 
 按 Ctrl+C 退出前台 launch，再用 `core stop robot_core` 停止容器。
 
