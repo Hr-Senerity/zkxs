@@ -172,8 +172,8 @@ class SelectionTest(unittest.TestCase):
         from launch import LaunchContext
         from launch_ros.utilities import evaluate_parameters, normalize_parameters
         roles = {
-            'zkxs_vehicle_gateway': 'model/Connect/zkxs_vehicle_gateway',
-            'zkxs_task_executor': 'model/Connect/zkxs_task_executor',
+            'zkxs_vehicle_gateway': 'model/connect/zkxs_vehicle_gateway',
+            'zkxs_task_executor': 'model/connect/zkxs_task_executor',
             'zkxs_velocity_arbiter': 'model/control/zkxs_velocity_arbiter',
         }
         identity = dict(ZKXS_GATEWAY_IDENTITY='/tmp/sample', ZKXS_VEHICLE_ID='test-42',

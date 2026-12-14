@@ -87,8 +87,8 @@ runtime_assets=(
     docker/robot_core/compose.yaml docker/vision/compose.yaml
     docker/robot_core/deploy/project-usb-devices.sh
     scripts/connect.sh scripts/connect_identity.py scripts/preflight_deploy.py scripts/vehicle_config.py
-    model/Connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh
-    model/Connect/zkxs_vehicle_gateway/scripts/publish_bound_addresses.py
+    model/connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh
+    model/connect/zkxs_vehicle_gateway/scripts/publish_bound_addresses.py
 )
 if [[ "$mode" == update ]]; then
     check_runtime_assets "${runtime_assets[@]}"
