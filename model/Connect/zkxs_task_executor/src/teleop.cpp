@@ -52,6 +52,9 @@ void TaskExecutor::tick_teleop()
     lease_->message.lease_id != session.lease_id || lease_->message.lease_epoch != session.lease_epoch ||
     lease_->message.revision != session.control_revision || lease_->message.principal != session.principal ||
     !fresh(drive_, drive_timeout_) || !drive_->message.healthy || estop() ||
+    (drive_->message.board_feedback && (!drive_->message.board_online ||
+      !drive_->message.state_fresh || !drive_->message.mode_valid ||
+      !drive_->message.automatic_mode || drive_->message.parking_mode)) ||
     !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh || !arbiter_->message.drive_healthy ||
     arbiter_->message.lease_epoch > session.authorization_epoch ||
     (arbiter_->message.lease_epoch == session.authorization_epoch &&
@@ -107,6 +110,9 @@ const char * TaskExecutor::teleop_request(const srv::Teleop::Request & request)
       return "TELEOP_BUSY";
     }
     if (storage_failed_ || recovery_required_ || !stopped() ||
+      (drive_->message.board_feedback && (!drive_->message.board_online ||
+        !drive_->message.state_fresh || !drive_->message.mode_valid ||
+        !drive_->message.automatic_mode || drive_->message.parking_mode)) ||
       !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh ||
       !arbiter_->message.standstill_confirmed || arbiter_->message.state != Arbiter::LOCKED ||
       arbiter_->message.source != Authorization::NONE || !allocate_epoch())

@@ -1,0 +1,2 @@
+vision:
+  allowed_features: [1, 2]  # 1 AprilTag, 2 QR. [] disables both.

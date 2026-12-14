@@ -36,6 +36,19 @@ for link in ptmx:pts/ptmx fd:/proc/self/fd stdin:/proc/self/fd/0 stdout:/proc/se
     [[ "$(readlink -- "$directory/$name")" == "$target" ]] || ln -sfT -- "$target" "$directory/$name"
 done
 
+# Reuse the same device inode under the read-only /dev bind. Never ask runc
+# to create devices below that mount or project the whole DRM directory.
+mkdir -p -- "$directory/dri" "$directory/nvgpu/igpu0"
+for path in nvmap host1x-fence dri/renderD128 nvgpu/igpu0/ctrl v4l2-nvenc; do
+    source=/dev/$path
+    target=$directory/$path
+    if [[ -c "$source" && ! -L "$source" ]]; then
+        [[ "$source" -ef "$target" && ! -L "$target" ]] || ln -fT -- "$source" "$target"
+    elif [[ -c "$target" || -L "$target" ]]; then
+        rm -f -- "$target"
+    fi
+done
+
 declare -A present=()
 for source in /dev/ttyUSB[0-9]* /dev/ttyACM[0-9]* /dev/video[0-9]* /dev/bus/usb/[0-9][0-9][0-9]/[0-9][0-9][0-9]; do
     [[ -c "$source" && ! -L "$source" ]] || continue

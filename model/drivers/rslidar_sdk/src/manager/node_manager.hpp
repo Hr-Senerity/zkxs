@@ -35,6 +35,13 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "utility/yaml_reader.hpp"
 #include "source/source.hpp"
 
+#ifdef ROS2_FOUND
+namespace rclcpp
+{
+class Node;
+}
+#endif
+
 namespace robosense
 {
 namespace lidar
@@ -44,7 +51,11 @@ class NodeManager
 {
 public:
 
+#ifdef ROS2_FOUND
+  void init(const YAML::Node& config, rclcpp::Node* publisher_node = nullptr);
+#else
   void init(const YAML::Node& config);
+#endif
   void start();
   void stop();
 

@@ -3,7 +3,10 @@ uint8 CANCEL=2
 uint8 RESUME=3
 uint8 NAVIGATE_THROUGH_POSES=4
 uint8 FOLLOW_PATH=5
-uint8 CONTINUE=6
+# Value 6 (standalone continue) retired. Requires a matching explicit reset.
+uint8 RESET_CONTINUE=7
+uint64 soft_generation
+uint64 execution_epoch
 uint8 operation
 string vehicle_id
 string principal

@@ -8,7 +8,8 @@ zkxs_vehicle_gateway:
     enable_map_bundle_transfer: false
     enable_follow_path: false
     enable_fleet_follow: false
-    # Set the same session and a locally paired publisher on each participating gateway.
+    enable_media_preview: false
+    # Shared LAN mirror only. Private local fleet sessions need neither field.
     fleet_session_id: ''
     fleet_view_publisher: ''
     # Additional authorized paired terminal IDs go in the string array fleet_view_readers.

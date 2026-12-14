@@ -15,6 +15,9 @@ services:
     security_opt: [no-new-privileges:true]
     network_mode: host
     environment:
+      MAKEFLAGS: "-j4"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/robot_core/colcon-defaults.yaml
       ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
       ROS_AUTOMATIC_DISCOVERY_RANGE: "${ROS_AUTOMATIC_DISCOVERY_RANGE:-SUBNET}"
       RMW_IMPLEMENTATION: rmw_fastrtps_cpp

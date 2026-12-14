@@ -5,9 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <stdexcept>
-#include <unordered_set>
 
 namespace date_adapter
 {
@@ -55,7 +53,50 @@ PointCloudFilter::PointCloudFilter(PointCloudFilterOptions options)
   }
 }
 
-void PointCloudFilter::apply_in_place(PointCloud2 & cloud) const
+void PointCloudFilter::begin_frame()
+{
+  // Reuse buckets without allocating a node for every occupied voxel.
+  used_ = 0;
+  if (++frame_ == 0) {
+    for (auto & slot : slots_) {
+      slot.frame = 0;
+    }
+    frame_ = 1;
+  }
+  if (slots_.empty()) {
+    slots_.resize(1024);
+  }
+}
+
+bool PointCloudFilter::insert_voxel(const Voxel & voxel)
+{
+  // Power-of-two capacity, at most 2/3 full. Compare all three indices on
+  // collision so the first input record in each voxel still wins.
+  const auto mask = slots_.size() - 1;
+  auto index = VoxelHash{}(voxel) & mask;
+  while (slots_[index].frame == frame_) {
+    if (slots_[index].voxel == voxel) {
+      return false;
+    }
+    index = (index + 1) & mask;
+  }
+  if ((used_ + 1) * 3 > slots_.size() * 2) {
+    std::vector<Slot> previous(slots_.size() * 2);
+    previous.swap(slots_);
+    used_ = 0;
+    for (const auto & slot : previous) {
+      if (slot.frame == frame_) {
+        insert_voxel(slot.voxel);
+      }
+    }
+    return insert_voxel(voxel);
+  }
+  slots_[index] = {voxel, frame_};
+  ++used_;
+  return true;
+}
+
+void PointCloudFilter::apply_in_place(PointCloud2 & cloud)
 {
   if (!options_.box_enabled && !options_.voxel_enabled) {
     return;
@@ -65,9 +106,8 @@ void PointCloudFilter::apply_in_place(PointCloud2 & cloud) const
   const std::array<const PointField *, 3> fields{
     &find_float_field(cloud, "x"), &find_float_field(cloud, "y"), &find_float_field(cloud, "z")};
   const bool swap_bytes = needs_byte_swap(cloud);
-  std::optional<std::unordered_set<Voxel, VoxelHash>> occupied;
   if (options_.voxel_enabled) {
-    occupied.emplace();
+    begin_frame();
   }
   PackedRecords packed(cloud);
 
@@ -93,12 +133,12 @@ void PointCloudFilter::apply_in_place(PointCloud2 & cloud) const
           continue;
         }
       }
-      if (occupied) {
+      if (options_.voxel_enabled) {
         const Voxel voxel{
           voxel_coordinate(xyz[0], options_.leaf_size_m),
           voxel_coordinate(xyz[1], options_.leaf_size_m),
           voxel_coordinate(xyz[2], options_.leaf_size_m)};
-        if (!occupied->insert(voxel).second) {
+        if (!insert_voxel(voxel)) {
           continue;
         }
       }

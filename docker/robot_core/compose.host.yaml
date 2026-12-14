@@ -1,3 +1,0 @@
-services:
-  robot_core:
-    network_mode: host

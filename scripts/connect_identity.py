@@ -211,21 +211,45 @@ def administer(directory, vehicle, action, terminal=None):
         publish_code(directory, selected)
 
 
-def desktop(directory, vehicle, lock):
-    print('1 显示配对码\n2 列出终端\n3 允许此终端操控\n4 刷新配对码\n5 终端丢失')
-    choice = input('操作编号和回车 ').strip()
-    action = {'1': 'show', '2': 'list', '3': 'allow', '4': 'rotate', '5': 'lost'}.get(choice)
-    if not action:
-        return
-    terminal = identifier(input('终端 ID ').strip()) if action in {'allow', 'lost'} else None
-    if action in {'rotate', 'lost'} and input('输入 YES 确认 ').strip() != 'YES':
-        return
+def desktop_action(directory, vehicle, lock, action, terminal=None):
     fcntl.flock(lock, fcntl.LOCK_EX)
-    result = administer(directory, vehicle, action, terminal)
-    if result:
-        print(result)
-    if action != 'show':
-        print('操作完成')
+    try:
+        return administer(directory, vehicle, action, terminal)
+    except OSError as error:
+        # Treat identity storage errors separately from terminal or GUI failures.
+        raise ValueError(str(error)) from error
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def desktop(directory, vehicle, lock):
+    actions = {'1': 'show', '2': 'list', '3': 'allow', '4': 'rotate', '5': 'lost'}
+    while True:
+        try:
+            print('1 显示配对码\n2 列出终端\n3 允许此终端操控\n4 刷新配对码\n5 终端丢失\n0 退出')
+            choice = input('操作编号和回车 ').strip()
+            if choice == '0':
+                return
+            if choice not in actions:
+                continue
+            action = actions[choice]
+            terminal = None
+            if action in {'allow', 'lost'}:
+                if not desktop_action(directory, vehicle, lock, 'list'):
+                    print('尚无已配对终端。')
+                    continue
+                value = input('终端 ID（回车返回） ').strip()
+                if not value:
+                    continue
+                terminal = identifier(value)
+            if action in {'rotate', 'lost'} and input('输入 YES 确认 ').strip() != 'YES':
+                continue
+            result = desktop_action(directory, vehicle, lock, action, terminal)
+            print(result or ('尚无已配对终端。' if action == 'list' else '操作完成。'))
+        except EOFError:
+            return
+        except (argparse.ArgumentTypeError, ValueError, sqlite3.DatabaseError) as error:
+            print(f'操作失败：{error}')
 
 
 def desktop_gui(directory, vehicle, lock):
@@ -237,29 +261,15 @@ def desktop_gui(directory, vehicle, lock):
         )
         if answer.returncode in (1, 5):
             return None
-        answer.check_returncode()
+        if answer.returncode:
+            # Do not include dialog arguments (possibly the pairing code) in errors.
+            raise subprocess.CalledProcessError(answer.returncode, 'zenity')
         return answer.stdout.rstrip('\n')
 
-    def run(action, terminal=None):
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            return administer(directory, vehicle, action, terminal)
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
-
-    try:
-        action = dialog(
-            '--list', '--width=460', '--height=330', '--text=选择连接管理操作',
-            '--column=ID', '--hide-column=1',
-            '--column=操作', '--print-column=1', '--ok-label=继续', '--cancel-label=关闭',
-            'show', '显示配对码', 'list', '列出终端', 'allow', '允许此终端操控',
-            'rotate', '刷新配对码', 'lost', '终端丢失',
-        )
-        if not action:
-            return
+    def operate(action):
         terminal = None
         if action in {'allow', 'lost'}:
-            terminals = run('list')
+            terminals = desktop_action(directory, vehicle, lock, 'list')
             if not terminals:
                 dialog('--info', '--text=尚无已配对终端。')
                 return
@@ -271,17 +281,35 @@ def desktop_gui(directory, vehicle, lock):
             )
             if not terminal:
                 return
+            if terminal not in rows[::2]:
+                raise ValueError('Invalid terminal selection')
         if action in {'rotate', 'lost'}:
             prompt = ('刷新配对码后，已登记终端保持连接。'
                       if action == 'rotate' else f'撤销终端 {terminal} 并刷新配对码？')
             if dialog('--question', f'--text={prompt}', '--ok-label=确认', '--cancel-label=取消') is None:
                 return
-        result = run(action, terminal)
+        result = desktop_action(directory, vehicle, lock, action, terminal)
         message = result or ('尚无已配对终端。' if action == 'list' else '操作完成。')
         dialog('--info', '--no-markup', f'--text={message}', '--ok-label=关闭')
-    except (OSError, ValueError, sqlite3.DatabaseError) as error:
-        dialog('--error', '--no-markup', f'--text={error}')
-        raise
+
+    while True:
+        action = dialog(
+            '--list', '--width=460', '--height=330', '--text=选择连接管理操作',
+            '--column=ID', '--hide-column=1',
+            '--column=操作', '--print-column=1', '--ok-label=继续', '--cancel-label=关闭',
+            'show', '显示配对码', 'list', '列出终端', 'allow', '允许此终端操控',
+            'rotate', '刷新配对码', 'lost', '终端丢失',
+        )
+        if action is None:
+            return
+        if not action:
+            continue
+        if action not in {'show', 'list', 'allow', 'rotate', 'lost'}:
+            raise ValueError('Unexpected connection menu selection')
+        try:
+            operate(action)
+        except (ValueError, sqlite3.DatabaseError) as error:
+            dialog('--error', '--no-markup', f'--text={error}')
 
 
 def desktop_exec_arg(value):
@@ -359,8 +387,6 @@ def main():
                         print(result)
     except (OSError, ValueError, sqlite3.DatabaseError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Connect: {error}\n')
-    if args.action == 'desktop':
-        input('按回车关闭 ')
 
 
 if __name__ == '__main__':

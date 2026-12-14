@@ -5,6 +5,8 @@
 #include <string>
 
 #include <rclcpp/rclcpp.hpp>
+#include <zkxs_velocity_arbiter/msg/arbiter_status.hpp>
+#include <zkxs_velocity_arbiter/msg/drive_safety.hpp>
 #include <zkxs_task_executor/msg/map_view.hpp>
 #include <zkxs_task_executor/msg/readiness.hpp>
 
@@ -16,6 +18,8 @@ public:
   explicit MapCoordinator(rclcpp::Node & node);
   ~MapCoordinator();
 
+  void observe_drive(zkxs_velocity_arbiter::msg::DriveSafety::ConstSharedPtr value);
+  void observe_arbiter(zkxs_velocity_arbiter::msg::ArbiterStatus::ConstSharedPtr value);
   bool busy() const;
   bool knows(const std::string & id) const;
   std::string begin(const msg::MapJob & job);

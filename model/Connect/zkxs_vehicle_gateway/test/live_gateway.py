@@ -379,6 +379,18 @@ def test(client, identity, args, sim, gateway):
     assert client.request('POST', '/tasks', 409, navigation(rev, correct, fields),
                           b)['error']['code'] == 'LEASE_EXPIRED'
     assert client.request('POST', '/tasks', 202, submit, b) == accepted
+    # Change binding faster than the 200 ms pose sampler with no connected client.
+    # A moved-from localization object on a coincident tick would fault the gateway.
+    for epoch in range(3, 35):
+        sim.binding = MapBinding(kind=1, map_id='yard-v1', version='9', coordinate_epoch=epoch)
+        time.sleep(.045)
+    def coherent_pose():
+        snapshot = get_state(observer)
+        binding = snapshot['localization']['binding']
+        return (binding and binding['coordinate_epoch'] == '34' and snapshot['pose'] and
+                snapshot['pose']['binding'] == binding and snapshot['health']['navigation'] == 'READY')
+    eventually(coherent_pose)
+    print('PASS clientless binding changes / fresh pose matches final localization scope', flush=True)
     # Reproduce the crash window after executor accepted but before gateway committed its response.
     stop(gateway[0])
     with sqlite3.connect(identity / 'gateway.sqlite3') as db:
@@ -420,7 +432,7 @@ def main():
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--vehicle', default='zkxs-gw-check')
     parser.add_argument('--hold-after-s', type=int, default=0)
-    parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'fleet_follow', 'serve', 'parameters',
+    parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'fleet_follow', 'private_follow', 'serve', 'parameters',
                                                'lease_renew_quota', 'self_unpair'),
                         default='v1')
     args = parser.parse_args()
@@ -481,11 +493,13 @@ def run(args, cleanup, stopping):
     launch('zkxs_velocity_arbiter', 'velocity_arbiter.launch.py')
     task_executor = launch('zkxs_task_executor', 'task_executor.launch.py',
         config('zkxs_task_executor', {'vehicle_id': args.vehicle,
-            'enable_fleet_follow':args.scenario == 'fleet_follow',
+            'enable_fleet_follow':args.scenario in ('fleet_follow','private_follow'),
             'state_file': str(args.directory / 'task.cbor')}))
     params = {'vehicle_id': args.vehicle,
         'vehicle_name': 'Gateway validation', 'bind_addresses': list(dict.fromkeys(
             ['127.0.0.1', args.bind])), 'port': args.port, 'identity_directory': str(identity)}
+    if args.scenario == 'private_follow':
+        params.update(enable_fleet_follow=True)
     if args.scenario in ('fleet','fleet_follow'):
         params.update(fleet_session_id='test-fleet',fleet_view_publisher='fleet-publisher',
                       fleet_view_readers=['radio-reader'],enable_fleet_follow=args.scenario=='fleet_follow')
@@ -505,9 +519,9 @@ def run(args, cleanup, stopping):
     elif args.scenario == 'fleet':
         from fleet_view import exercise
         exercise(client, identity, args, sim, fixture_session, gateway)
-    elif args.scenario == 'fleet_follow':
+    elif args.scenario in ('fleet_follow','private_follow'):
         from fleet_follow_gateway import exercise
-        exercise(client,identity,args,sim,fixture_session)
+        exercise(client,identity,args,sim,fixture_session,gateway)
     elif args.scenario == 'parameters':
         from parameters import exercise
         launch('date_adapter', 'date_adapter.launch.py', 'enable_imu:=false')
