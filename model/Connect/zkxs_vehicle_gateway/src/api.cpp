@@ -2450,6 +2450,7 @@ void Api::reconcile()
         {"health", {{"navigation", navigation ? "READY" : "UNAVAILABLE"},
           {"localization", ready ? "READY" : "UNAVAILABLE"},
           {"drive", !safe_fresh ? "UNKNOWN" : sample.drive->healthy ? "READY" : "DEGRADED"},
+          {"lidar", sample.lidar}, {"lidar_detail", sample.lidar_detail},
           {"chassis", chassis}, {"battery_pct", nullptr}}}};
   for (const auto & [key, value] : next.items()) {
     if (!state_.contains(key) || state_[key] != value) {

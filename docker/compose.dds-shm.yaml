@@ -1,0 +1,30 @@
+# 默认用 SHM + UDPv4。Compose 需支持 !reset，使用前先执行 compose config。
+services:
+  robot_core:
+    ipc: host
+    user: "${ZKXS_CONNECT_UID:-1000}:${ZKXS_CONNECT_GID:-1000}"
+    # 清除基础文件中覆盖 /dev/shm 的私有 tmpfs。
+    tmpfs: !reset []
+    environment:
+      ZKXS_DDS_SHM_PARTICIPANTS: "${ZKXS_DDS_SHM_PARTICIPANTS:-16}"
+      FASTRTPS_DEFAULT_PROFILES_FILE: "/etc/zkxs/fastdds/shm/profiles.xml"
+    volumes:
+      # core 还绑定了专用 /dev，显式挂载宿主 /dev/shm 以覆盖其 shm 子目录。
+      - type: bind
+        source: /dev/shm
+        target: /dev/shm
+        read_only: false
+        bind:
+          create_host_path: false
+  vision:
+    ipc: host
+    user: "${ZKXS_CONNECT_UID:-1000}:${ZKXS_CONNECT_GID:-1000}"
+    environment:
+      FASTRTPS_DEFAULT_PROFILES_FILE: "/etc/zkxs/fastdds/shm/profiles.xml"
+    volumes:
+      - type: bind
+        source: /dev/shm
+        target: /dev/shm
+        read_only: false
+        bind:
+          create_host_path: false

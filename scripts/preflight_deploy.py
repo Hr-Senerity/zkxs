@@ -6,6 +6,7 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -106,9 +107,112 @@ def check_space(locations):
                + ('.' if writable else '; filesystem is read-only.'))
 
 
-def check_configuration(services, running, build_images):
+def active_shm_segments(project, host_shm):
+    # A reader can map other participants' segments. Credit only a live exclusive
+    # owner lock in this Compose project's Core/Vision, never stale files.
+    if not project:
+        return []
+    try:
+        rows = command('docker', 'ps', '--filter', f'label=com.docker.compose.project={project}',
+                       '--format', '{{.ID}} {{.Label "com.docker.compose.service"}}')
+        pids = set()
+        for row in rows.splitlines():
+            container, _, role = row.partition(' ')
+            if role in ('robot_core', 'vision'):
+                pids.update(command('docker', 'top', container, '-eo', 'pid').split()[1:])
+        if not pids:
+            return []
+        locks = set()
+        for row in Path('/proc/locks').read_text().splitlines():
+            parts = row.split()
+            if len(parts) >= 6 and parts[1:4] == ['FLOCK', 'ADVISORY', 'WRITE'] and parts[4] in pids:
+                major, minor, inode = parts[5].split(':')
+                locks.add((os.makedev(int(major, 16), int(minor, 16)), int(inode)))
+        segments = {}
+        for path in host_shm.glob('fastrtps_*_el'):
+            if not re.fullmatch(r'fastrtps_[0-9a-fA-F]{16}_el', path.name):
+                continue
+            try:
+                lock = path.lstat()
+                if (lock.st_dev, lock.st_ino) in locks:
+                    segment = path.with_name(path.name[:-3]).lstat()
+                    if stat.S_ISREG(segment.st_mode):
+                        segments[segment.st_dev, segment.st_ino] = segment.st_blocks * 512
+            except FileNotFoundError:
+                continue  # Participant shut down during inspection.
+        return list(segments.values())
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        report('WARN', f'Cannot verify active SHM ownership, counting free space only: {error}')
+        return []
+
+
+def check_dds_shm(services, project=None):
+    mixed_profile = '/etc/zkxs/fastdds/shm/profiles.xml'
+    roles = ('robot_core', 'vision')
+    profile_key = 'FASTRTPS_DEFAULT_PROFILES_FILE'
+    for role in roles:
+        service = services[role]
+        if service.get('environment', {}).get(profile_key) != mixed_profile:
+            report('BLOCK', f'{role} must load the same mixed Fast DDS profile.')
+        dds_mount = next((item for item in service.get('volumes', [])
+                          if item.get('target') == '/etc/zkxs/fastdds'), {})
+        relative_profile = Path(mixed_profile).relative_to('/etc/zkxs/fastdds')
+        if not dds_mount.get('source') or not (Path(dds_mount['source']) / relative_profile).is_file():
+            report('BLOCK', f'{role} is missing {relative_profile} in its mounted Fast DDS config.')
+        if service.get('network_mode') != 'host' or service.get('ipc') != 'host':
+            report('BLOCK', f'{role} needs host networking and host IPC in mixed DDS mode.')
+        if any(mount.split(':', 1)[0] == '/dev/shm' for mount in (service.get('tmpfs') or ())):
+            report('BLOCK', f'{role} still has a private /dev/shm tmpfs.')
+        mount = next((item for item in service.get('volumes', [])
+                      if item.get('target') == '/dev/shm'), {})
+        if (mount.get('type') != 'bind' or mount.get('source') != '/dev/shm'
+                or mount.get('read_only')):
+            report('BLOCK', f'{role} needs a writable bind mount from host /dev/shm.')
+    user = services['robot_core'].get('user')
+    if not user or user != services['vision'].get('user'):
+        report('BLOCK', 'Mixed DDS services must use matching configured users.')
+
+    host_shm = Path('/dev/shm')
+    free = shutil.disk_usage(host_shm).free
+    readonly = os.statvfs(host_shm).f_flag & os.ST_RDONLY
+    mib = 1024 ** 2
+    fallback = 'Set ZKXS_DDS_MODE=udp in the deployment env and rerun deploy --check.'
+    raw_count = services['robot_core'].get('environment', {}).get('ZKXS_DDS_SHM_PARTICIPANTS', '16')
+    if not re.fullmatch(r'[1-9][0-9]{0,3}', str(raw_count)):
+        report('BLOCK', f'ZKXS_DDS_SHM_PARTICIPANTS must be an integer from 1 to 9999. {fallback}')
+        return
+    # A 64 MiB transport creates a ~67 MiB file on the target. Reserve space
+    # for port metadata per participant and one shared safety margin.
+    segments = active_shm_segments(project, host_shm)
+    count = max(int(raw_count), len(segments))
+    per_participant_mib = 68
+    required_mib = count * per_participant_mib + 64
+    credit = sum(min(size, per_participant_mib * mib) for size in segments)
+    shortfall = required_mib * mib - free - credit
+    budget = (f'Host /dev/shm free {free / mib:.1f} MiB, active project segments '
+              f'{len(segments)} ({credit / mib:.1f} MiB credited), '
+              f'budget {required_mib} MiB ({count} x {per_participant_mib} + 64 MiB)')
+    if readonly:
+        report('BLOCK', f'Host /dev/shm is read-only. {fallback}')
+    elif shortfall > 0:
+        report('BLOCK', f'{budget}, shortfall {(shortfall + mib - 1) // mib} MiB. {fallback}')
+    else:
+        report('PASS', budget)
+
+
+def check_preview_topic(environment):
+    topic = environment.get('ZKXS_POINTCLOUD_PREVIEW_TOPIC')
+    if topic and not re.fullmatch(r'(?:~/|/)?[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*', topic):
+        raise ValueError('Invalid ZKXS_POINTCLOUD_PREVIEW_TOPIC. Use a literal ROS topic '
+                         'such as /rslidar_points_filtered or unset the override.')
+
+
+def check_configuration(services, running, build_images, dds_mode, project=None):
+    if dds_mode == 'mixed':
+        check_dds_shm(services, project)
     core = services['robot_core']
     environment = core['environment']
+    check_preview_topic(environment)
     user = environment['ZKXS_DEPLOY_USER']
     vehicle = environment['ZKXS_VEHICLE_ID']
     if not re.fullmatch(r'[a-z_][a-z0-9_-]*', user):
@@ -178,11 +282,15 @@ def check_configuration(services, running, build_images):
 
 
 def main():
-    _, config, build_images, *running = sys.argv
     try:
+        if sys.argv[1:] == ['--shm-only']:
+            model = json.load(sys.stdin)
+            check_dds_shm(model['services'], model.get('name'))
+            return bool(errors)
+        _, config, build_images, dds_mode, *running = sys.argv
         with open(config) as stream:
-            services = json.load(stream)['services']
-        check_configuration(services, running, build_images)
+            model = json.load(stream)
+        check_configuration(model['services'], running, build_images, dds_mode, model.get('name'))
     except (OSError, KeyError, ValueError, StopIteration, subprocess.SubprocessError) as error:
         report('BLOCK', f'Could not validate deployment configuration: {error}')
     if not (shutil.which('avahi-daemon') or Path('/usr/sbin/avahi-daemon').is_file()) or subprocess.run(

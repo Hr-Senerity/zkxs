@@ -33,9 +33,10 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #pragma once
 
-#include <atomic>
-
 #include "source/source.hpp"
+
+#include <atomic>
+#include <stdexcept>
 
 #include <rs_driver/api/lidar_driver.hpp>
 #include <rs_driver/utility/sync_queue.hpp>
@@ -169,7 +170,7 @@ inline void SourceDriver::init(const YAML::Node& config)
   if (!driver_ptr_->init(driver_param))
   {
     RS_ERROR << "Driver Initialize Error...." << RS_REND;
-    exit(-1);
+    throw std::runtime_error("RSLidar driver initialization failed");
   }
 }
 

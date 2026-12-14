@@ -46,6 +46,7 @@ constexpr double min_height = 0.05;
 constexpr double max_height = 0.50;
 constexpr double split_height = 0.22;
 constexpr double scan_age = 0.25;
+constexpr auto scan_discovery_timeout = std::chrono::seconds(1);
 constexpr double odom_age = 0.20;
 constexpr auto standstill_time = std::chrono::milliseconds(120);
 
@@ -232,8 +233,25 @@ public:
 
     distance_ = std::min(distance_, max_distance);
     speed_ = std::min(speed_, max_speed);
+    const auto node = node_.lock();
+    if (!node) {
+      return blocked("behavior server unavailable");
+    }
+    {
+      const std::lock_guard lock(mutex_);
+      inputs_.scan = {};
+      const auto generation = ++scan_generation_;
+      scan_sub_ = node->create_subscription<Cloud>(scan_topic_, rclcpp::SensorDataQoS().keep_last(1),
+        [this, generation](Cloud::ConstSharedPtr scan) {
+          const std::lock_guard lock(mutex_);
+          if (generation == scan_generation_) {
+            inputs_.scan = {std::move(scan), SteadyClock::now()};
+          }
+        });
+    }
     const auto now = SteadyClock::now();
     deadline_ = now + std::chrono::nanoseconds(allowance.nanoseconds());
+    scan_discovery_deadline_ = now + scan_discovery_timeout;
     start_.reset();
     braking_ = false;
     beginStop(now);
@@ -256,6 +274,9 @@ public:
       }
       if (braking_) {
         return {Status::SUCCEEDED, Action::Result::NONE};
+      }
+      if (!inputs.scan.data && now < scan_discovery_deadline_) {
+        return {Status::RUNNING};
       }
     }
 
@@ -364,23 +385,41 @@ public:
       };
     map_sub_ = subscribe(node, parameter("checked_costmap_topic", "/local_costmap/costmap"),
         rclcpp::QoS(1).reliable().transient_local(), inputs_.grid);
-    scan_sub_ = subscribe(node, parameter("checked_scan_topic", "/rslidar_points"),
-        rclcpp::SensorDataQoS().keep_last(1), inputs_.scan);
+    scan_topic_ = parameter("checked_scan_topic", "/rslidar_points");
     odom_sub_ = subscribe(node, parameter("checked_odom_topic", "/odom"),
         rclcpp::SensorDataQoS().keep_last(1), inputs_.odom);
     lidar_frame_ = parameter("lidar_frame", "rslidar");
   }
 
+  void onActionCompletion(std::shared_ptr<Action::Result>) override
+  {
+    closeScan();
+  }
+
+  void deactivate() override
+  {
+    Base::deactivate();
+    closeScan();
+  }
+
   void onCleanup() override
   {
     map_sub_.reset();
-    scan_sub_.reset();
+    closeScan();
     odom_sub_.reset();
     std::lock_guard lock(mutex_);
     inputs_ = {};
   }
 
 private:
+  void closeScan()
+  {
+    const std::lock_guard lock(mutex_);
+    scan_sub_.reset();
+    ++scan_generation_;
+    inputs_.scan = {};
+  }
+
   struct Start
   {
     Pose map;
@@ -472,8 +511,11 @@ private:
   std::mutex mutex_;
   Inputs inputs_;
   std::string lidar_frame_;
+  std::string scan_topic_;
+  std::uint64_t scan_generation_{0};
   std::optional<Start> start_;
   SteadyClock::time_point deadline_{};
+  SteadyClock::time_point scan_discovery_deadline_{};
   SteadyClock::time_point zero_since_{};
   std::optional<rclcpp::Time> first_still_stamp_;
   bool braking_{false};

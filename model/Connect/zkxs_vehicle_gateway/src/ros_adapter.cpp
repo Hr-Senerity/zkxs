@@ -47,6 +47,33 @@ void update_odom(std::optional<nav_msgs::msg::Odometry> & current,
 RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
 {
   const auto reliable = rclcpp::QoS(10).reliable();
+  // Display only. Never derive navigation or drive permissions from this heartbeat.
+  using Diagnostics = diagnostic_msgs::msg::DiagnosticArray;
+  diagnostics_ = create_subscription<Diagnostics>("/diagnostics", reliable,
+    [this](Diagnostics::ConstSharedPtr incoming) {
+      for (const auto & status : incoming->status) {
+        if (status.name != "zkxs/lidar_pipeline" || status.hardware_id != "airy_lidar") {
+          continue;
+        }
+        const auto & detail = status.message;
+        using Status = diagnostic_msgs::msg::DiagnosticStatus;
+        std::string state = "UNKNOWN";
+        if (status.level == Status::OK && detail == "READY") {
+          state = "READY";
+        } else if (status.level == Status::WARN && detail.starts_with("STARTING")) {
+          state = "STARTING";
+        } else if (status.level == Status::WARN && detail == "EMPTY: pointcloud_filter") {
+          state = "EMPTY";
+        } else if (status.level == Status::ERROR) {
+          state = detail.starts_with("STALE:") ? "STALE" : "NOT_READY";
+        }
+        std::lock_guard lock(mutex_);
+        state_.lidar = std::move(state);
+        state_.lidar_detail = detail;
+        lidar_received_ = std::chrono::steady_clock::now();
+        break;
+      }
+    });
   readiness_ = create_subscription<Ready>("/task_executor/readiness", reliable,
     [this](Ready::ConstSharedPtr incoming) {
       std::lock_guard lock(mutex_);
@@ -139,6 +166,10 @@ RosAdapter::State RosAdapter::sample(bool drain_updates)
 {
   std::lock_guard lock(mutex_);
   State result;
+  if (std::chrono::steady_clock::now() - lidar_received_ < 2s) {
+    result.lidar = state_.lidar;
+    result.lidar_detail = state_.lidar_detail;
+  }
   result.ready = state_.ready;
   result.arbiter = state_.arbiter;
   result.drive = state_.drive;

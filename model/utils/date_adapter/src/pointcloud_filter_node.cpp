@@ -1,3 +1,4 @@
+#include "output_pulse.hpp"
 #include "date_adapter/pointcloud_filter.hpp"
 #include "date_adapter/cloud_deskew.hpp"
 
@@ -9,6 +10,7 @@
 
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
 
 namespace date_adapter
 {
@@ -33,8 +35,8 @@ bool keep_inside(const std::string & mode)
 class PointCloudFilterNode : public rclcpp::Node
 {
 public:
-  PointCloudFilterNode()
-  : Node("pointcloud_filter"), filter_(declare_options())
+  explicit PointCloudFilterNode(const rclcpp::NodeOptions & options)
+  : Node("pointcloud_filter", options), filter_(declare_options())
   {
     rcl_interfaces::msg::ParameterDescriptor startup_only;
     startup_only.read_only = true;
@@ -86,7 +88,10 @@ private:
   {
     try {
       filter_.apply_in_place(*cloud);
+      const auto stamp = cloud->header.stamp;
+      const bool empty = cloud->width == 0 || cloud->height == 0 || cloud->data.empty();
       publisher_->publish(std::move(cloud));
+      pulse_.sent(stamp, empty);
       return true;
     } catch (const std::invalid_argument & error) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s", error.what());
@@ -139,22 +144,16 @@ private:
   std::unique_ptr<CloudDeskew> deskew_;
   OnSetParametersCallbackHandle::SharedPtr validate_parameters_;
   PostSetParametersCallbackHandle::SharedPtr commit_parameters_;
+  OutputPulse pulse_{*this};
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr subscription_;
 };
 
+std::shared_ptr<rclcpp::Node> make_pointcloud_filter_node(const rclcpp::NodeOptions & options)
+{
+  return std::make_shared<PointCloudFilterNode>(options);
+}
+
 }  // namespace date_adapter
 
-int main(int argc, char ** argv)
-{
-  rclcpp::init(argc, argv);
-  int exit_code = 0;
-  try {
-    rclcpp::spin(std::make_shared<date_adapter::PointCloudFilterNode>());
-  } catch (const std::exception & error) {
-    RCLCPP_ERROR(rclcpp::get_logger("pointcloud_filter"), "%s", error.what());
-    exit_code = 1;
-  }
-  rclcpp::shutdown();
-  return exit_code;
-}
+RCLCPP_COMPONENTS_REGISTER_NODE(date_adapter::PointCloudFilterNode)
