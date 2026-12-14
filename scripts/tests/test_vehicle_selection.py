@@ -30,7 +30,6 @@ class SelectionTest(unittest.TestCase):
         for directory in ('model/launch', 'model/vision/zkxs_vision_control/config'):
             shutil.copytree(ROOT / directory, self.root / directory)
         for item in ['docker/vehicle-package.sh', 'docker/run-launch.sh', 'scripts/vehicle_config.py',
-                     'scripts/prepare_nav2.py',
                      'model/drivers/zkxs_device_launch/zkxs_device_launch/__init__.py',
                      *(f'docker/{role}/colcon-defaults.yaml' for role in ROLES)]:
             path = self.root / item
@@ -41,7 +40,6 @@ class SelectionTest(unittest.TestCase):
             shutil.copytree(ROOT / path, self.root / path)
         launch = self.root / 'model/launch'
         self.track = launch / 'track_launch'
-        (self.track / 'robot_core/config/function/nav2.yaml').unlink(missing_ok=True)
         self.alt = launch / 'demo_bringup'
         shutil.copytree(self.track, self.alt)
         for path in self.alt.rglob('*'):
@@ -50,7 +48,7 @@ class SelectionTest(unittest.TestCase):
         function = self.alt / 'robot_core/config/function'
         for tree in function.glob('track_navigate_*.xml'):
             tree.rename(function / tree.name.replace('track_navigate_', 'other_'))
-        nav = function / 'nav2.default.yaml'
+        nav = function / 'nav2.yaml'
         nav.write_text(nav.read_text().replace('track_launch', self.alt.name)
                        .replace('track_navigate_', 'other_'))
         registry = launch / 'zkxs_vehicle_selection/package.xml'
@@ -66,7 +64,7 @@ class SelectionTest(unittest.TestCase):
 
     def test_selection(self):
         validate(self.services)
-        self.assertFalse((self.track / 'robot_core/config/function/nav2.yaml').exists())
+        self.assertTrue((self.track / 'robot_core/config/function/nav2.yaml').is_file())
         self.assertEqual(vehicle_package(self.root, None), 'track_launch')
         for bad in ('', '../track', 'missing', 'demo_bringup'):
             with self.assertRaises(ValueError):
@@ -87,7 +85,7 @@ class SelectionTest(unittest.TestCase):
     def test_behavior_tree(self):
         for service in self.services.values():
             service['environment']['ZKXS_VEHICLE_TYPE'] = 'demo'
-        nav = self.alt / 'robot_core/config/function/nav2.default.yaml'
+        nav = self.alt / 'robot_core/config/function/nav2.yaml'
         valid = nav.read_text()
         nav.write_text(valid.replace('demo_bringup', 'track_launch'))
         with self.assertRaisesRegex(ValueError, 'default_nav_to_pose_bt_xml'):
@@ -208,8 +206,7 @@ class SelectionTest(unittest.TestCase):
                 self.assertIs(data[key], True)
             self.assertEqual(data['vehicle_id'], 'test-42')
         self.assertEqual(task['program_vehicle_package'], selected.name)
-        self.assertEqual(gateway['nav2_config_file'],
-                         str((selected / 'robot_core/config/function/nav2.yaml').resolve()))
+        self.assertNotIn('nav2_config_file', gateway)
         self.assertTrue(task['enable_teleop'] and gateway['enable_map_bundle_transfer'])
         self.assertIs(gateway['enable_media_preview'], True)
         self.assertIs(gateway['enable_nv12_preview'], True)
@@ -224,14 +221,17 @@ class SelectionTest(unittest.TestCase):
 
     def test_installed(self):
         runtime = self.track / 'robot_core/config/function/nav2.yaml'
-        shutil.copyfile(runtime.with_name('nav2.default.yaml'), runtime)
         for role in ROLES:
             share = self.root / 'install' / role / 'track_launch/share/track_launch'
             shutil.copytree(self.track, share)
-            link = share / runtime.relative_to(self.track)
-            link.unlink()
-            link.symlink_to(runtime)
             shutil.copyfile(ROOT / 'scripts/vehicle_config.py', share / 'vehicle_config.py')
+        validate(self.services, installed=True)
+        copy = self.root / 'install/robot_core/track_launch/share/track_launch' / runtime.relative_to(self.track)
+        copy.write_bytes(b'# inconsistent')
+        with self.assertRaisesRegex(ValueError, 'installed Nav2'):
+            validate(self.services, installed=True)
+        copy.unlink()
+        copy.symlink_to(runtime)
         validate(self.services, installed=True)
         installed = share / 'vision/config/capabilities.yaml'
         original = installed.read_text()

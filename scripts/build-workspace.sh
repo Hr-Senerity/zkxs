@@ -43,7 +43,6 @@ if [[ "$role" == robot_core ]]; then
     exec 9>>"$build/_mola-build.lock"
     flock 9
     check_core_layout
-    python3 -B scripts/prepare_nav2.py "model/launch/$vehicle_package/robot_core/config/function"
     inputs=$({ dpkg-query -W -f='${binary:Package} ${Version}\n'
                sha256sum "$COLCON_DEFAULTS_FILE" docker/robot_core/core-package-options.cmake
              } | sha256sum | cut -d' ' -f1)

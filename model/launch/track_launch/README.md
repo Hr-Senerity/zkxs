@@ -11,19 +11,12 @@ files override package defaults before deployment identity, path and binding set
 
 ## Nav2 settings
 
-Core builds create `robot_core/config/function/nav2.yaml` from
-[`nav2.default.yaml`](robot_core/config/function/nav2.default.yaml) when absent.
-Keep one checkout per vehicle. Back up any local changes to the old tracked
-`nav2.yaml` before upgrading. New builds preserve existing values and add missing
-keys. Git ignores the runtime file. The deployment check never creates it.
-
-Edit the runtime file for both the manual and Task launch entries. Restart Nav2
-to load manual edits. For the goal/progress and critic groups, OmniFleet can
-also apply the file values live while stopped with no navigation goal.
-Online changes are read back from the controller and saved to the same file.
-With the business stopped, the gateway saves first and confirms on startup.
-Resetting a field or group copies its factory values. Direct ROS parameter
-service calls alone change only the live node.
+Both manual and Task launches load the same version-controlled
+[nav2.yaml](robot_core/config/function/nav2.yaml). Deploy configuration changes
+with the vehicle software. P1 changes only the running controller. The gateway
+verifies live values and stores receipts for reconciliation, never for launch.
+A new controller loads the vehicle configuration. Disconnecting the App or
+restarting the gateway alone leaves live controller values unchanged.
 
 ## Launch ownership
 

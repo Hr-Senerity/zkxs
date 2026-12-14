@@ -127,7 +127,7 @@ def clean_identity(directory):
         raise RuntimeError('Refusing to clean an identity directory replaced by a symlink')
     for name in ('private-key.pem', 'gateway.sqlite3', 'gateway.sqlite3-journal',
                  'gateway.sqlite3-wal', 'gateway.sqlite3-shm', 'certificate.pem',
-                 'gateway.lock', '.isolated-test-identity', 'p1-parameters.json'):
+                 'gateway.lock', '.isolated-test-identity'):
         (directory / name).unlink(missing_ok=True)
 
 
@@ -498,12 +498,6 @@ def run(args, cleanup, stopping):
     params = {'vehicle_id': args.vehicle,
         'vehicle_name': 'Gateway validation', 'bind_addresses': list(dict.fromkeys(
             ['127.0.0.1', args.bind])), 'port': args.port, 'identity_directory': str(identity)}
-    if args.scenario == 'parameters':
-        template = (Path(__file__).resolve().parents[3] /
-                    'launch/track_launch/robot_core/config/function/nav2.default.yaml').read_bytes()
-        for filename in ('nav2.default.yaml', 'nav2.yaml'):
-            (args.directory / filename).write_bytes(template)
-        params['nav2_config_file'] = str(args.directory / 'nav2.yaml')
     if args.scenario == 'private_follow':
         params.update(enable_fleet_follow=True)
     if args.scenario in ('fleet','fleet_follow'):

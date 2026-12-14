@@ -63,7 +63,6 @@ def generate_launch_description():
         remappings=[('/rslidar_points', preview_topic)],
         parameters=[*parameters('zkxs_vehicle_gateway', 'gateway.yaml'), {
             'identity_directory': identity,
-            'nav2_config_file': str((core / 'config/function/nav2.yaml').resolve()),
             'vehicle_id': os.environ['ZKXS_VEHICLE_ID'],
             'vehicle_name': os.environ['ZKXS_GATEWAY_NAME'],
             'port': int(os.environ['ZKXS_GATEWAY_PORT']),

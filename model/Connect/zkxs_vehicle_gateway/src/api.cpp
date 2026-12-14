@@ -395,45 +395,7 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
       {"media_profiles", media_.profiles()}}},
     {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}, {"vision", vision_json(nullptr)}};
   state_["capabilities"]["parameters"] = true;
-  // Recover outstanding receipts only. The controller always starts from nav2.yaml.
-  Json pending_nav2 = Json::object();
-  for (const auto * key : {"nav2_goal_progress", "nav2_critics"}) {
-    const auto row = store_.one(
-      "SELECT principal,id,response FROM requests WHERE intent='parameters' AND created>? "
-      "AND json_extract(response,'$.group')=? AND json_extract(response,'$.status') "
-      "IN ('PENDING_START','APPLIED') ORDER BY rowid DESC LIMIT 1",
-      {std::to_string(seconds_now() - request_window), key});
-    if (row) {
-      const auto receipt = Json::parse(row->at(2));
-      if (receipt.at("status") == "PENDING_START") {
-        pending_nav2[key] = {{"request", {{"principal", row->at(0)}, {"id", row->at(1)},
-          {"token", sha256(row->at(0) + ':' + row->at(1))}}},
-          {"values", receipt.at("pending_values")}, {"confirmed", false}};
-      }
-    }
-  }
-  parameters_ = std::make_unique<VehicleParameters>(ros_, media_, directory / "p1-parameters.json", [this] {
-    const auto sample = ros_.sample();
-    const auto age = sample.program ? ros_.age_ms(sample.program->stamp) : std::nullopt;
-    return age && *age <= 1000 && sample.program->vehicle_id == vehicle_id &&
-           sample.program->state == "STOPPED";
-  }, [this](const std::string & group, const Json & request, Json result) {
-    const std::lock_guard lock(mutex_);
-    try {
-      const auto principal = request.at("principal").get<std::string>();
-      const auto id = request.at("id").get<std::string>();
-      result["vehicle_id"] = vehicle_id;
-      result["group"] = group;
-      result["request_id"] = id;
-      store_.execute("UPDATE requests SET status=200,response=? WHERE principal=? AND id=? "
-        "AND intent='parameters' AND json_extract(response,'$.status') IN ('PENDING_START','ACCEPTED','UNCERTAIN')",
-        {result.dump(), principal, id});
-      return true;
-    } catch (const std::exception &) {
-      RCLCPP_ERROR(ros_.get_logger(), "Could not persist the startup parameter receipt");
-      return false;
-    }
-  }, pending_nav2);
+  parameters_ = std::make_unique<VehicleParameters>(ros_, media_);
   tick();
 }
 
@@ -1042,18 +1004,6 @@ Reply Api::parameter_read(const std::string & path, const Actor & actor)
     return error("NOT_FOUND", id);
   }
   auto result = Json::parse(row->front());
-  if (result["status"] == "PENDING_START") {
-    if (auto updated = parameters_->startup_result(
-        result.at("group").get<std::string>(), sha256(actor.principal + ':' + id)))
-    {
-      (*updated)["vehicle_id"] = result.at("vehicle_id");
-      (*updated)["group"] = result.at("group");
-      (*updated)["request_id"] = id;
-      store_.execute("UPDATE requests SET status=200,response=? WHERE principal=? AND id=?",
-        {updated->dump(), actor.principal, id});
-      result = std::move(*updated);
-    }
-  }
   if (!parameter_operations_.contains({actor.principal, id}) && result["status"] == "ACCEPTED") {
     result["status"] = "UNCERTAIN";
     result["error"] = {{"code", "INTERRUPTED"}, {"message", "Gateway restarted before confirmation"}};
@@ -1096,7 +1046,7 @@ Reply Api::parameter_write(const Json & body, const Actor & actor, const std::st
       result["request_id"] = id;
     };
   const auto failure = parameters_->submit(
-    group, {{"token", sha256(actor.principal + ':' + id)}, {"principal", actor.principal}, {"id", id}},
+    group, {{"token", sha256(actor.principal + ':' + id)}},
     group_revision, body.at("values"),
     [this, actor, body] {
       const std::lock_guard lock(mutex_);
