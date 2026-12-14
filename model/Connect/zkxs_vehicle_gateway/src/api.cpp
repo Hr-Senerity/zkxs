@@ -2198,7 +2198,7 @@ Reply Api::map_preview(const Actor & actor, std::string_view etag)
   return {200,std::move(data),tag};
 }
 
-Json Api::open_media(Stream & stream, const Json & object)
+Json Api::open_media(Stream & stream, const Json & object, bool map)
 {
   std::lock_guard lock(mutex_);
   try {
@@ -2214,18 +2214,43 @@ Json Api::open_media(Stream & stream, const Json & object)
     stream.token_hash = sha256(access);
     stream.unpair_generation = unpair_generation_;
     auto actor = authenticate(stream.token_hash);
-    if (!actor || media_.profiles().empty()) {
+    if (!actor || (map ? !maps_.enabled() : media_.profiles().empty())) {
       return error(actor ? "FORBIDDEN" : "UNAUTHORIZED").body;
     }
-    if (media_peers_.size() >= 2 || media_peers_.contains(actor->principal)) {
+    auto & peers = map ? map_peers_ : media_peers_;
+    if (peers.size() >= 2 || peers.contains(actor->principal)) {
       return error("QUOTA_EXCEEDED").body;
     }
-    media_peers_.emplace(actor->principal,true);
-    stream.media_principal = actor->principal;
+    peers.emplace(actor->principal,true);
+    (map ? stream.map_principal : stream.media_principal) = actor->principal;
     return {{"type","ready"},{"vehicle_id",vehicle_id},{"epoch",epoch_}};
   } catch (const std::exception &) {
     return error("UNAUTHORIZED").body;
   }
+}
+
+Api::MapFrame Api::prepare_map(const std::string & after_revision)
+{
+  auto data = maps_.preview(after_revision, true);
+  if (data.is_null()) {return {};}
+  if (data.is_boolean()) {return {after_revision, {}};}
+  auto revision = data.at("grid_revision").get<std::string>();
+  data["vehicle_id"] = vehicle_id;
+  Json frame{{"type", "map"}, {"vehicle_id", vehicle_id}, {"data", std::move(data)}};
+  return {std::move(revision), frame.dump()};
+}
+
+bool Api::allow_map(const Stream & stream, std::size_t bytes)
+{
+  std::lock_guard lock(mutex_);
+  return authenticate(stream.token_hash) && consume_media(stream.map_principal, bytes);
+}
+
+void Api::close_map(Stream & stream)
+{
+  std::lock_guard lock(mutex_);
+  map_peers_.erase(stream.map_principal);
+  stream.map_principal.clear();
 }
 
 Json Api::media_command(Stream & stream, const Json & object)
@@ -2623,8 +2648,9 @@ void Api::reconcile()
     replace["capabilities"] = std::move(changed_capabilities);
   }
   const char * chassis = "UNKNOWN";
-  if (drive_fresh && sample.drive->board_feedback && sample.drive->board_online &&
-    sample.drive->state_fresh && sample.drive->chassis_fault_valid)
+  const bool board_live = drive_fresh && sample.drive->board_feedback &&
+    sample.drive->board_online && sample.drive->state_fresh;
+  if (board_live && sample.drive->chassis_fault_valid)
   {
     chassis = sample.drive->chassis_fault ? "FAULT" : "ONLINE";
   }
@@ -2671,7 +2697,8 @@ void Api::reconcile()
     {"localization", ready ? "READY" : "UNAVAILABLE"},
     {"drive", !safe_fresh ? "UNKNOWN" : sample.drive->healthy ? "READY" : "DEGRADED"},
     {"lidar", sample.lidar}, {"lidar_detail", sample.lidar_detail},
-    {"chassis", chassis}, {"battery_pct", nullptr}});
+    {"chassis", chassis},
+    {"battery_pct", board_live && sample.battery_pct ? Json(*sample.battery_pct) : Json(nullptr)}});
   if (!pose_.is_null() && (binding_changed_ ||
     (replace.contains("localization") && !ready)))
   {

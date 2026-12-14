@@ -479,6 +479,13 @@ TEST_F(ArbiterTest, AuthorizationAndHealthWatchdogsRevokeEpoch)
   }
   zero();
   EXPECT_EQ(std::string_view(out().reason), "HEALTH_TIMEOUT");
+  advance(1);
+  health();
+  EXPECT_STREQ(out().reason, "NO_AUTHORIZATION");
+  auth(2, Source::navigation);
+  arbiter.command(time, Source::navigation, cmd());
+  zero();
+  EXPECT_EQ(out().state, State::locked);
 }
 
 TEST_F(ArbiterTest, EstopRequiresFreshReleasedStandstillExplicitResetAndNewAuthorization)
@@ -531,7 +538,7 @@ TEST_F(ArbiterTest, ClockRewindAndDriveFaultFailClosed)
   EXPECT_EQ(out().state, State::locked);
 }
 
-TEST_F(ArbiterTest, FreshHealthyFeedbackClearsOnlyTheDriveFault)
+TEST_F(ArbiterTest, FreshHealthyFeedbackClearsResolvedDriveFeedbackReasons)
 {
   health(true, false, false);
   EXPECT_STREQ(out().reason, "DRIVE_FAULT");
@@ -553,8 +560,13 @@ TEST_F(ArbiterTest, FreshHealthyFeedbackClearsOnlyTheDriveFault)
   EXPECT_STREQ(out().reason, "DRIVE_FAULT");
   advance(260);
   EXPECT_STREQ(out().reason, "HEALTH_TIMEOUT");
-  health();
+  arbiter.health(time, time.ros - 260 * ms, true, false, true);
   EXPECT_STREQ(out().reason, "HEALTH_TIMEOUT");
+  health();
+  EXPECT_STREQ(out().reason, "NO_AUTHORIZATION");
+  EXPECT_EQ(out().state, State::locked);
+  EXPECT_EQ(out().source, Source::none);
+  zero();
 }
 
 TEST_F(ArbiterTest, DriveRecoveryCannotRestoreOldCommandsOrAuthorization)

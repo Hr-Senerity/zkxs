@@ -1,26 +1,29 @@
 # 车端速度仲裁
 
-本包是 `robot_core` 内独立运行的 ROS 2 Jazzy C++20 节点。由任务执行器授予唯一软件速度源，节点持续发布仲裁后的车体速度。当前由独立 launch 启动，默认主 launch 保持待命。
+本包是 `robot_core` 内独立运行的 ROS 2 Jazzy C++20 节点。由任务执行器授予唯一软件速度源，节点持续发布仲裁后的车体速度。有部署身份时由 Track 的 Core 入口与网关、Task 一起启动。无身份时该入口保持待命。
 
 ## ROS 接口
 
 | 方向 | 名称 | 类型与发布方 |
 | --- | --- | --- |
-| 输入 | `/navigation/cmd_vel` | `geometry_msgs/msg/TwistStamped`。现有 Nav2 controller 和 recovery 输出。 |
+| 输入 | `/navigation/cmd_vel`、`/navigation/guarded_cmd_vel`、`/navigation/recovery_cmd_vel` | `geometry_msgs/msg/TwistStamped`。导航、受控导航和恢复指令。 |
 | 输入 | `/vision/cmd_vel`、`/teleop/cmd_vel` | `zkxs_velocity_arbiter/msg/AuthorizedTwist`。直控指令携当前授权代次、递增序号及源时间。Task 转发 App 摇杆指令并在释放会话时发送更高代次的撤权。仲裁器也会拒绝 `deadman=false` 的遥控指令并锁零。 |
-| 输入 | `/control/speed_authorization` | `SpeedAuthorization`。未来任务执行器为唯一发布者。按当前选源以 10 Hz 续期；发更高代次的 `NONE` 可撤销。建议从仲裁状态读最高代次以跨执行器重启。 |
-| 输入 | `/control/drive_safety` | `DriveSafety`。未来 `track_sdk` 以新鲜 MCU 数据发布健康、遥控器急停和双侧轮速停稳状态。反馈缺失或故障时应停止上报健康。停稳由实际反馈判定。SBUS 摇杆与接管保留在 STM32。 |
-| 输出 | `/control/cmd_vel` | `TwistStamped`。默认 50 Hz，包括锁零期间。仅 `linear.x` 和 `angular.z` 有值。未来 `track_sdk` 消费并独立执行下行时效检查。 |
+| 输入 | `/control/speed_authorization` | `SpeedAuthorization`。任务执行器为唯一发布者。按当前选源以 10 Hz 续期；发更高代次的 `NONE` 可撤销。建议从仲裁状态读最高代次以跨执行器重启。 |
+| 输入 | `/control/drive_safety` | `DriveSafety`。`track_sdk` 以新鲜 MCU 数据发布健康、遥控器急停和双侧轮速停稳状态。反馈缺失或故障时应停止上报健康。停稳由实际反馈判定。SBUS 摇杆与接管保留在 STM32。 |
+| 输出 | `/control/cmd_vel` | `TwistStamped`。默认 50 Hz，包括锁零期间。仅 `linear.x` 和 `angular.z` 有值。`track_sdk` 消费并独立执行下行时效检查。 |
 | 输出 | `/control/arbiter_status` | `ArbiterStatus`。输出状态、原因、最高代次、选源、急停锁存、反馈是否新鲜及底盘报告的停稳。 |
 | 服务 | `/control/reset_estop` | `std_srvs/srv/Trigger`。仅允许授权的车内调用方操作。要求有效的健康、急停已解除和停稳反馈。 |
+| 服务 | `/control/set_soft_estop`、`/control/reset_estop_checked` | 处理软件急停及带当前急停代次校验的复位。 |
 
-速度输入采用 best effort、深度 1，其余话题为 reliable、volatile，健康深度为 10，其余深度为 1。健康、授权和速度源使用同一 ROS 时间基准，均需提供有效源时间。看门狗还检查单调时钟记录的接收时效。DDS/部署侧需限制各输入的发布者和复位服务调用方。
+除 `/navigation/guarded_cmd_vel` 使用 reliable 外，速度输入采用 best effort、深度 1，其余话题为 reliable、volatile，健康深度为 10，其余深度为 1。健康、授权和速度源使用同一 ROS 时间基准，均需提供有效源时间。看门狗还检查单调时钟记录的接收时效。DDS/部署侧需限制各输入的发布者和复位服务调用方。
+
+`ArbiterStatus.reason` 说明当前状态。收到更新、有效且健康的程控反馈，已锁零、无活动急停或锁存、无授权且未选源时，已消失的 `DRIVE_FAULT`、`HEALTH_TIMEOUT` 或 `HEALTH_UNAVAILABLE` 更新为 `NO_AUTHORIZATION`。重复或过期反馈不能清故障，旧授权和旧指令不会恢复。
 
 ## 接管、失联与复位
 
 1. 任务执行器选出唯一速度源。Task 在满足停稳和交接条件后才授予 App 遥控，仲裁器只接受授权对应的 Topic。导航使用 Nav2 的原生避障。
 2. 切换使用更高的 `lease_epoch`，先锁零。任务执行器用同代次续期，旧源及旧 Nav2 Goal 和恢复行为确认结束后才将 `handoff_complete` 置为 true。仲裁器从零速发送后取得新鲜停稳样本，连续两个以上的停稳报告须覆盖停稳时长，随后才允许新采样命令。原生 Nav2 指令无代次，旧 Goal 完全退出是任务执行器必须保证的交接前置条件。
-3. 急停锁存并撤销授权。解除后调用复位服务，再发时间戳晚于复位的更高代次授权和新指令。故障、健康/授权/指令超时或 App 松开使能都撤销授权。旧代次和旧序号会被丢弃。ROS 时间倒退时撤销授权并清除旧时钟的反馈。
+3. 急停撤销授权。程控或 App 急停需要显式复位。仅在遥控或停车挡本地触发且满足同挡、反馈有效、已解除并停稳等条件时，允许本地复位。复位后仍需更高代次的授权和新指令。故障、健康/授权/指令超时或 App 松开使能都撤销授权。旧代次和旧序号会被丢弃。ROS 时间倒退时撤销授权并清除旧时钟的反馈。
 4. 速度检查要求所有数值有限、仅车体 x 方向线速度和 z 轴角速度非零。输入 frame 允许空（兼容现有 Nav2）或已配置的车体 frame。有界钳制分别使用全车上限和每条直控源上限中的较小值。
 
 ## 单独运行和模拟

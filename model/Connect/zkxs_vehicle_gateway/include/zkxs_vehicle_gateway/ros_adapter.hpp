@@ -26,6 +26,7 @@
 #include <zkxs_velocity_arbiter/msg/drive_safety.hpp>
 #include <zkxs_velocity_arbiter/srv/reset_estop.hpp>
 #include <zkxs_velocity_arbiter/srv/set_soft_estop.hpp>
+#include "zkxs_vehicle_gateway/battery.hpp"
 
 namespace zkxs_vehicle_gateway
 {
@@ -56,6 +57,7 @@ public:
   {
     std::string lidar{"UNKNOWN"};
     std::string lidar_detail;
+    std::optional<double> battery_pct;
     std::optional<Ready> ready;
     std::optional<Arbiter> arbiter;
     std::optional<Drive> drive;
@@ -96,6 +98,7 @@ public:
 private:
   std::mutex mutex_;
   State state_;
+  BatteryReading battery_;
   std::chrono::steady_clock::time_point lidar_received_{};
   rclcpp::Subscription<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_;
   rclcpp::Subscription<Ready>::SharedPtr readiness_;

@@ -62,12 +62,18 @@ public:
     std::uint64_t unpair_generation{};
     std::optional<std::uint64_t> pose_seq, speed_seq;
     std::string media_principal;
+    std::string map_principal;
     std::array<Subscription,3> media_subscriptions;
     std::size_t next_media{};
   };
 
   Json open(Stream & stream, const Json & object);
-  Json open_media(Stream & stream, const Json & object);
+  Json open_media(Stream & stream, const Json & object, bool map = false);
+  struct MapFrame { std::string revision, payload; };
+  MapFrame prepare_map(const std::string & after_revision);
+  std::uint64_t map_generation() const {return maps_.preview_generation();}
+  bool allow_map(const Stream & stream, std::size_t bytes);
+  void close_map(Stream & stream);
   Json media_command(Stream & stream, const Json & object);
   std::string media_frame(Stream & stream, bool & text);
   void close_media(Stream & stream);
@@ -220,6 +226,7 @@ private:
   Budget vehicle_budget_;
   std::unordered_map<std::string,Budget> budgets_;
   std::unordered_map<std::string,bool> media_peers_;
+  std::unordered_map<std::string,bool> map_peers_;
   Json last_job_;
   std::set<std::pair<std::string, std::string>> parameter_operations_;
   std::unique_ptr<VehicleParameters> parameters_;

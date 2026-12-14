@@ -134,6 +134,7 @@ struct MapCoordinator::Impl
           binding.localization_session_id = scope.localization_session_id;
           // The session authority uses its ROS start time as the source epoch.
           pose_after = map_after = static_cast<std::int64_t>(scope.coordinate_epoch);
+          live_grid_after = map_after;
           if (grid && ns(grid->header.stamp) <= map_after) {
             grid.reset();
           }
@@ -143,7 +144,8 @@ struct MapCoordinator::Impl
     map = ros.create_subscription<Grid>("/map", rclcpp::QoS(1).reliable().transient_local(),
       [this](Grid::ConstSharedPtr message) {
         std::lock_guard lock(mutex);
-        if (message->header.frame_id == "map" &&
+        if (message->header.frame_id == "map" && ns(message->header.stamp) > 0 &&
+          (!grid || ns(message->header.stamp) > ns(grid->header.stamp)) &&
           (binding.kind != Binding::LOCALIZATION_SESSION || ns(message->header.stamp) > map_after))
         {
           if (binding.kind == Binding::SAVED_MAP && !map_digest.empty() &&
@@ -297,6 +299,7 @@ struct MapCoordinator::Impl
     configure(stop, mapping ? "  active: false\n  mapping_enabled: true\n  generate_simplemap: true\n" :
       "  active: false\n  mapping_enabled: true\n  generate_simplemap: false\n");
     confirm_mode(stop, false, true, mapping);
+    const auto reset_started = ros.now().nanoseconds();
     if (!request(*new_grid, std::make_shared<Trigger::Request>(), stop)) {
       throw std::runtime_error("GRID_RESET_FAILED");
     }
@@ -305,6 +308,7 @@ struct MapCoordinator::Impl
       binding.kind = Binding::LOCALIZATION_SESSION;
       binding.localization_session_id = work.job_id;
       pose_after = map_after = ros.now().nanoseconds();
+      live_grid_after = reset_started;
       grid.reset();
       samples.clear();
       status.binding = binding;
@@ -565,7 +569,7 @@ struct MapCoordinator::Impl
   Grid::ConstSharedPtr grid;
   std::deque<Time> samples;
   Time local_cost, global_cost;
-  std::int64_t map_after{}, pose_after{};
+  std::int64_t map_after{}, pose_after{}, live_grid_after{};
   msg::MapJob status;
   Odom::ConstSharedPtr pose;
   Drive::ConstSharedPtr drive;
@@ -778,7 +782,13 @@ msg::Readiness MapCoordinator::publish()
   view.preview_available = impl_->business_available && (!impl_->running || impl_->status.type == "map_save") &&
     impl_->usable_grid_locked();
   if (view.preview_available) {
-    view.grid_stamp = impl_->grid->header.stamp;
+    const auto load_time = ns(impl_->grid->info.map_load_time);
+    if (view.binding.kind == Binding::SAVED_MAP) {
+      view.preview_available = load_time == impl_->map_after;
+    } else if (view.binding.kind == Binding::LOCALIZATION_SESSION) {
+      view.preview_available = load_time >= impl_->live_grid_after;
+    }
+    if (view.preview_available) {view.grid_stamp = impl_->grid->header.stamp;}
   }
   view.job = impl_->status;
   impl_->ready_pub->publish(ready);

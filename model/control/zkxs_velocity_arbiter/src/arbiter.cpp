@@ -170,10 +170,11 @@ void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool
   if (local_latch_ && local_reset && !automatic && !estop && standstill) {
     reset_estop_checked(now, estop_generation_);
   }
-  // A fresh, strictly newer drive report can clear the old diagnosis only.
-  // Do not re-arm a revoked epoch or replace timeout/reset/stop reasons.
+  // This sample resolves drive feedback faults. The revoked epoch stays fenced.
+  const std::string_view reason(reason_);
   if (healthy_ && !estop_active_ && !estop_latched_ && state_ == State::locked &&
-    !authorization_ && source_ == Source::none && std::string_view(reason_) == "DRIVE_FAULT")
+    !authorization_ && source_ == Source::none &&
+    (reason == "DRIVE_FAULT" || reason == "HEALTH_TIMEOUT" || reason == "HEALTH_UNAVAILABLE"))
   {
     reason_ = "NO_AUTHORIZATION";
   }

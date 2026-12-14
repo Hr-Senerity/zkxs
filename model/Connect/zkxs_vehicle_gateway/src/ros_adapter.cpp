@@ -53,6 +53,12 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
   diagnostics_ = create_subscription<Diagnostics>("/diagnostics", reliable,
     [this](Diagnostics::ConstSharedPtr incoming) {
       for (const auto & status : incoming->status) {
+        if (status.name == "track_sdk/serial") {
+          std::lock_guard lock(mutex_);
+          battery_.update(status, nanoseconds(incoming->header.stamp), now().nanoseconds(),
+            std::chrono::steady_clock::now());
+          continue;
+        }
         if (status.name != "zkxs/lidar_pipeline" || status.hardware_id != "airy_lidar") {
           continue;
         }
@@ -72,7 +78,6 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
         state_.lidar = std::move(state);
         state_.lidar_detail = detail;
         lidar_received_ = std::chrono::steady_clock::now();
-        break;
       }
     });
   readiness_ = create_subscription<Ready>("/task_executor/readiness", reliable,
@@ -196,7 +201,9 @@ RosAdapter::State RosAdapter::sample(bool drain_updates)
 {
   std::lock_guard lock(mutex_);
   State result;
-  if (std::chrono::steady_clock::now() - lidar_received_ < 2s) {
+  const auto received = std::chrono::steady_clock::now();
+  result.battery_pct = battery_.read(now().nanoseconds(), received);
+  if (received - lidar_received_ < 2s) {
     result.lidar = state_.lidar;
     result.lidar_detail = state_.lidar_detail;
   }

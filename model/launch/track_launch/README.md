@@ -5,9 +5,10 @@ Run `scripts/deploy.sh --check` before deployment. The host requires `python3-ya
 After deployment `scripts/start.sh` starts both roles. Each container sources
 its own install and runs only its own entry, `robot_core/robot_core.launch.py`
 or `vision/vision.launch.py`. Without a configured identity Core waits in standby.
-Otherwise it supervises the gateway, Task and velocity arbiter. Optional
-`robot_core/config/function/{gateway,task_executor,velocity_arbiter}.yaml`
-files override package defaults before deployment identity, path and binding settings.
+Otherwise it supervises the gateway, Task and velocity arbiter.
+[business.yaml](robot_core/config/function/business.yaml) overlays package defaults.
+The gateway and Task inherit the shared settings. The arbiter uses its own section.
+Deployment identity, paths and binding settings are applied last.
 
 ## Nav2 settings
 
