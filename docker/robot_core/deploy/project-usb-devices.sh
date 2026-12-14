@@ -38,8 +38,8 @@ done
 
 # Reuse the same device inode under the read-only /dev bind. Never ask runc
 # to create devices below that mount or project the whole DRM directory.
-mkdir -p -- "$directory/dri"
-for path in nvmap host1x-fence dri/renderD128 v4l2-nvenc; do
+mkdir -p -- "$directory/dri" "$directory/nvgpu/igpu0"
+for path in nvmap host1x-fence dri/renderD128 nvgpu/igpu0/ctrl v4l2-nvenc; do
     source=/dev/$path
     target=$directory/$path
     if [[ -c "$source" && ! -L "$source" ]]; then

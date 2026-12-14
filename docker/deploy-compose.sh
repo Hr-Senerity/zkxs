@@ -18,7 +18,7 @@ from pathlib import Path
 
 core = {}
 rules = []
-for name in ("nvmap", "host1x-fence", "dri/renderD128", "v4l2-nvenc"):
+for name in ("nvmap", "host1x-fence", "dri/renderD128", "nvgpu/igpu0/ctrl", "v4l2-nvenc"):
     try:
         info = (Path("/dev") / name).lstat()
     except FileNotFoundError:

@@ -111,7 +111,7 @@ Fast DDS 在进程启动时从只读挂载的 `config/fastdds` 加载配置。�
 
 专用目录 `/dev/zkxs-robot-core-dev` 在宿主 devtmpfs 上硬链接设备，保留其所有者、模式和 ACL。容器把该目录只读挂到 `/dev`，使用 UID/GID `1000:1000`，并补充 NX 的 `dialout`、`video`、`plugdev` 组。设备 cgroup 允许 USB 串口、V4L2 和 USB 总线的动态次设备号读写。能否打开节点仍受宿主设备权限限制。需要 USB 控制或写访问时，按设备用途在宿主配置 udev 权限，并核对 UID/GID 或 ACL。改变同一设备节点的权限会反映到容器。变更容器补充组需一次重建。
 
-容器维持非特权、无附加 capabilities 和 `no-new-privileges`。投影除 USB 与基础节点外，只增列已有的 `nvmap`、`host1x-fence`、`dri/renderD128`、`v4l2-nvenc` 字符设备。宿主磁盘、板载串口和 CSI 节点不在其中。每个独立部署使用自己的目录及 PTY 实例，`/dev/shm` 由容器使用专用 tmpfs。交互终端使用 `docker compose exec`，启动一次性任务时用 `run -T`。
+容器维持非特权、无附加 capabilities 和 `no-new-privileges`。投影除 USB 与基础节点外，只增列已有的 `nvmap`、`host1x-fence`、`dri/renderD128`、`nvgpu/igpu0/ctrl`、`v4l2-nvenc` 字符设备。Orin NX 上 VIC 转换需要读写 `/dev/nvgpu/igpu0/ctrl`，新增设备规则后需重新部署并重建 Core 容器。宿主磁盘、板载串口和 CSI 节点不在其中。每个独立部署使用自己的目录及 PTY 实例，`/dev/shm` 由容器使用专用 tmpfs。交互终端使用 `docker compose exec`，启动一次性任务时用 `run -T`。
 
 联合部署及其 systemd 启动均使用 `docker/deploy-compose.sh` 的 `camera_overlay`。按当前设备主次号逐个放行 rw，追加 render 节点的非零组号，避免在只读 /dev 下创建节点。宿主存在相应目录时，将 `/usr/src/jetson_multimedia_api/include`、`/usr/lib/aarch64-linux-gnu/nvidia` 和 `/usr/lib/aarch64-linux-gnu/libv4l/plugins/nv` 分别只读挂到原路径，以保留插件相对链接。NVIDIA 库再只读挂至 `/opt/zkxs-jetson`，由网关目标的 DT_RPATH 解析间接依赖，不覆盖容器全局 LD_LIBRARY_PATH。变更宿主开发包、设备号或组后需重新解析配置并重建容器。须另行实测 NVENC 和 VIC。Track 的媒体开关见 `robot_core/config/function/business.yaml`，彩色池开关和套接字见车型 `robot_core/config/devices/orbbec.yaml`。默认使用 1280×720、30 fps YUYV，经 VIC 写入 6 槽 NV12 共享池。
 
