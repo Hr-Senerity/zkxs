@@ -17,7 +17,9 @@
 
 除 `/navigation/guarded_cmd_vel` 使用 reliable 外，速度输入采用 best effort、深度 1，其余话题为 reliable、volatile，健康深度为 10，其余深度为 1。健康、授权和速度源使用同一 ROS 时间基准，均需提供有效源时间。看门狗还检查单调时钟记录的接收时效。DDS/部署侧需限制各输入的发布者和复位服务调用方。
 
-`ArbiterStatus.reason` 说明当前状态。收到更新、有效且健康的程控反馈，已锁零、无活动急停或锁存、无授权且未选源时，已消失的 `DRIVE_FAULT`、`HEALTH_TIMEOUT` 或 `HEALTH_UNAVAILABLE` 更新为 `NO_AUTHORIZATION`。重复或过期反馈不能清故障，旧授权和旧指令不会恢复。
+`ArbiterStatus.reason` 说明当前状态。收到更新、有效且健康的程控或停车挡反馈，已锁零、无活动急停或锁存、无授权且未选源时，已消失的 `DRIVE_FAULT`、`HEALTH_TIMEOUT` 或 `HEALTH_UNAVAILABLE` 更新为 `NO_AUTHORIZATION`。重复或过期反馈不能清故障，旧授权和旧指令不会恢复。
+
+停车挡下，反馈新鲜、健康、双轮停稳且无急停或锁存时，仲裁器在 `LOCKED / NONE` 下报告 `standstill_confirmed=true`，供 Task 核验静态地图和定位作业。`drive_healthy` 仍为 false，禁止接管和运动。切回程控后，必须取得新代次授权并重新完成零速后的停稳确认。遥控挡不提供这项静态确认。
 
 ## 接管、失联与复位
 

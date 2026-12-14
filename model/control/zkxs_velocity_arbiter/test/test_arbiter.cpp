@@ -27,6 +27,10 @@ protected:
   {
     arbiter.health(time, time.ros, healthy, estop, stopped);
   }
+  void park(bool stopped = true, bool healthy = true)
+  {
+    arbiter.health(time, time.ros, healthy, false, stopped, 0, false, false, true);
+  }
   void auth(uint64_t epoch, Source source, bool handoff = true)
   {
     arbiter.authorize(time, time.ros, epoch, source, handoff);
@@ -76,6 +80,128 @@ TEST_F(ArbiterTest, HealthAndAuthorizationAreBothRequired)
   arbiter.command(time, Source::navigation, cmd());
   EXPECT_EQ(out().state, State::locked);
   zero();
+}
+
+TEST_F(ArbiterTest, ParkingConfirmsStandstillWithoutGrantingAnyMotionSource)
+{
+  park();
+  for (const auto source : {Source::navigation, Source::vision, Source::teleop}) {
+    const auto epoch = static_cast<uint64_t>(source);
+    auth(epoch, source);
+    advance(10);
+    park();
+    arbiter.command(time, source, cmd(epoch));
+    const auto state = out();
+    EXPECT_TRUE(state.health_fresh);
+    EXPECT_TRUE(state.standstill);
+    EXPECT_FALSE(state.drive_healthy);
+    EXPECT_EQ(state.state, State::locked);
+    EXPECT_EQ(state.source, Source::none);
+    EXPECT_STREQ(state.reason, "NO_AUTHORIZATION");
+    zero();
+  }
+}
+
+TEST_F(ArbiterTest, ParkingRequiresFreshHealthyStoppedFeedbackAndNoEstop)
+{
+  park(false);
+  EXPECT_FALSE(out().standstill);
+  advance(10);
+  park(true, false);
+  EXPECT_FALSE(out().standstill);
+  EXPECT_STREQ(out().reason, "DRIVE_FAULT");
+  park();  // Same stamp cannot clear a fault.
+  EXPECT_FALSE(out().standstill);
+  advance(10);
+  park();
+  EXPECT_TRUE(out().standstill);
+  const auto stamp = time.ros;
+  advance(200);
+  arbiter.health(time, stamp, true, false, true, 0, false, false, true);
+  EXPECT_TRUE(out().standstill);
+  advance(50);
+  EXPECT_FALSE(out().standstill);
+  EXPECT_STREQ(out().reason, "HEALTH_TIMEOUT");
+  arbiter.health(time, stamp, true, false, true, 0, false, false, true);
+  EXPECT_FALSE(out().standstill);
+  park();
+  EXPECT_TRUE(out().standstill);
+  advance(10);
+  arbiter.health(time, time.ros, true, true, true, 1, false, false, true);
+  EXPECT_FALSE(out().standstill);
+  advance(10);
+  park();
+  EXPECT_TRUE(out().estop_latched);
+  EXPECT_FALSE(out().standstill);
+  EXPECT_STREQ(out().reason, "ESTOP_LATCHED");
+}
+
+TEST_F(ArbiterTest, ParkingConfirmationCannotSurviveModeConflictOrBeRestoredByReplay)
+{
+  park();
+  ASSERT_TRUE(out().standstill);
+  park(false);
+  EXPECT_FALSE(out().standstill);
+  EXPECT_STREQ(out().reason, "NO_AUTHORIZATION");
+  park();
+  EXPECT_FALSE(out().standstill);
+  advance(10);
+  park();
+  advance(10);
+  arbiter.health(time, time.ros, true, false, true, 0, false);  // Manual
+  EXPECT_FALSE(out().standstill);
+  advance(10);
+  arbiter.health(time, time.ros, true, false, true, 0, true, false, true);
+  EXPECT_FALSE(out().standstill);
+  EXPECT_FALSE(out().drive_healthy);
+}
+
+TEST_F(ArbiterTest, ParkingDoesNotBypassPausedClockTimeoutOrAppStop)
+{
+  park();
+  EXPECT_TRUE(out().standstill);
+  time.steady += 250 * ms;
+  park();
+  EXPECT_FALSE(out().health_fresh);
+  EXPECT_FALSE(out().standstill);
+  advance(10);
+  park();
+  ASSERT_TRUE(out().standstill);
+  ASSERT_EQ(arbiter.set_soft_estop(time, true, out().estop_generation), nullptr);
+  advance(10);
+  arbiter.health(time, time.ros, true, false, true, 0, false, true, true);
+  EXPECT_TRUE(out().estop_latched);
+  EXPECT_FALSE(out().standstill);
+  zero();
+}
+
+TEST_F(ArbiterTest, ParkingRevokesDrivingAndCannotCountTowardsAutomaticHandoff)
+{
+  arm(Source::navigation, 1);
+  advance(1);
+  arbiter.command(time, Source::navigation, cmd());
+  ASSERT_EQ(out().state, State::driving);
+  advance(10);
+  park();
+  zero();
+  EXPECT_TRUE(out().standstill);
+  EXPECT_EQ(out().source, Source::none);
+  auth(2, Source::teleop);
+  advance(180);
+  park();
+  advance(10);
+  health();
+  auth(2, Source::teleop);
+  EXPECT_EQ(out().state, State::locked);
+  auth(3, Source::teleop);
+  EXPECT_EQ(out().state, State::waiting_for_stop);
+  advance(10);
+  health();
+  EXPECT_EQ(out().state, State::waiting_for_stop);
+  zero();
+  advance(150);
+  health();
+  EXPECT_EQ(out().state, State::waiting_for_command);
 }
 
 TEST_F(ArbiterTest, CheckedResetCannotClearANewerStop)
