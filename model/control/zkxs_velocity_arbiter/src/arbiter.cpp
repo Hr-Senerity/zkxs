@@ -3,9 +3,17 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string_view>
 
 namespace zkxs_velocity_arbiter
 {
+namespace
+{
+constexpr Nanoseconds navigation_pause_limit = 6000000000LL;
+constexpr Nanoseconds retreat_limit = 5500000000LL;
+constexpr double retreat_speed_limit = 0.06;
+}
+
 void Limits::validate() const
 {
   if (authorization_timeout <= 0 || health_timeout <= 0 || command_timeout <= 0 ||
@@ -15,7 +23,8 @@ void Limits::validate() const
     throw std::invalid_argument("Invalid timing limits");
   }
   for (const auto speed : {max_forward, max_reverse, max_yaw, vision_forward, vision_reverse,
-      vision_yaw, teleop_forward, teleop_reverse, teleop_yaw})
+      vision_yaw, teleop_forward, teleop_reverse, teleop_yaw, planned_reverse_speed,
+      planned_reverse_yaw})
   {
     if (!std::isfinite(speed) || speed < 0) {
       throw std::invalid_argument("Velocity limits must be finite and nonnegative");
@@ -50,10 +59,23 @@ void Arbiter::revoke(const char * reason)
   reason_ = reason;
   authorization_.reset();
   command_.reset();
+  navigation_stop_at_.reset();
+  recovery_started_at_.reset();
   armed_.reset();
   zero_.reset();
   stopped_since_.reset();
   velocity_ = {};
+}
+
+void Arbiter::wait_after_navigation_stop()
+{
+  command_.reset();
+  armed_.reset();
+  zero_.reset();
+  stopped_since_.reset();
+  velocity_ = {};
+  state_ = State::waiting_for_stop;
+  reason_ = "WAITING_FOR_POST_ZERO_STANDSTILL";
 }
 
 void Arbiter::check(Time now)
@@ -72,11 +94,24 @@ void Arbiter::check(Time now)
     revoke("DRIVE_FAULT");
   } else if (authorization_ && !fresh(*authorization_, now, limits_.authorization_timeout)) {
     revoke("AUTHORIZATION_TIMEOUT");
+  } else if (navigation_stop_at_ && now.steady - *navigation_stop_at_ >= navigation_pause_limit)
+  {
+    revoke("NAVIGATION_STOP_TIMEOUT");
+  } else if (recovery_started_at_ && !navigation_stop_at_ &&
+    now.steady - *recovery_started_at_ >= retreat_limit)
+  {
+    revoke("NAVIGATION_RETREAT_TIMEOUT");
   } else if (command_) {
     if (!fresh(*command_, now, limits_.command_timeout)) {
-      revoke("COMMAND_TIMEOUT");
+      if (source_ != Source::navigation || !navigation_stop_at_) {
+        revoke("COMMAND_TIMEOUT");
+        return;
+      }
+      // Nav2 publishes zero before waiting for a recovery action or replanning.
+      // Reuse the stop-confirmation handshake before accepting another velocity.
+      wait_after_navigation_stop();
     }
-  } else if (armed_) {
+  } else if (armed_ && !navigation_stop_at_) {
     if (source_ == Source::teleop) {
       if (!fresh(*armed_, now, limits_.command_timeout)) {
         revoke("COMMAND_TIMEOUT");
@@ -92,21 +127,32 @@ void Arbiter::check(Time now)
 }
 
 void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool standstill,
-  uint8_t chassis_sources)
+  uint8_t chassis_sources, bool automatic, bool local_reset, bool parking)
 {
   check(now);
   const auto asserted = chassis_sources != 0 ? chassis_sources : estop ? 1 : 0;
-  estop = estop || soft_estop_;
+  const bool motion_healthy = healthy && automatic;
+  // Local release must never clear an inherited AUTO or app stop.
+  if (automatic || !healthy || soft_estop_ || !health_fresh(now) || parking != local_parking_) {
+    local_latch_ = false;
+  }
+  estop = estop || asserted || soft_estop_;
   // An assertion is fail-safe even if its timestamp is stale. Clearing requires a fresh sample.
   if (estop) {
     if (asserted & ~chassis_sources_) {
       estop_generation_ = std::max(estop_generation_ + 1, static_cast<uint64_t>(now.steady));
     }
+    if (!estop_latched_ && asserted && !automatic && healthy && !soft_estop_ &&
+      fresh({stamp, now.steady}, now, limits_.health_timeout) && (!health_ || stamp > health_->stamp))
+    {
+      local_latch_ = true;
+      local_parking_ = parking;
+    }
     chassis_sources_ |= asserted;
     estop_active_ = true;
     estop_latched_ = true;
     revoke("ESTOP_LATCHED");
-  } else if (!healthy) {
+  } else if (!motion_healthy) {
     healthy_ = false;
     revoke("DRIVE_FAULT");
   }
@@ -117,9 +163,20 @@ void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool
 
   health_ = sample;
   chassis_sources_ = asserted;
-  healthy_ = healthy;
+  healthy_ = motion_healthy;
+  reset_healthy_ = healthy;
   estop_active_ = estop;
   standstill_ = standstill;
+  if (local_latch_ && local_reset && !automatic && !estop && standstill) {
+    reset_estop_checked(now, estop_generation_);
+  }
+  // A fresh, strictly newer drive report can clear the old diagnosis only.
+  // Do not re-arm a revoked epoch or replace timeout/reset/stop reasons.
+  if (healthy_ && !estop_active_ && !estop_latched_ && state_ == State::locked &&
+    !authorization_ && source_ == Source::none && std::string_view(reason_) == "DRIVE_FAULT")
+  {
+    reason_ = "NO_AUTHORIZATION";
+  }
   if (!stopped(now) || !zero_ || stamp <= zero_->stamp) {
     stopped_since_.reset();
   } else if (!stopped_since_) {
@@ -133,12 +190,9 @@ const char * Arbiter::set_soft_estop(Time now, bool active, uint64_t expected_ge
   if (expected_generation != estop_generation_) {
     return "STALE_REVISION";
   }
-  if (soft_estop_ == active) {
-    return nullptr;
-  }
-  if (!active && !health_fresh(now)) {
-    return "DRIVE_FEEDBACK_STALE";
-  }
+  if (!active) {return "RESET_REQUIRED";}
+  // A second press fences a delayed reset even if already stopped.
+  local_latch_ = false;
   soft_estop_ = active;
   estop_generation_ = std::max(estop_generation_ + 1, static_cast<uint64_t>(now.steady));
   estop_active_ = active || chassis_sources_ != 0;
@@ -205,11 +259,13 @@ Velocity Arbiter::limit(const Command & input) const
   return {std::clamp(input.twist[0], -reverse, forward), std::clamp(input.twist[5], -yaw, yaw)};
 }
 
-void Arbiter::command(Time now, Source source, const Command & input)
+void Arbiter::command(Time now, Source source, const Command & input, NavigationCommand navigation)
 {
   check(now);
+  const bool recovery = navigation == NavigationCommand::recovery;
+  const bool planned = navigation == NavigationCommand::planned;
   const Sample sample{input.stamp, now.steady};
-  if (!armed_ || source_ != source ||
+  if (!armed_ || source_ != source || ((recovery || planned) && source != Source::navigation) ||
     !fresh(sample, now, limits_.command_timeout) || input.stamp <= armed_->stamp ||
     (command_ && input.stamp <= command_->stamp))
   {
@@ -228,9 +284,56 @@ void Arbiter::command(Time now, Source source, const Command & input)
     revoke("INVALID_COMMAND_OR_DEADMAN_RELEASED");
     return;
   }
+  const bool zero = input.twist[0] == 0.0 && input.twist[5] == 0.0;
+  if (source == Source::navigation) {
+    if (recovery && zero && state_ == State::waiting_for_command) {
+      // The guarded action can publish zero while confirming its starting pose.
+      return;
+    }
+    if (recovery && !zero) {
+      if (input.twist[0] >= 0.0 || input.twist[0] < -retreat_speed_limit || input.twist[5] != 0.0) {
+        revoke("INVALID_NAVIGATION_RETREAT");
+        return;
+      }
+      if (!recovery_started_at_ && (state_ != State::waiting_for_command || !stopped(now))) {
+        return;
+      }
+      recovery_started_at_ = recovery_started_at_.value_or(sample.received);
+    } else if (!recovery && !zero) {
+      if (input.twist[0] < 0.0 && !planned) {
+        revoke("UNGUARDED_NAVIGATION_REVERSE");
+        return;
+      }
+      if (recovery_started_at_) {
+        return;
+      }
+      if (planned && input.twist[0] < 0.0 &&
+        (input.twist[0] < -std::min(limits_.planned_reverse_speed, limits_.max_reverse) - 1e-6 ||
+        std::abs(input.twist[5]) > std::min(limits_.planned_reverse_yaw, limits_.max_yaw) + 1e-6))
+      {
+        revoke("INVALID_PLANNED_NAVIGATION_REVERSE");
+        return;
+      }
+      if (planned && velocity_.forward * input.twist[0] < 0.0) {
+        revoke("NAVIGATION_DIRECTION_CHANGE_WITHOUT_ZERO");
+        return;
+      }
+    }
+  }
   seen_sequence_ = true;
   last_sequence_ = input.sequence;
   command_ = sample;
+  if (source == Source::navigation) {
+    if (zero) {
+      navigation_stop_at_ = navigation_stop_at_.value_or(sample.received);
+      if (recovery_started_at_ || (recovery && state_ == State::driving)) {
+        wait_after_navigation_stop();
+        return;
+      }
+    } else {
+      navigation_stop_at_.reset();
+    }
+  }
   velocity_ = limit(input);
   state_ = State::driving;
   reason_ = "COMMAND_VALID";
@@ -241,7 +344,8 @@ bool Arbiter::reset_estop(Time now)
   return reset_estop_checked(now, std::nullopt) == nullptr;
 }
 
-const char * Arbiter::reset_estop_checked(Time now, std::optional<uint64_t> expected_generation)
+const char * Arbiter::reset_estop_checked(Time now,
+  std::optional<uint64_t> expected_generation, bool clear_app_soft)
 {
   check(now);
   if (expected_generation && *expected_generation != estop_generation_) {
@@ -250,18 +354,24 @@ const char * Arbiter::reset_estop_checked(Time now, std::optional<uint64_t> expe
   if (!health_fresh(now)) {
     return "DRIVE_FEEDBACK_STALE";
   }
-  if (estop_active_) {
+  if (chassis_sources_ || (estop_active_ && !(clear_app_soft && soft_estop_))) {
     return "ESTOP_ACTIVE";
   }
   if (!estop_latched_) {
     return "ESTOP_NOT_LATCHED";
   }
-  if (!healthy_) {
+  if (!reset_healthy_) {
     return "DRIVE_UNAVAILABLE";
   }
   if (!standstill_) {
     return "WAITING_FOR_STANDSTILL";
   }
+  if (soft_estop_) {
+    soft_estop_ = false;
+    estop_active_ = false;
+    estop_generation_ = std::max(estop_generation_ + 1, static_cast<uint64_t>(now.steady));
+  }
+  local_latch_ = false;
   estop_latched_ = false;
   authorization_floor_ = now.ros;
   revoke("ESTOP_RESET_WAITING_FOR_NEW_AUTHORIZATION");
@@ -280,6 +390,7 @@ Output Arbiter::tick(Time now)
       health_->stamp - stopped_since_->stamp >= limits_.stop_dwell)
     {
       armed_ = Sample{now.ros, now.steady};
+      recovery_started_at_.reset();
       state_ = State::waiting_for_command;
       reason_ = "WAITING_FOR_FRESH_COMMAND";
     }

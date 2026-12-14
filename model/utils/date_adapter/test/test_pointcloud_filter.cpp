@@ -1,5 +1,6 @@
 #include "date_adapter/pointcloud_filter.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -149,6 +150,55 @@ TEST(PointCloudFilter, PacksOverlappingRecordsAcrossPaddedRowsInPlace)
   PointCloudFilter(options).apply_in_place(cloud);
   expect_records(cloud, input, {0, 1, 2, 3, 4});
   EXPECT_EQ(cloud.data.data(), original_buffer);
+}
+
+TEST(PointCloudFilter, ReusesStorageAcrossGrowthDuplicatesAndFrameBoundaries)
+{
+  auto input = make_cloud();
+  input.height = 1;
+  input.width = 10000;
+  input.row_step = input.width * kPointStep;
+  input.data.resize(input.row_step);
+  for (std::uint32_t i = 0; i < input.width; ++i) {
+    const float xyz[3] = {static_cast<float>(i % 5000) - 2500.0F, 1.0F, 2.0F};
+    auto * p = input.data.data() + i * kPointStep;
+    std::memcpy(p, xyz, sizeof(xyz));
+    std::memcpy(p + 12, &i, sizeof(i));
+  }
+  PointCloudFilterOptions options;
+  options.voxel_enabled = true;
+  options.leaf_size_m = 1.0;
+  PointCloudFilter filter(options);
+  for (int frame = 0; frame < 4; ++frame) {
+    auto cloud = input;
+    filter.apply_in_place(cloud);
+    ASSERT_EQ(cloud.width, 5000u);
+    ASSERT_EQ(cloud.data.size(), 5000u * kPointStep);
+    EXPECT_EQ(std::memcmp(input.data.data(), cloud.data.data(), cloud.data.size()), 0);
+    auto small = make_cloud();
+    filter.apply_in_place(small);
+    expect_records(small, make_cloud(), {0, 2, 4});
+  }
+}
+
+TEST(PointCloudFilter, NonNativeLayoutKeepsCompleteRecords)
+{
+  auto input = make_cloud();
+  input.is_bigendian = !input.is_bigendian;
+  for (auto row = 0u; row < input.height; ++row) {
+    for (auto col = 0u; col < input.width; ++col) {
+      auto * record = input.data.data() + row * input.row_step + col * input.point_step;
+      for (auto offset : {0, 4, 8}) {
+        std::reverse(record + offset, record + offset + sizeof(float));
+      }
+    }
+  }
+  PointCloudFilterOptions options;
+  options.voxel_enabled = true;
+  options.leaf_size_m = 1.0;
+  auto cloud = input;
+  PointCloudFilter(options).apply_in_place(cloud);
+  expect_records(cloud, input, {0, 2, 4});
 }
 
 TEST(PointCloudFilter, DisabledDoesNotParseMalformedCloud)

@@ -9,11 +9,14 @@
   <depend>rclcpp</depend>
   <depend>rcl_interfaces</depend>
   <depend>orbbec_camera_msgs</depend>
+  <depend>zkxs_nv12_frame</depend>
   <depend>mola_msgs</depend>
   <depend>yaml-cpp</depend>
   <depend>nav_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>diagnostic_msgs</depend>
   <depend>tf2_ros</depend>
   <depend>libopencv-dev</depend>
   <depend>libzstd-dev</depend>
@@ -25,6 +28,7 @@
   <depend>sqlite3</depend>
   <depend>nlohmann-json-dev</depend>
   <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>zkxs_device_launch</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <export><build_type>ament_cmake</build_type></export>

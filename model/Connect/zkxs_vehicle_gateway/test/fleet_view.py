@@ -37,7 +37,8 @@ def exercise(client, identity, args, sim, fixture_session, gateway):
     member = dict(vehicle_id=args.vehicle,online=True,binding=binding,pose=None,grid=None,
                   registration=dict(status='VALID',registration_revision='7'))
     snap = dict(fleet_session_id='test-fleet',leader_epoch='1',revision='4',
-                view=dict(reference_version='1',anchor_vehicle_id=args.vehicle,members=[member]))
+                view=dict(reference_version='1',writer_terminal_id='task-operator',
+                          anchor_vehicle_id=args.vehicle,members=[member]))
     client.request('PUT',uri,403,snap,reader)
     client.request('PUT',uri,200,snap,pub)
     tag, data = read(200)

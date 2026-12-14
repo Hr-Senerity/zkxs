@@ -1,9 +1,13 @@
 #pragma once
 
+#include <chrono>
 #include <deque>
+#include <string>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <mutex>
 #include <optional>
 
+#include <std_msgs/msg/float32.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -50,11 +54,15 @@ public:
 
   struct State
   {
+    std::string lidar{"UNKNOWN"};
+    std::string lidar_detail;
     std::optional<Ready> ready;
     std::optional<Arbiter> arbiter;
     std::optional<Drive> drive;
     std::optional<Odom> odom;
     std::optional<Odom> pose;
+    std::optional<float> match_quality;
+    std::chrono::steady_clock::time_point quality_received{};
     std::optional<TaskView> task;
     std::optional<Program> program;
     std::optional<NavigationActivity> navigation_activity;
@@ -73,9 +81,9 @@ public:
   bool mutate_ready() const;
   bool program_ready() const;
   std::shared_ptr<ProgramAction::Response> program_action(const ProgramAction::Request & request);
-  std::shared_ptr<Reset::Response> reset_estop(std::uint64_t generation);
+  std::shared_ptr<Reset::Response> reset_estop(std::uint64_t generation, bool clear_app_soft, const std::string & continue_id);
   bool reset_ready() const;
-  std::shared_ptr<SoftEstop::Response> set_soft_estop(std::uint64_t generation, bool active);
+  std::shared_ptr<SoftEstop::Response> set_soft_estop(std::uint64_t generation, bool active, int64_t until_ns);
   bool soft_estop_ready() const;
   std::shared_ptr<Teleop::Response> teleop(Teleop::Request request);
   bool teleop_ready() const;
@@ -88,10 +96,14 @@ public:
 private:
   std::mutex mutex_;
   State state_;
+  std::chrono::steady_clock::time_point lidar_received_{};
+  rclcpp::Subscription<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_;
   rclcpp::Subscription<Ready>::SharedPtr readiness_;
   rclcpp::Subscription<Arbiter>::SharedPtr arbiter_;
   rclcpp::Subscription<Drive>::SharedPtr drive_;
   rclcpp::Subscription<Odom>::SharedPtr odom_, pose_;
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr quality_;
+  std::int64_t quality_since_ns_{};
   rclcpp::Subscription<TaskView>::SharedPtr task_;
   rclcpp::Subscription<Program>::SharedPtr program_;
   rclcpp::Subscription<NavigationActivity>::SharedPtr navigation_activity_;

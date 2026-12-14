@@ -1,0 +1,4 @@
+/zkxs_vision_control:
+  ros__parameters:
+    apriltag_side_m: 0.05  # tag36h11 outer black square, excluding the white border.
+    apriltag_stop_m: 0.60

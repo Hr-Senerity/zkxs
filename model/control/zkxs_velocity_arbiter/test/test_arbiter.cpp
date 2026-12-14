@@ -249,6 +249,164 @@ TEST_F(ArbiterTest, NavigationAllowsLateFirstCommandButKeepsRuntimeDeadline)
   zero();
 }
 
+TEST_F(ArbiterTest, NavigationRecoversFromAnExplicitStopAfterFreshStandstill)
+{
+  arm(Source::navigation, 1);
+  refresh(Source::navigation, 10);
+  arbiter.command(time, Source::navigation, cmd());
+  auto stopped_command = cmd();
+  refresh(Source::navigation, 10);
+  stopped_command.stamp = time.ros;
+  stopped_command.twist = {};
+  arbiter.command(time, Source::navigation, stopped_command);
+  zero();
+
+  refresh(Source::navigation, 100);
+  advance(100);
+  health(false);
+  auth(1, Source::navigation);
+  EXPECT_EQ(out().source, Source::navigation);
+  EXPECT_EQ(out().state, State::waiting_for_stop);
+  arbiter.command(time, Source::navigation, stopped_command, NavigationCommand::recovery);
+  zero();
+
+  refresh(Source::navigation, 20);
+  refresh(Source::navigation, 100);
+  refresh(Source::navigation, 50);
+  ASSERT_EQ(out().state, State::waiting_for_command);
+  arbiter.command(time, Source::navigation, stopped_command);
+  zero();
+
+  refresh(Source::navigation, 40);
+  stopped_command.stamp = time.ros;
+  arbiter.command(time, Source::navigation, stopped_command, NavigationCommand::recovery);
+  EXPECT_EQ(out().state, State::waiting_for_command);
+  auto reverse = cmd();
+  reverse.twist = {-0.06, 0, 0, 0, 0, 0};
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::recovery);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, -0.06);
+  refresh(Source::navigation, 120);
+  refresh(Source::navigation, 80);
+  EXPECT_STREQ(out().reason, "COMMAND_TIMEOUT");
+  zero();
+}
+
+TEST_F(ArbiterTest, NavigationStopCannotKeepAuthorizationIndefinitely)
+{
+  arm(Source::navigation, 1);
+  refresh(Source::navigation, 10);
+  auto stopped_command = cmd();
+  stopped_command.twist = {};
+  arbiter.command(time, Source::navigation, stopped_command);
+  for (int i = 0; i < 59; ++i) {
+    refresh(Source::navigation, 100);
+    EXPECT_EQ(out().source, Source::navigation);
+    zero();
+  }
+  refresh(Source::navigation, 100);
+  EXPECT_STREQ(out().reason, "NAVIGATION_STOP_TIMEOUT");
+  zero();
+}
+
+TEST_F(ArbiterTest, NavigationRetreatOnlyAcceptsTheGuardedStream)
+{
+  arm(Source::navigation, 1);
+  refresh(Source::navigation, 20);
+  auto reverse = cmd();
+  reverse.twist = {-0.05, 0, 0, 0, 0, 0};
+  arbiter.command(time, Source::navigation, reverse);
+  EXPECT_STREQ(out().reason, "UNGUARDED_NAVIGATION_REVERSE");
+  zero();
+
+  arm(Source::navigation, 2);
+  advance(20);
+  health();
+  reverse.stamp = time.ros;
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::recovery);
+  ASSERT_DOUBLE_EQ(out().velocity.forward, -0.05);
+
+  advance(20);
+  health(false);
+  arbiter.command(time, Source::navigation, cmd());
+  EXPECT_DOUBLE_EQ(out().velocity.forward, -0.05);
+  auto stop = cmd();
+  stop.twist = {};
+  arbiter.command(time, Source::navigation, stop, NavigationCommand::recovery);
+  EXPECT_EQ(out().source, Source::navigation);
+  EXPECT_EQ(out().state, State::waiting_for_stop);
+  zero();
+
+  advance(20);
+  health(false, true);
+  EXPECT_TRUE(out().estop_latched);
+  EXPECT_EQ(out().source, Source::none);
+  zero();
+}
+
+TEST_F(ArbiterTest, GuardedArcMayReverseAfterZeroWithoutAStandstillDwell)
+{
+  arm(Source::navigation, 1);
+  const auto apply = [&](double linear, double yaw) {
+      advance(20);
+      health(false);
+      auto input = cmd();
+      input.twist = {linear, 0, 0, 0, 0, yaw};
+      arbiter.command(time, Source::navigation, input, NavigationCommand::planned);
+    };
+  apply(0.08, 0.2);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.08);
+  apply(0.0, 0.0);
+  zero();
+  apply(-0.10, 0.35);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, -0.10);
+  EXPECT_DOUBLE_EQ(out().velocity.yaw, 0.35);
+  apply(0.08, 0.0);
+  EXPECT_STREQ(out().reason, "NAVIGATION_DIRECTION_CHANGE_WITHOUT_ZERO");
+  zero();
+}
+
+TEST_F(ArbiterTest, GuardedReverseIsBoundedAndStillHonorsEstop)
+{
+  arm(Source::navigation, 1);
+  advance(20);
+  auto reverse = cmd();
+  reverse.twist = {-0.13, 0, 0, 0, 0, 0.2};
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::planned);
+  EXPECT_STREQ(out().reason, "INVALID_PLANNED_NAVIGATION_REVERSE");
+  zero();
+
+  arm(Source::navigation, 2);
+  advance(20);
+  reverse.stamp = time.ros;
+  reverse.twist[0] = -0.12;
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::planned);
+  ASSERT_DOUBLE_EQ(out().velocity.forward, -0.12);
+  advance(20);
+  health(false, true);
+  EXPECT_TRUE(out().estop_latched);
+  zero();
+}
+
+TEST_F(ArbiterTest, ConfiguredNavigationSpeedPreservesTheGuardedReverseBoundary)
+{
+  arbiter = Arbiter{{250 * ms, 250 * ms, 200 * ms, 25 * ms, 150 * ms,
+    1.0, 0.60, 2.0, 0.15, 0.0, 0.4, 0.25, 0.15, 0.5, 5000 * ms, 5000 * ms,
+    0.60, 2.0}};
+  arm(Source::navigation, 1);
+  advance(20);
+  auto reverse = cmd();
+  reverse.twist = {-0.60, 0, 0, 0, 0, -2.0};
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::planned);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, -0.60);
+  EXPECT_DOUBLE_EQ(out().velocity.yaw, -2.0);
+  advance(20);
+  reverse.stamp = time.ros;
+  reverse.twist[0] = -0.61;
+  arbiter.command(time, Source::navigation, reverse, NavigationCommand::planned);
+  EXPECT_STREQ(out().reason, "INVALID_PLANNED_NAVIGATION_REVERSE");
+  zero();
+}
+
 TEST_F(ArbiterTest, VisionFirstTimeoutIsNotExtendedByAuthorizationOrInvalidEpoch)
 {
   arm(Source::vision, 1);
@@ -371,5 +529,144 @@ TEST_F(ArbiterTest, ClockRewindAndDriveFaultFailClosed)
   time.ros -= 50 * ms;
   zero();
   EXPECT_EQ(out().state, State::locked);
+}
+
+TEST_F(ArbiterTest, FreshHealthyFeedbackClearsOnlyTheDriveFault)
+{
+  health(true, false, false);
+  EXPECT_STREQ(out().reason, "DRIVE_FAULT");
+  advance(20);
+  // A repeated sample cannot clear the fault, even if marked healthy.
+  arbiter.health(time, time.ros - 20 * ms, true, false, true);
+  EXPECT_STREQ(out().reason, "DRIVE_FAULT");
+  health();
+  const auto recovered = out();
+  EXPECT_TRUE(recovered.drive_healthy);
+  EXPECT_TRUE(recovered.health_fresh);
+  EXPECT_TRUE(recovered.standstill);
+  EXPECT_EQ(recovered.source, Source::none);
+  EXPECT_EQ(recovered.state, State::locked);
+  EXPECT_STREQ(recovered.reason, "NO_AUTHORIZATION");
+  zero();
+  advance(20);
+  health(true, false, false);
+  EXPECT_STREQ(out().reason, "DRIVE_FAULT");
+  advance(260);
+  EXPECT_STREQ(out().reason, "HEALTH_TIMEOUT");
+  health();
+  EXPECT_STREQ(out().reason, "HEALTH_TIMEOUT");
+}
+
+TEST_F(ArbiterTest, DriveRecoveryCannotRestoreOldCommandsOrAuthorization)
+{
+  arm(Source::teleop, 7);
+  advance(1);
+  arbiter.command(time, Source::teleop, cmd(7));
+  ASSERT_EQ(out().state, State::driving);
+  advance(20);
+  health(false, false, false);
+  ASSERT_STREQ(out().reason, "DRIVE_FAULT");
+  advance(20);
+  health(false);
+  auth(7, Source::teleop);
+  arbiter.command(time, Source::teleop, cmd(7, 2));
+  EXPECT_STREQ(out().reason, "NO_AUTHORIZATION");
+  EXPECT_FALSE(out().standstill);
+  EXPECT_EQ(out().epoch, 7u);
+  EXPECT_EQ(out().state, State::locked);
+  EXPECT_EQ(out().source, Source::none);
+  zero();
+  advance(20);
+  auth(8, Source::teleop);
+  EXPECT_EQ(out().state, State::waiting_for_stop);
+  zero();
+}
+
+TEST_F(ArbiterTest, DriveRecoveryDoesNotMaskEstopOrResetReason)
+{
+  health(true, false, false);
+  advance(20);
+  health(true, true, false);
+  advance(20);
+  health();
+  EXPECT_TRUE(out().estop_latched);
+  EXPECT_STREQ(out().reason, "ESTOP_LATCHED");
+  ASSERT_TRUE(arbiter.reset_estop(time));
+  advance(20);
+  health();
+  EXPECT_STREQ(out().reason, "ESTOP_RESET_WAITING_FOR_NEW_AUTHORIZATION");
+  zero();
+}
+
+TEST_F(ArbiterTest, CheckedAppResetIsAtomicAndCannotClearActiveChassis)
+{
+  health();
+  ASSERT_EQ(arbiter.set_soft_estop(time, true, 0), nullptr);
+  auto first = out().estop_generation;
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, first), "ESTOP_ACTIVE");
+  advance(10);
+  health(true, true);
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, out().estop_generation, true), "ESTOP_ACTIVE");
+  advance(10);
+  health(false);
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, first, true), "STALE_REVISION");
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, out().estop_generation, true), "WAITING_FOR_STANDSTILL");
+  EXPECT_TRUE(arbiter.soft_estop());
+  advance(10);
+  health();
+  EXPECT_EQ(arbiter.reset_estop_checked(time, out().estop_generation, true), nullptr);
+  EXPECT_FALSE(arbiter.soft_estop());
+  EXPECT_FALSE(out().estop_latched);
+  EXPECT_EQ(out().source, Source::none);
+  zero();
+}
+
+TEST_F(ArbiterTest, LocalLatchDoesNotFollowSelectorOrReconnect)
+{
+  for (bool disconnect : {false, true}) {
+    advance(10);
+    arbiter.health(time, time.ros, true, true, true, 1, false, false, false);
+    advance(disconnect ? 500 : 10);
+    arbiter.health(time, time.ros, true, false, true, 0, false, true, !disconnect);
+    EXPECT_TRUE(out().estop_latched);
+    advance(10);
+    arbiter.health(time, time.ros, true, false, true, 0, false, true, false);
+    EXPECT_TRUE(out().estop_latched);
+    ASSERT_TRUE(arbiter.reset_estop(time));
+  }
+}
+
+TEST_F(ArbiterTest, NewPressInvalidatesOldReset)
+{
+  health();
+  ASSERT_EQ(arbiter.set_soft_estop(time, true, 0), nullptr);
+  const auto old = out().estop_generation;
+  ASSERT_EQ(arbiter.set_soft_estop(time, true, old), nullptr);
+  EXPECT_GT(out().estop_generation, old);
+  EXPECT_STREQ(arbiter.reset_estop_checked(time, old, true), "STALE_REVISION");
+  EXPECT_TRUE(arbiter.soft_estop());
+  zero();
+}
+
+TEST_F(ArbiterTest, OnlyLocalStopCanAcceptConfirmedLocalRelease)
+{
+  auto local = [&](bool active, bool ack) {
+      advance(10);
+      arbiter.health(time, time.ros, true, active, true, active ? 1 : 0, false, ack);
+    };
+  local(true, false);
+  local(false, false);
+  EXPECT_TRUE(out().estop_latched);
+  local(false, true);
+  EXPECT_FALSE(out().estop_latched);
+  EXPECT_FALSE(out().drive_healthy);
+  advance(10);
+  health(true, true);
+  local(false, false);
+  local(false, true);
+  EXPECT_TRUE(out().estop_latched);
+  EXPECT_EQ(arbiter.reset_estop_checked(time, out().estop_generation), nullptr);
+  auth(100, Source::navigation);
+  zero();
 }
 }
