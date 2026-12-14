@@ -208,11 +208,16 @@ if(rclcpp_FOUND)
     rslidar_sdk_node
     DESTINATION lib/${PROJECT_NAME})
 
-  install(FILES launch/start.py DESTINATION share/${PROJECT_NAME}/launch)
+  install(FILES launch/start.py launch/lidar_drive.launch.py DESTINATION share/${PROJECT_NAME}/launch)
   install(DIRECTORY config rviz DESTINATION share/${PROJECT_NAME})
   install(FILES LICENSE DESTINATION share/${PROJECT_NAME})
   install(FILES src/rs_driver/LICENSE DESTINATION share/${PROJECT_NAME}
           RENAME LICENSE.rs_driver)
+
+  if(BUILD_TESTING)
+    find_package(ament_cmake_gtest REQUIRED)
+    ament_add_gtest(test_event_queue test/test_event_queue.cpp TIMEOUT 30)
+  endif()
 
   ament_package()
 

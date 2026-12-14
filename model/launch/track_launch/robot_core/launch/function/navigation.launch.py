@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 from launch import LaunchDescription
+from zkxs_device_launch import claim_group
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
@@ -121,5 +122,6 @@ def generate_launch_description():
             'required_nodes', default_value='false', choices=['true', 'false'],
             description='Terminate the managed Nav2 launch if a required node exits.',
         ),
+        OpaqueFunction(function=claim_group, args=['navigation']),
         OpaqueFunction(function=start_navigation),
     ])

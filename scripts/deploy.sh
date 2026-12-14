@@ -86,7 +86,7 @@ runtime_assets=(
     docker/deploy.sh docker/deploy-compose.sh docker/compose.deploy.yaml docker/compose.dds-shm.yaml
     docker/robot_core/compose.yaml docker/vision/compose.yaml
     docker/robot_core/deploy/project-usb-devices.sh
-    scripts/connect.sh scripts/connect_identity.py scripts/preflight_deploy.py
+    scripts/connect.sh scripts/connect_identity.py scripts/preflight_deploy.py scripts/vehicle_config.py
     model/Connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh
     model/Connect/zkxs_vehicle_gateway/scripts/publish_bound_addresses.py
 )
@@ -109,13 +109,32 @@ else
     printf "\nZKXS_WORKTREE='%s'\n" "${root//\'/\\\'}" >>"$env_file"
 fi
 export ZKXS_WORKTREE="$root"
+/usr/bin/python3 -B -c 'import yaml' || block 'Install python3-yaml on the host.'
+# Use Compose dotenv expansion, never source user configuration as shell code.
+compose_cli -f - config --format json <<'YAML' | /usr/bin/python3 -B "$root/scripts/vehicle_config.py" --retired
+services:
+  retired:
+    image: scratch
+    environment:
+      ZKXS_AIRY_CONFIG: "${ZKXS_AIRY_CONFIG:-}"
+      ZKXS_AIRY_HOST_CIDR: "${ZKXS_AIRY_HOST_CIDR:-}"
+      ZKXS_TRACK_CONFIG: "${ZKXS_TRACK_CONFIG:-}"
+      ZKXS_ORBBEC_ENABLED: "${ZKXS_ORBBEC_ENABLED:-}"
+      ZKXS_SENSOR_KIT_ENABLED: "${ZKXS_SENSOR_KIT_ENABLED:-}"
+      ZKXS_ORBBEC_SERIAL: "${ZKXS_ORBBEC_SERIAL:-}"
+      ROBOT_ORBBEC_SERIAL: "${ROBOT_ORBBEC_SERIAL:-}"
+      ZKXS_APRILTAG_SIDE_M: "${ZKXS_APRILTAG_SIDE_M:-}"
+      ZKXS_QR_SIDE_M: "${ZKXS_QR_SIDE_M:-}"
+      ZKXS_GATEWAY_CONFIG: "${ZKXS_GATEWAY_CONFIG:-}"
+      ZKXS_TASK_EXECUTOR_CONFIG: "${ZKXS_TASK_EXECUTOR_CONFIG:-}"
+YAML
 select_dds_mode
 compose config --format json >"$config" || block 'Compose configuration could not be resolved.'
 running=$(compose ps --status running -q robot_core) || block 'Could not identify the running Core for this deployment.'
 running_core=()
 if [[ -n "$running" ]]; then mapfile -t running_core <<< "$running"; fi
 ZKXS_PREFLIGHT_COLOR="$report_colors" \
-    python3 "$root/scripts/preflight_deploy.py" "$config" "$build_images" "$dds_mode" "${running_core[@]}"
+    /usr/bin/python3 -B "$root/scripts/preflight_deploy.py" "$config" "$build_images" "$dds_mode" "${running_core[@]}"
 service_value() {
     python3 -c '
 import json, sys
@@ -134,15 +153,30 @@ print(value)
 ' "$config" "$1" "$2"
 }
 
+# Never move outputs: running symlink installs may still depend on them.
+core_tree=$(service_value robot_core workspace)
+for dir in build build/robot_core install install/robot_core; do
+    [[ ! -L "$core_tree/$dir" ]] || block "Refusing symlink for Core output: $core_tree/$dir"
+done
+for legacy in _mola_build _p1_orbbec; do
+    path="$core_tree/build/robot_core/$legacy"
+    if [[ -L "$path" || -e "$path" ]]; then
+        block "Legacy Core layout: $path. Preserve old outputs and use a clean checkout for a full deployment."
+    fi
+done
+
 deploy_user=$(service_value robot_core ZKXS_DEPLOY_USER)
 vehicle=$(service_value robot_core ZKXS_VEHICLE_ID)
 workspace_git=(runuser -u "$deploy_user" -- git -C "$root")
 using_defaults=false
 if [[ "$mode" == prepare ]]; then
     airy_config() { /usr/bin/python3 -B "$root/scripts/airy_network.py" "$1" "$config"; }
+    package=$(/usr/bin/python3 -B "$root/scripts/vehicle_config.py" --package "$root" "$(service_value robot_core ZKXS_VEHICLE_TYPE)")
+    airy_file="$root/model/launch/$package/robot_core/config/devices/airy.yaml"
+    airy_checksum=$(sha256sum -- "$airy_file")
     airy_config check
     report INFO "Checkout: $root"
-    report INFO "User: $deploy_user | Vehicle: $vehicle | Gateway: $(service_value robot_core ZKXS_GATEWAY_ADDRESSES) | Port: $(service_value robot_core ZKXS_GATEWAY_PORT)"
+    report INFO "Type: $(service_value robot_core ZKXS_VEHICLE_TYPE) | User: $deploy_user | Vehicle: $vehicle | Gateway: $(service_value robot_core ZKXS_GATEWAY_ADDRESSES) | Port: $(service_value robot_core ZKXS_GATEWAY_PORT)"
     usb_gid=$(service_value robot_core usb_access_gid)
     [[ "$usb_gid" =~ ^[1-9][0-9]*$ ]] && getent group "$usb_gid" >/dev/null ||
         block 'ROBOT_USB_SERIAL_GID must be an existing non-root numeric host group.'
@@ -159,7 +193,7 @@ if [[ "$mode" == prepare ]]; then
     fi
 fi
 if [[ "$check_only" == true ]]; then
-    submodules=$("${workspace_git[@]}" submodule status --recursive) || block 'Could not inspect the Git submodules.'
+    submodules=$("${workspace_git[@]}" submodule status --recursive -- model/planning/navigation2) || block 'Could not inspect the Git submodules.'
     if grep -qE '^[-+U]' <<< "$submodules"; then
         report INFO 'Deployment will initialize or update submodules to the commits pinned by this checkout.'
     fi
@@ -256,7 +290,7 @@ if [[ "$using_defaults" == true ]]; then
         block 'Deployment canceled. The default configuration was not confirmed.'
     fi
 fi
-"${workspace_git[@]}" submodule update --init --recursive || block 'Could not prepare the pinned Git submodules.'
+"${workspace_git[@]}" submodule update --init --recursive -- model/planning/navigation2 || block 'Could not prepare the pinned Git submodules.'
 
 units=(zkxs.service zkxs-discovery.service zkxs-nx-resources.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer)
 discovery_changed=false
@@ -384,6 +418,7 @@ if [[ "$mode" == prepare ]]; then
     systemctl start zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
 fi
 
+prepare_camera_directory
 for role in robot_core vision; do
     workspace=$(service_value "$role" workspace)
     image=$(service_value "$role" image)
@@ -394,6 +429,11 @@ for role in robot_core vision; do
         [[ "$actual_workspace" == "$workspace" ]] || { echo "$role workspace mismatch" >&2; exit 1; }
         actual_image=$(docker inspect -f '{{.Image}}' "$container")
     else
+        actual_image=
+    fi
+    if [[ "$role" == robot_core && "$actual_image" == "$desired" ]] &&
+        ! docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' "$container" | grep -Fx /run/zkxs-camera >/dev/null; then
+        # A full deploy can still be building alongside a pre-upgrade container.
         actual_image=
     fi
     if [[ "$actual_image" == "$desired" ]]; then
@@ -423,6 +463,8 @@ if [[ "$mode" == prepare ]]; then
     if [[ "$discovery_changed" == true ]] && systemctl is-active --quiet zkxs.service; then
         systemctl restart zkxs-discovery.service
     fi
+    [[ "$(sha256sum -- "$airy_file")" == "$airy_checksum" ]] ||
+        block 'Airy configuration changed during deployment. Check and deploy again.'
     airy_config apply
 fi
 echo 'Builds ready. Start business services with sudo bash scripts/start.sh.'

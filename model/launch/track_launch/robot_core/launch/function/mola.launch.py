@@ -6,6 +6,7 @@ from ament_index_python.packages import (
     PackageNotFoundError, get_package_prefix, get_package_share_path,
 )
 from launch import LaunchDescription
+from zkxs_device_launch import claim_group
 from launch.actions import (
     DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction,
     SetEnvironmentVariable,
@@ -89,5 +90,6 @@ def generate_launch_description():
             'config_file', default_value=str(config),
             description='MOLA launch arguments and pipeline environment for the track robot.',
         ),
+        OpaqueFunction(function=claim_group, args=['mola']),
         OpaqueFunction(function=start_mola),
     ])

@@ -1,5 +1,7 @@
 # V1 车端网关
 
+深度预览 `front_depth/depth_low` 使用 `rvl_depth_mm`，按需最近邻缩小至 320×180 包围盒，按原宽高比输出，16 位毫米值，0 无效。逐帧 RVL，最高 10 Hz，每帧最多 192 KiB。需要与支持 RVL 的 App 同步更新。深度和点云限频独立，同一深度帧复用编码，仍受终端和整车带宽预算约束。
+
 `model/Connect/zkxs_vehicle_gateway` 在 `robot_core` 内提供 Android、PC 和本机界面共用的车辆身份、任务租约和状态。独立 HTTPS/WSS 进程按配置监听一个或多个车端地址。车内 ROS adapter 发布 `/task_executor/control_lease`，调用 `/zkxs_task_executor/mutate`、`/zkxs_task_executor/get`，订阅任务和就绪状态、仲裁、安全和里程计。现有任务执行器负责 Nav2 Goal，现有仲裁器决定速度输出。
 
 | 外部入口 | 用途 |
@@ -12,9 +14,9 @@
 | `POST /api/v1/tasks`、`GET /api/v1/tasks/{task_id}`、`POST /api/v1/tasks/{task_id}/cancel` | 单点或有序多点导航、查询和取消。拒绝旧租约或错误坐标绑定。坐标代次改变也会推进控制 revision，覆盖同一地图版本重新加载的情况。 |
 | `GET /api/v1/map/preview`、`GET /api/v1/maps`、`POST /api/v1/maps/{save,load}` | 预览当前二维栅格，列出和读写按 ID、版本配对的三维和二维地图。 |
 | `POST /api/v1/localization/initial_pose`、`GET /api/v1/jobs/{job_id}` | 在当前地图坐标内设初始位姿，查询地图与定位作业的受理、完成或失败。 |
-| `WSS /api/v1/media` | 认证后按需订阅 RGB JPEG、深度 16 位 PNG 和 Zstandard 点云。 |
+| `WSS /api/v1/media` | 认证后按需订阅 HEVC 彩色、同帧识别结果、深度 16 位 RVL 和 Zstandard 点云。 |
 
-地图和媒体由两个独立参数启用，默认关闭。编队、其它任务和遥操作留待后续。网关状态使用定位/导航就绪、底盘和实际里程计反馈，来源过期显示未知。生产 ROS 写权限仍需由车端网络或 DDS 策略限制。
+独立网关默认关闭地图和媒体。Track 车型从 `config/function/business.yaml` 分别启用。单终端本机会话无需配置共享镜像，跨终端共享会话才要求配置 `fleet_session_id` 和 `fleet_view_publisher`。导航、编队跟随和遥操作仍由 Task 校验并仲裁授权。网关状态使用定位/导航就绪、底盘和实际里程计反馈，来源过期显示未知。生产 ROS 写权限仍需由车端网络或 DDS 策略限制。
 
 解除配对和回执同事务提交。回执只存秘密摘要，独立容量 4096 条，满时返回 `429 UNPAIR_QUOTA_EXCEEDED`。已解除终端的 HTTPS 令牌失效，活动 WS 停止发送新保护数据并关闭。本人持租时同步发布失权，其他终端的租约、车码及车辆数据保留。隔离验证使用 `test/live_gateway.py --scenario self_unpair`。
 
@@ -22,7 +24,8 @@
 
 - `enable_map_management: true` 同时在网关和 `zkxs_task_executor` 中开启地图接口及编排。在同一 ROS 域启动 MOLA、`zkxs_mola_grid` 和 Nav2，将网关、任务执行器与栅格节点的 `map_root` 指向同一目录。任务执行器发布 `/task_executor/readiness` 和 `/task_executor/map_view`，网关转发地图作业并按绑定与栅格时间戳匹配预览。采用 `track_launch` 的全量代价地图发布配置，以便机器人静止时仍能核对两张代价地图的更新时间。载图成功后进入等待初始位姿，收到新扫描、融合位姿和同刻 TF 后才报告定位就绪。
 - 无先验图会话由负责启动建图的 ROS 节点声明。它在 `/localization/session_readiness` 发布 `zkxs_task_executor/msg/Readiness`，提供有效的 `LOCALIZATION_SESSION` 绑定、非空会话 ID，以及作为 `coordinate_epoch` 的 ROS 会话启动纳秒值。消息的 `stamp` 是每次状态发送的 ROS 时间。执行器要求状态持续更新，且预览和首存使用会话开始后发布的有效栅格。加载已保存地图后由执行器管理定位绑定。地图包上传、新建图会话及有图退无图没有 V1 接口。
-- `enable_media_preview: true` 启用媒体能力。相机默认读取 `/camera/color/image_raw`、`/camera/depth/image_raw`，可用 `rgb_preview_topic` 和 `depth_preview_topic` 覆盖。独立网关默认读取 `/rslidar_points`，Core 启动时将其重映射到 `/rslidar_points_filtered`，可用 `ZKXS_POINTCLOUD_PREVIEW_TOPIC` 覆盖。最后一个媒体订阅停止后释放对应 ROS 订阅。点云通过扫描时刻的 TF 转到 `base_link`，地图叠加使用同一时刻的变换。
+- `enable_media_preview: true` 启用媒体能力。Track 从车型 `config/devices/orbbec.yaml` 读取 `enable_nv12_pool` 和 `nv12_socket`，分别传入网关 `enable_nv12_preview` 和 `nv12_socket`。启用且编入 NVENC 时，`rgb_hevc` 与 `recognition_hevc` 共享一个按需 Reader 和编码器，读取 `/camera/color/nv12/frame` 与对应池。识别档只转发已运行功能的同帧结果。最后一个订阅结束后释放对应读者。编译时缺少 Jetson 多媒体头文件或车型关闭共享池时，不声明这两档。编译时已启用但运行时插件或间接依赖缺失，能力列表仍可能有这两档。收到有效池数据后若编码器持续失败，约 3 秒后返回 `stream_ended/ENCODER_FAILED`。无有效源为 `SOURCE_LOST`。不自动降级 JPEG。深度默认读取 `/camera/depth/image_raw`，可用 `depth_preview_topic` 覆盖。
+- 独立网关默认读取 `/rslidar_points`，Core 启动时将其重映射到 `/rslidar_points_filtered`，可用 `ZKXS_POINTCLOUD_PREVIEW_TOPIC` 覆盖。点云通过扫描时刻的 TF 转到 `base_link`，地图叠加使用同一时刻的变换。
 - 点云预览沿用 `stream_id=airy_preview` 和旧版媒体描述中的 `source=airy_raw` 标识。实际订阅话题见媒体描述和 WSS `subscribed.actual` 的 `source_topic`。`source_kind` 按话题名标为 `filtered`、`raw` 或 `custom`，不推断具体滤波参数。使用默认 Core 预览无需额外订阅管线内部原始点云。
 - 状态快照的 `health.lidar` 和 `health.lidar_detail` 来自 `/diagnostics` 中的 `zkxs/lidar_pipeline`。状态为 `STARTING`、`READY`、`EMPTY`（时间戳前进但连续至少三帧滤波点云为空）、`STALE`（断流或时间戳停滞）或 `NOT_READY`，尚未收到或超过 2 秒未更新时为 `UNKNOWN`。仅供显示，任务与控制授权仍由原有逻辑判断。
 
