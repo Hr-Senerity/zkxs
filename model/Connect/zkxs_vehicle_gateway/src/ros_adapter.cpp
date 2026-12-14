@@ -1,6 +1,7 @@
 #include "zkxs_vehicle_gateway/ros_adapter.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <utility>
 
 namespace zkxs_vehicle_gateway
@@ -47,6 +48,33 @@ void update_odom(std::optional<nav_msgs::msg::Odometry> & current,
 RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
 {
   const auto reliable = rclcpp::QoS(10).reliable();
+  // Display only. Never derive navigation or drive permissions from this heartbeat.
+  using Diagnostics = diagnostic_msgs::msg::DiagnosticArray;
+  diagnostics_ = create_subscription<Diagnostics>("/diagnostics", reliable,
+    [this](Diagnostics::ConstSharedPtr incoming) {
+      for (const auto & status : incoming->status) {
+        if (status.name != "zkxs/lidar_pipeline" || status.hardware_id != "airy_lidar") {
+          continue;
+        }
+        const auto & detail = status.message;
+        using Status = diagnostic_msgs::msg::DiagnosticStatus;
+        std::string state = "UNKNOWN";
+        if (status.level == Status::OK && detail == "READY") {
+          state = "READY";
+        } else if (status.level == Status::WARN && detail.starts_with("STARTING")) {
+          state = "STARTING";
+        } else if (status.level == Status::WARN && detail == "EMPTY: pointcloud_filter") {
+          state = "EMPTY";
+        } else if (status.level == Status::ERROR) {
+          state = detail.starts_with("STALE:") ? "STALE" : "NOT_READY";
+        }
+        std::lock_guard lock(mutex_);
+        state_.lidar = std::move(state);
+        state_.lidar_detail = detail;
+        lidar_received_ = std::chrono::steady_clock::now();
+        break;
+      }
+    });
   readiness_ = create_subscription<Ready>("/task_executor/readiness", reliable,
     [this](Ready::ConstSharedPtr incoming) {
       std::lock_guard lock(mutex_);
@@ -60,7 +88,36 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
         state_.binding_since_ns = nanoseconds(incoming->stamp);
         state_.pose.reset();
       }
+      if (!state_.ready || state_.ready->binding != incoming->binding ||
+        nanoseconds(incoming->stamp) - nanoseconds(state_.ready->stamp) > 800000000 ||
+        state_.ready->localization_method != incoming->localization_method ||
+        !incoming->localization_ready || !incoming->tf_ready ||
+        !state_.ready->localization_ready || !state_.ready->tf_ready)
+      {
+        state_.match_quality.reset();
+        quality_since_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::system_clock::now().time_since_epoch()).count();
+      }
       state_.ready = *incoming;
+    });
+  // Float32 has no Header. Reject queued pre-session samples by the DDS
+  // source timestamp and bound freshness independently on a monotonic clock.
+  quality_ = create_subscription<std_msgs::msg::Float32>(
+    "/lidar_odometry/pose_quality", rclcpp::SensorDataQoS().keep_last(1),
+    [this](std_msgs::msg::Float32::ConstSharedPtr msg, const rclcpp::MessageInfo & info) {
+      std::lock_guard lock(mutex_);
+      const auto source = info.get_rmw_message_info().source_timestamp;
+      if (!state_.ready || !state_.ready->localization_ready || !state_.ready->tf_ready ||
+        source <= quality_since_ns_) {return;}
+      quality_since_ns_ = source;
+      const auto age = std::chrono::system_clock::now().time_since_epoch() -
+        std::chrono::nanoseconds(source);
+      if (age < 0ns || age > 500ms || !std::isfinite(msg->data) || msg->data < 0 || msg->data > 1) {
+        state_.match_quality.reset();
+        return;
+      }
+      state_.quality_received = std::chrono::steady_clock::now() - age;
+      state_.match_quality = msg->data;
     });
   arbiter_ = create_subscription<Arbiter>("/control/arbiter_status", reliable,
     [this](Arbiter::ConstSharedPtr incoming) {
@@ -139,11 +196,17 @@ RosAdapter::State RosAdapter::sample(bool drain_updates)
 {
   std::lock_guard lock(mutex_);
   State result;
+  if (std::chrono::steady_clock::now() - lidar_received_ < 2s) {
+    result.lidar = state_.lidar;
+    result.lidar_detail = state_.lidar_detail;
+  }
   result.ready = state_.ready;
   result.arbiter = state_.arbiter;
   result.drive = state_.drive;
   result.odom = state_.odom;
   result.pose = state_.pose;
+  result.match_quality = state_.match_quality;
+  result.quality_received = state_.quality_received;
   result.task = state_.task;
   result.program = state_.program;
   result.navigation_activity = state_.navigation_activity;
@@ -203,11 +266,12 @@ bool RosAdapter::reset_ready() const {return reset_->service_is_ready();}
 bool RosAdapter::soft_estop_ready() const {return soft_estop_->service_is_ready();}
 
 std::shared_ptr<RosAdapter::SoftEstop::Response> RosAdapter::set_soft_estop(
-  std::uint64_t generation, bool active)
+  std::uint64_t generation, bool active, int64_t until_ns)
 {
   SoftEstop::Request request;
   request.expected_estop_generation = generation;
   request.active = active;
+  request.continue_until_ns = until_ns;
   auto response = call<SoftEstop>(*soft_estop_, request);
   if (response) {
     std::lock_guard lock(mutex_);
@@ -233,9 +297,11 @@ std::shared_ptr<RosAdapter::Teleop::Response> RosAdapter::teleop(Teleop::Request
   return teleop_->service_is_ready() ? call<Teleop>(*teleop_, request, 160ms) : nullptr;
 }
 
-std::shared_ptr<RosAdapter::Reset::Response> RosAdapter::reset_estop(std::uint64_t generation)
+std::shared_ptr<RosAdapter::Reset::Response> RosAdapter::reset_estop(std::uint64_t generation, bool clear_app_soft, const std::string & continue_id)
 {
   Reset::Request request;
+  request.clear_app_soft = clear_app_soft;
+  request.continue_request_id = continue_id;
   request.expected_estop_generation = generation;
   auto response = call<Reset>(*reset_, request);
   if (response) {

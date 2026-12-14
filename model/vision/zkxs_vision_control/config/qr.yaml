@@ -1,0 +1,4 @@
+/zkxs_vision_control:
+  ros__parameters:
+    qr_side_m: 0.0  # Unknown size requires aligned depth.
+    qr_follow_m: 0.60

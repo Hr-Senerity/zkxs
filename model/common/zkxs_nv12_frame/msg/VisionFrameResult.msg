@@ -1,0 +1,15 @@
+string<=96 vehicle_id
+string<=95 camera_id
+uint64 generation
+uint64 seq
+int64 stamp_ns
+uint32 width
+uint32 height
+uint32 vision_id
+string<=128 endpoint_id
+uint64 command_generation
+uint8 OK=1
+uint8 NO_TARGET=2
+uint8 INVALID=3
+uint8 status
+VisionTarget[<=16] targets
