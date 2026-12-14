@@ -127,7 +127,7 @@ def clean_identity(directory):
         raise RuntimeError('Refusing to clean an identity directory replaced by a symlink')
     for name in ('private-key.pem', 'gateway.sqlite3', 'gateway.sqlite3-journal',
                  'gateway.sqlite3-wal', 'gateway.sqlite3-shm', 'certificate.pem',
-                 'gateway.lock', '.isolated-test-identity', 'p1-parameters.json'):
+                 'gateway.lock', '.isolated-test-identity'):
         (directory / name).unlink(missing_ok=True)
 
 

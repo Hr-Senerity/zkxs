@@ -6,7 +6,10 @@ planner_server:
       plugin: zkxs_cost_aware_smac::CostAwareSmacLattice
       tolerance: 0.10
       allow_unknown: true
-      max_planning_time: 3.0
+      # Two searches (including clearance passes) and a 0.65 s wait must
+      # leave time for a guarded recovery before the first-command timeout.
+      max_planning_time: 1.35
+      terminal_checking_interval: 256
       lattice_filepath: "$(find-pkg-share nav2_smac_planner)/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
       allow_reverse_expansion: false
       lookup_table_size: 5.0
@@ -62,16 +65,16 @@ controller_server:
       xy_goal_tolerance: 0.15
       trans_stopped_velocity: 0.05
       short_circuit_trajectory_evaluation: true
-      critics: [RotateToGoal, Oscillation, BaseObstacle, ObstacleFootprint, GoalAlign, PathAlign, PathDist, GoalDist]
+      critics: [RotateToGoal, Oscillation, BaseObstacle, PathDist, GoalDist, PathAlign, GoalAlign, ObstacleFootprint]
       BaseObstacle.scale: 0.02
       # BaseObstacle checks the trajectory center. Reject a collision at the
       # edge of the rectangular track footprint before the vehicle gets there.
       ObstacleFootprint.scale: 0.02
-      PathAlign.scale: 24.0
+      PathAlign.scale: 6.0
       PathAlign.forward_point_distance: 0.1
-      GoalAlign.scale: 20.0
+      GoalAlign.scale: 8.0
       GoalAlign.forward_point_distance: 0.1
-      PathDist.scale: 24.0
+      PathDist.scale: 6.0
       GoalDist.scale: 20.0
       RotateToGoal.scale: 24.0
       RotateToGoal.slowing_factor: 5.0

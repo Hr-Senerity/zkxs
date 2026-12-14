@@ -23,7 +23,7 @@ from std_msgs.msg import Header
 from std_srvs.srv import Trigger
 import yaml
 
-from client import Client
+from client import Client, EventStream
 from live_gateway import clean_identity, fixture_session, setup_identity, stop, wait_https
 from map_bundle_transfer import transfer
 
@@ -143,6 +143,15 @@ def exercise(base, node, client, identity, vehicle, map_root, dynamic_grid=False
               f' wall_pixel={x},{info.height - 1 - y} binding=' + json.dumps(binding), flush=True)
         return image['grid_revision']
 
+    def pushed_map(binding):
+        with EventStream(client, token, vehicle, path='/map/stream') as stream:
+            frame = stream.until(lambda message: message.get('type') == 'map')
+            image = frame['data']
+            assert frame['vehicle_id'] == image['vehicle_id'] == vehicle
+            assert image['binding'] == binding and image['encoding'] == 'occupancy_png8'
+            assert image['png_base64'] and int(image['grid_revision']) > 0
+            return image
+
     first = change('mapping')['binding']
     assert first['kind'] == 'localization_session'
     await_value(lambda: state()['mode'] == 'MAPPING' and state()['localization']['ready'], 8)
@@ -186,6 +195,7 @@ def exercise(base, node, client, identity, vehicle, map_root, dynamic_grid=False
     await_value(lambda: matches(saved), 8)
     assert not state()['localization']['ready']
     assert state()['localization']['method'] is None
+    saved_image = pushed_map(saved)
     if dynamic_grid:
         archive = map_root / 'isolated' / 'v1'
         with (archive / 'map.pgm').open('rb') as pgm:
@@ -209,6 +219,11 @@ def exercise(base, node, client, identity, vehicle, map_root, dynamic_grid=False
             assert lo == margin and size - hi - 1 == margin
     job('/localization/initial_pose', 'COMPLETE', binding=saved, pose=dict(x_m=0., y_m=0., yaw_rad=0.))
     await_value(lambda: state()['health']['navigation'] == 'READY', 15)
+    relocalized = state()['localization']['binding']
+    assert relocalized['coordinate_epoch'] != saved['coordinate_epoch']
+    relocalized_image = pushed_map(relocalized)
+    assert relocalized_image['png_base64'] == saved_image['png_base64']
+    assert int(relocalized_image['grid_revision']) > int(saved_image['grid_revision'])
     assert state()['localization']['method'] == 'SLAM'
     assert state()['localization']['confidence'] is None and state()['localization']['rtk_mode'] is None
     print('PASS saved-map explicit initial pose and real navigation readiness', flush=True)
@@ -246,6 +261,9 @@ def exercise(base, node, client, identity, vehicle, map_root, dynamic_grid=False
     assert state()['health']['navigation'] == 'UNAVAILABLE'
     assert 'map_digest' not in state()['localization']
     assert 'map_digest_revoked' not in state()['localization']
+    with EventStream(client, token, vehicle, path='/map/stream') as stream:
+        signal = stream.until(lambda message: message.get('type') != 'heartbeat')
+        assert signal == {'type': 'invalidate', 'vehicle_id': vehicle}
     print('PASS disable clears active binding and readiness', flush=True)
 
 

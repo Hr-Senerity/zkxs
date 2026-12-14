@@ -91,7 +91,7 @@ void Arbiter::check(Time now)
   } else if (!health_fresh(now)) {
     revoke(health_ ? "HEALTH_TIMEOUT" : "HEALTH_UNAVAILABLE");
   } else if (!healthy_) {
-    revoke("DRIVE_FAULT");
+    revoke(parking_healthy_ ? "NO_AUTHORIZATION" : "DRIVE_FAULT");
   } else if (authorization_ && !fresh(*authorization_, now, limits_.authorization_timeout)) {
     revoke("AUTHORIZATION_TIMEOUT");
   } else if (navigation_stop_at_ && now.steady - *navigation_stop_at_ >= navigation_pause_limit)
@@ -131,7 +131,14 @@ void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool
 {
   check(now);
   const auto asserted = chassis_sources != 0 ? chassis_sources : estop ? 1 : 0;
-  const bool motion_healthy = healthy && automatic;
+  const bool motion_healthy = healthy && automatic && !parking;
+  const bool parking_healthy = healthy && parking && !automatic;
+  // A conflicting report may invalidate PARK, but only a newer valid sample can confirm it.
+  if (!parking_healthy) {
+    parking_healthy_ = false;
+  } else if (!standstill) {
+    standstill_ = false;
+  }
   // Local release must never clear an inherited AUTO or app stop.
   if (automatic || !healthy || soft_estop_ || !health_fresh(now) || parking != local_parking_) {
     local_latch_ = false;
@@ -164,16 +171,18 @@ void Arbiter::health(Time now, Nanoseconds stamp, bool healthy, bool estop, bool
   health_ = sample;
   chassis_sources_ = asserted;
   healthy_ = motion_healthy;
+  parking_healthy_ = parking_healthy;
   reset_healthy_ = healthy;
   estop_active_ = estop;
   standstill_ = standstill;
   if (local_latch_ && local_reset && !automatic && !estop && standstill) {
     reset_estop_checked(now, estop_generation_);
   }
-  // A fresh, strictly newer drive report can clear the old diagnosis only.
-  // Do not re-arm a revoked epoch or replace timeout/reset/stop reasons.
-  if (healthy_ && !estop_active_ && !estop_latched_ && state_ == State::locked &&
-    !authorization_ && source_ == Source::none && std::string_view(reason_) == "DRIVE_FAULT")
+  // This sample resolves drive feedback faults. The revoked epoch stays fenced.
+  const std::string_view reason(reason_);
+  if ((healthy_ || parking_healthy_) && !estop_active_ && !estop_latched_ && state_ == State::locked &&
+    !authorization_ && source_ == Source::none &&
+    (reason == "DRIVE_FAULT" || reason == "HEALTH_TIMEOUT" || reason == "HEALTH_UNAVAILABLE"))
   {
     reason_ = "NO_AUTHORIZATION";
   }
@@ -395,7 +404,10 @@ Output Arbiter::tick(Time now)
       reason_ = "WAITING_FOR_FRESH_COMMAND";
     }
   }
-  return {velocity_, state_, source_, epoch_, estop_latched_, health_fresh(now), stopped(now),
+  // PARK supplies static map jobs with feedback only. stopped() remains AUTO-only for handoff.
+  const bool parked = parking_healthy_ && health_fresh(now) && standstill_ &&
+    !estop_active_ && !estop_latched_ && state_ == State::locked && source_ == Source::none;
+  return {velocity_, state_, source_, epoch_, estop_latched_, health_fresh(now), stopped(now) || parked,
     reason_, estop_generation_, estop_active_, healthy_};
 }
 }
