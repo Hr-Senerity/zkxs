@@ -38,12 +38,6 @@ uint16_t crc(std::span<const uint8_t> bytes)
   return value;
 }
 
-bool newer(uint16_t value, uint16_t previous)
-{
-  const auto delta = static_cast<uint16_t>(value - previous);
-  return delta != 0 && delta < 0x8000;
-}
-
 State decode_state(const Frame & frame)
 {
   const auto * bytes = frame.payload.data();
@@ -75,13 +69,13 @@ uint64_t generation(const Frame & frame)
   return little_endian<uint64_t>(frame.payload.data());
 }
 
-std::array<uint8_t, 16> command(uint16_t sequence, float velocity, float yaw)
+std::array<uint8_t, command_size> command(float velocity, float yaw)
 {
-  std::array<uint8_t, 16> bytes{0xa5, 0x5a, 1, command_type};
-  store_le(sequence, bytes.data() + 4);
-  store_le(std::bit_cast<uint32_t>(velocity), bytes.data() + 6);
-  store_le(std::bit_cast<uint32_t>(yaw), bytes.data() + 10);
-  store_le(crc(std::span(bytes).subspan(2, 12)), bytes.data() + 14);
+  std::array<uint8_t, command_size> bytes{0xa5, 0x5a, protocol_version, command_type};
+  store_le(std::bit_cast<uint32_t>(velocity), bytes.data() + header_size);
+  store_le(std::bit_cast<uint32_t>(yaw), bytes.data() + header_size + 4);
+  store_le(crc(std::span(bytes).subspan(2, command_size - 2 - crc_size)),
+    bytes.data() + command_size - crc_size);
   return bytes;
 }
 
@@ -106,9 +100,9 @@ std::vector<Frame> Parser::read(std::span<const uint8_t> bytes, Clock::time_poin
     const auto size = pending_.size();
     const auto type = size >= 4 ? pending_[3] : 0;
     const bool bad_prefix = (size >= 2 && pending_[1] != 0x5a) ||
-      (size >= 3 && pending_[2] != 1) ||
+      (size >= 3 && pending_[2] != protocol_version) ||
       (size >= 4 && type != state_type && type != heartbeat_type);
-    const auto length = type == state_type ? 42u : 16u;
+    const auto length = type == state_type ? state_size : heartbeat_size;
     if (bad_prefix || now - *candidate_ > 50ms) {
       if (bad_prefix) {
         ++rejects.prefix;
@@ -126,8 +120,7 @@ std::vector<Frame> Parser::read(std::span<const uint8_t> bytes, Clock::time_poin
     } else {
       auto & frame = frames.emplace_back();
       frame.type = type;
-      frame.sequence = little_endian<uint16_t>(pending_.data() + 4);
-      std::copy_n(pending_.begin() + 6, length - 8, frame.payload.begin());
+      std::copy_n(pending_.begin() + header_size, length - header_size - crc_size, frame.payload.begin());
       pending_.erase(pending_.begin(), pending_.begin() + length);
     }
     candidate_.reset();

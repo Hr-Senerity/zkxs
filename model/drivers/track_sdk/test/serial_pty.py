@@ -7,41 +7,47 @@ import signal
 import struct
 import subprocess
 import time
+import tty
 
 import rclpy
 import yaml
 from ament_index_python.packages import get_package_prefix
 from diagnostic_msgs.msg import DiagnosticArray
+from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu
-from zkxs_velocity_arbiter.msg import DriveSafety
+from zkxs_velocity_arbiter.msg import ArbiterStatus, DriveSafety, SpeedAuthorization
 
 
-def packet(kind, seq, payload):
-    body = struct.pack('<BBH', 1, kind, seq & 0xffff) + payload
+def packet(kind, payload):
+    body = struct.pack('<BB', 2, kind) + payload
     return b'\xa5\x5a' + body + struct.pack('<H', binascii.crc_hqx(body, 65535))
 
 
-def heartbeat(seq):
-    return packet(0x23, seq, struct.pack('<II', 1, 0x5A4B00D6))
+def heartbeat():
+    return packet(0x23, struct.pack('<II', 1, 0x5A4B00D6))
 
 
-def state(seq, mode=4, speed=0.0, right=None, valid=5):
+def state(mode=4, speed=0.0, right=None, valid=5):
     data = bytearray(34)
     struct.pack_into('<ff', data, 0, speed, speed if right is None else right)
     struct.pack_into('<HBB', data, 20, 15, mode, valid)
     data[33] = 63
-    return packet(0x22, seq, data)
+    return packet(0x22, data)
 
 
 def main():
     if os.environ.get('ROS_DOMAIN_ID') != '167' or os.listdir('/sys/class/net') != ['lo']:
         raise RuntimeError('Requires isolated test container and ROS_DOMAIN_ID=167')
     master, slave = pty.openpty()
+    # Disable terminal echo before sending any bytes during driver startup.
+    tty.setraw(slave)
     rclpy.init()
     node = rclpy.create_node('track_sdk_pty_test')
     safety, odom, imu, diag = [], [], [], []
+    status_pub = node.create_publisher(ArbiterStatus, '/control/arbiter_status', 1)
+    velocity_pub = node.create_publisher(TwistStamped, '/control/cmd_vel', 1)
     for topic, message, records in [
         ('/control/drive_safety', DriveSafety, safety),
         ('/odom', Odometry, odom), ('/track_sdk/imu', Imu, imu),
@@ -66,14 +72,13 @@ def main():
         str(config),
         '-p', 'serial_device:=' + os.ttyname(slave), '-p', 'body_estop_configured:=0'])
     try:
-        for i in range(100):
-            send(heartbeat(i) + state(i), .02)
+        for _ in range(100):
+            send(heartbeat() + state(), .02)
             if safety and safety[-1].healthy and odom and imu:
                 break
         assert safety and safety[-1].healthy and odom and imu
         print('PASS heartbeat / STATE / odom / IMU')
-        k = i + 1
-        frame = state(k)
+        frame = state()
         send(frame[:19], .004)
         send(frame[19:])
         # A 5 ms poll must not repeat a healthy frame. The next identical STATE
@@ -81,44 +86,53 @@ def main():
         mark = len(safety), len(odom), len(imu)
         pump(.020)
         assert mark == (len(safety), len(odom), len(imu))
-        send(state(k + 1, speed=1.0))
-        send(state(k + 2, speed=1.0))
+        send(state(speed=1.0))
+        send(state(speed=1.0))
         assert (len(safety), len(odom), len(imu)) == tuple(n + 2 for n in mark)
         assert safety[-1].stamp != safety[-2].stamp
         print('PASS 5ms duplicate suppression / distinct equal STATE frames / odom / IMU')
         pose = odom[-1].pose.pose.position.x
         assert pose > 0
-        send(state(k + 3, speed=1.0) + state(k + 4, speed=1.0))
+        send(state(speed=1.0) + state(speed=1.0))
         assert safety[-1].healthy and odom[-1].pose.pose.position.x == pose
-        send(state(k + 6, speed=1.0))
-        assert odom[-1].pose.pose.position.x == pose
-        print('PASS split / continuous integration / double frame and gap do not add distance')
+        send(state(speed=1.0))
+        assert odom[-1].pose.pose.position.x > pose
+        pose = odom[-1].pose.pose.position.x
+        print('PASS split / skip intra-burst distance / resume on next timed sample')
         start = len(safety)
-        send(state(k + 7) + state(k + 8, 5) + state(k + 9), .03)
+        send(state() + state(mode=5) + state(), .03)
         assert any(s.emergency_stop for s in safety[start:])
         assert not safety[-1].healthy
-        send(state(k + 10))
+        send(state())
         assert safety[-1].healthy
-        send(b''.join(state(k + j) for j in range(11, 16)))
+        send(b''.join(state() for _ in range(5)))
         assert not safety[-1].healthy
-        send(state(k + 16))
+        send(state())
         assert safety[-1].healthy
         print('PASS transient stop / excessive batch / fresh recovery')
-        send(heartbeat(i + 1), .14)
+        send(heartbeat(), .14)
         assert not safety[-1].state_fresh and safety[-1].board_online
-        send(state(k + 17, speed=1.0))
+        send(state(speed=1.0))
         assert safety[-1].healthy and odom[-1].pose.pose.position.x == pose
-        send(state(k + 18)[:-2] + b'\x00\x00')
-        send(state(k + 19))
+        bad = bytearray(state())
+        bad[-1] ^= 1
+        old = struct.pack('<BBH', 1, 0x22, 77) + state()[4:-2]
+        v1 = b'\xa5\x5a' + old + struct.pack('<H', binascii.crc_hqx(old, 65535))
+        mark = len(odom)
+        for _ in range(6):
+            send(v1 + bad, .025)
+        assert len(odom) == mark and not safety[-1].state_fresh and safety[-1].board_online
+        print('PASS V1 and bad CRC cannot refresh V2 STATE')
+        send(state())
         assert safety[-1].healthy
         print('PASS heartbeat alone cannot extend STATE / recovery / CRC')
-        send(heartbeat(i + 2))
-        for j in range(20, 128):
-            send(state(k + j), .01)
+        send(heartbeat())
+        for _ in range(115):
+            send(state(), .01)
         fields = {v.key: v.value for v in diag[-1].status[0].values}
         print(fields)
         for field in ('state_retained_batch_events', 'batch_over_four', 'batch_safety_change',
-                      'state_timeout_events', 'frame_reject_crc', 'state_missing_sequences'):
+                      'state_timeout_events', 'frame_reject_crc'):
             assert int(fields[field]) > 0, field
         assert not int(fields['motion_queue_overflow_events'])
 
@@ -126,44 +140,85 @@ def main():
         edge = 0.001 / 0.022
         noise = 2 * 0.00017998708412051198 / 0.022
         resting = odom[-1].pose.pose
-        for j, (left, right) in enumerate(((0, noise), (-noise, 0), (edge, -edge)), 128):
+        for left, right in ((0, noise), (-noise, 0), (edge, -edge)):
             stamp = odom[-1].header.stamp
-            send(state(k + j, speed=left, right=right), .03)
+            send(state(speed=left, right=right), .03)
             assert odom[-1].header.stamp != stamp
             assert odom[-1].pose.pose == resting
             assert odom[-1].twist.twist.linear.x == odom[-1].twist.twist.angular.z == 0.0
             assert safety[-1].standstill_valid and safety[-1].standstill
-        send(state(k + 131, speed=-0.1, right=0.1), .03)
+        send(state(speed=-0.1, right=0.1), .03)
         assert safety[-1].standstill_valid and not safety[-1].standstill
         # AArch64 fused multiply-add can leave ~4e-20 m/s on opposite wheels.
         assert abs(odom[-1].twist.twist.linear.x) < 1e-15 and odom[-1].twist.twist.angular.z > 0
-        send(state(k + 132, speed=noise, right=0.1), .03)
+        send(state(speed=noise, right=0.1), .03)
         assert safety[-1].standstill_valid and not safety[-1].standstill
         assert abs(odom[-1].twist.twist.linear.x - 0.0011) < 1e-8
         assert abs(odom[-1].twist.twist.angular.z - 0.0022 / track) < 1e-8
-        send(state(k + 133, speed=-0.1), .03)
+        send(state(speed=-0.1), .03)
         assert odom[-1].twist.twist.linear.x < 0 and abs(odom[-1].twist.twist.angular.z) < 1e-15
         print('PASS wheel deadband / pose hold / raw standstill / pivot / single wheel / reverse')
-        for seq, mode, valid in ((134, 0, 5), (135, 4, 1), (136, 5, 5), (137, 8, 5), (138, 12, 5)):
+        for mode, valid in ((0, 5), (4, 1), (5, 5), (8, 5), (12, 5)):
             start = len(safety)
-            send(state(k + seq, mode=mode, valid=valid), .035)
+            send(state(mode=mode, valid=valid), .035)
             assert len(safety) >= start + 2
             assert safety[-1].state_fresh and safety[-1].stamp == safety[-2].stamp
             assert safety[-1].mode_valid == (bool(valid & 4) and mode != 12)
             assert safety[-1].automatic_mode == (safety[-1].mode_valid and mode & 12 == 4)
             assert safety[-1].parking_mode == (safety[-1].mode_valid and mode & 12 == 8)
             assert safety[-1].emergency_stop == bool(mode & 1)
-        send(state(k + 139), .020)
+        send(state(), .020)
         assert safety[-1].healthy and safety[-1].automatic_mode and not safety[-1].emergency_stop
         print('PASS manual / park / reserved / invalid mode / estop still repeat / automatic recovery')
         # One float32 step above 1 mm/s on either wheel must clear standstill.
         bits, = struct.unpack('<I', struct.pack('<f', edge))
         above, = struct.unpack('<f', struct.pack('<I', bits + 1))
-        for j, (left, right) in enumerate(((above, 0), (0, -above), (-edge, edge)), 140):
-            send(state(k + j, speed=left, right=right), .03)
+        for j, (left, right) in enumerate(((above, 0), (0, -above), (-edge, edge))):
+            send(state(speed=left, right=right), .03)
             assert safety[-1].standstill_valid
-            assert safety[-1].standstill == (j == 142)
+            assert safety[-1].standstill == (j == 2)
         print('PASS both wheels / 1 mm/s inclusive / next float32 outside')
+        # Byte-identical frames are distinct receptions. Cross 3s with fresh
+        # heartbeats, then keep sending STATE only until the heartbeat expires.
+        for _ in range(4):
+            send(heartbeat())
+            for _ in range(40):
+                send(state(), .02)
+            assert safety[-1].board_online and safety[-1].state_fresh
+        print('PASS identical heartbeat and STATE refresh independent clocks')
+        end = time.monotonic() + 2.6
+        while time.monotonic() < end:
+            send(state(), .02)
+        assert not safety[-1].board_online and not safety[-1].state_fresh
+        end = time.monotonic() + 2
+        while not safety[-1].healthy and time.monotonic() < end:
+            send(heartbeat() + state(), .03)
+        assert safety[-1].healthy
+        print('PASS STATE cannot extend heartbeat / fresh recovery')
+        # Isolated PTY only. Two independently timestamped samples with
+        # identical values must yield identical 14-byte CMD frames.
+        assert status_pub.get_subscription_count() and velocity_pub.get_subscription_count()
+        os.set_blocking(master, False)
+        expected = packet(0x21, struct.pack('<ff', .25, -.50))
+        assert len(expected) == 14 and len(state()) == 40 and len(heartbeat()) == 14
+        for _ in range(2):
+            send(heartbeat() + state())
+            twist = TwistStamped()
+            twist.header.stamp = node.get_clock().now().to_msg()
+            twist.header.frame_id = 'base_link'
+            twist.twist.linear.x, twist.twist.angular.z = .25, -.50
+            status = ArbiterStatus(stamp=twist.header.stamp, state=ArbiterStatus.DRIVING,
+                                   lease_epoch=1, source=SpeedAuthorization.NAVIGATION,
+                                   drive_healthy=True, health_fresh=True)
+            status_pub.publish(status)
+            velocity_pub.publish(twist)
+            pump(.035)
+            actual = os.read(master, 256)
+            assert actual == expected, actual.hex(' ')
+        for _ in range(10):
+            send(state())
+        assert os.read(master, 256) == packet(0x21, struct.pack('<ff', 0., 0.))
+        print('PASS CMD V2 exact bytes / repeated payload / stale ROS command stops')
         os.close(master)
         master = -1
         pump(.09)

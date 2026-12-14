@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -10,6 +11,13 @@
 namespace track_sdk
 {
 using Clock = std::chrono::steady_clock;
+constexpr uint8_t protocol_version = 0x02;
+constexpr std::size_t header_size = 4;  // SOF, version, type
+constexpr std::size_t crc_size = 2;
+constexpr std::size_t state_payload_size = 34;
+constexpr std::size_t state_size = header_size + state_payload_size + crc_size;
+constexpr std::size_t command_size = header_size + 8 + crc_size;
+constexpr std::size_t heartbeat_size = header_size + 8 + crc_size;
 constexpr uint8_t command_type = 0x21;
 constexpr uint8_t state_type = 0x22;
 constexpr uint8_t heartbeat_type = 0x23;
@@ -17,8 +25,7 @@ constexpr uint8_t heartbeat_type = 0x23;
 struct Frame
 {
   uint8_t type{};
-  uint16_t sequence{};
-  std::array<uint8_t, 34> payload{};
+  std::array<uint8_t, state_payload_size> payload{};
 };
 
 struct State
@@ -32,10 +39,9 @@ struct State
 };
 
 uint16_t crc(std::span<const uint8_t> bytes);
-bool newer(uint16_t value, uint16_t previous);
 State decode_state(const Frame & frame);
 uint64_t generation(const Frame & frame);
-std::array<uint8_t, 16> command(uint16_t sequence, float velocity, float yaw);
+std::array<uint8_t, command_size> command(float velocity, float yaw);
 
 struct ParseRejects
 {

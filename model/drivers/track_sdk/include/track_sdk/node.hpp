@@ -20,7 +20,6 @@
 
 namespace track_sdk
 {
-class SequenceJournal;
 class Driver final : public rclcpp::Node
 {
 public:
@@ -84,13 +83,13 @@ private:
   int fd_{-1};
   Parser parser_;
   ParseRejects parse_rejects_;
-  uint64_t accepted_states_{}, missing_sequences_{}, rejected_sequence_{}, rejected_no_heartbeat_{};
+  uint64_t accepted_states_{}, rejected_no_heartbeat_{};
   uint64_t retained_batches_{}, rejected_batches_{}, saturated_reads_{};
   uint64_t state_timeouts_{}, heartbeat_timeouts_{}, serial_disconnects_{};
   int64_t max_state_interval_us_{};
   Clock::time_point retry_at_{}, heartbeat_at_{}, state_at_{}, diagnostics_at_{};
   bool discontinuity_{true};
-  uint64_t state_frames_{}, long_batches_{}, large_batches_{}, gap_batches_{}, changed_batches_{};
+  uint64_t state_frames_{}, long_batches_{}, large_batches_{}, changed_batches_{};
   uint64_t queue_overflows_{}, commands_sent_{};
   uint64_t dropped_samples_{}, queue_peak_{};
   int64_t last_overflow_ms_{}, max_backlog_us_{};
@@ -100,9 +99,6 @@ private:
   std::optional<Safety> interruption_;
   std::optional<uint64_t> generation_;
   std::unordered_set<uint64_t> retired_;
-  std::optional<uint16_t> heartbeat_sequence_, state_sequence_;
-  uint16_t command_sequence_{};
-  std::unique_ptr<SequenceJournal> sequence_journal_;
   State state_;
   builtin_interfaces::msg::Time state_stamp_;
   bool transmitting_{}, was_permitted_{};
