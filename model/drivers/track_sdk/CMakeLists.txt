@@ -23,4 +23,11 @@ ament_target_dependencies(track_sdk_node diagnostic_msgs geometry_msgs nav_msgs 
 
 install(TARGETS track_sdk_node DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(test_track_battery test/battery.cpp)
+  target_compile_features(test_track_battery PRIVATE cxx_std_20)
+  target_include_directories(test_track_battery PRIVATE include)
+  add_test(NAME track_battery COMMAND test_track_battery)
+endif()
 ament_package()
