@@ -77,6 +77,12 @@ Driver::Driver()
   }
   model_ = static_cast<uint32_t>(model);
   physical_config_ = static_cast<int>(physical_config);
+  battery_ = BatteryEstimate(
+    param("battery_curve_mv", std::vector<int64_t>{}),
+    param("battery_curve_pct", std::vector<int64_t>{}));
+  if (!battery_.configured()) {
+    RCLCPP_WARN(get_logger(), "Missing or invalid battery curve. Battery percentage disabled.");
+  }
   max_pivot_yaw_rad_s_ = param("max_pivot_yaw_rad_s", 1.0);
   if (!std::isfinite(max_pivot_yaw_rad_s_) || max_pivot_yaw_rad_s_ < 1.0 ||
     max_pivot_yaw_rad_s_ > 2.0)
@@ -189,6 +195,7 @@ void Driver::open_serial(Clock::time_point time)
 
 void Driver::reset_samples()
 {
+  battery_.reset();
   discontinuity_ = true;
   state_at_ = {};
   command_.reset();
@@ -415,6 +422,7 @@ diagnostic_msgs::msg::DiagnosticArray Driver::diagnostics(const Safety & feedbac
   if (feedback.board_online) {
     field("board_generation", std::to_string(*generation_));
   }
+  const auto percent = battery_.take_percent();
   if (feedback.state_fresh && matches) {
     const auto measured = [this, &field](const char * name, unsigned valid, int value) {
         field(name, bit(state_.measurement_valid, valid) ? std::to_string(value) : "unknown");
@@ -422,6 +430,9 @@ diagnostic_msgs::msg::DiagnosticArray Driver::diagnostics(const Safety & feedbac
     field("safety_state_raw", std::to_string(state_.safety_state));
     field("safety_valid_raw", std::to_string(state_.safety_valid));
     measured("battery_mv", 4, state_.battery_mv);
+    if (percent) {
+      field("battery_pct", std::to_string(*percent));
+    }
     measured("left_current_raw", 5, state_.left_current);
     measured("right_current_raw", 6, state_.right_current);
     measured("left_temperature_c", 7, state_.left_temperature);
@@ -640,6 +651,7 @@ void Driver::serial_step(bool readable)
   auto feedback = safety(time, stamp);
   const bool fresh_sample = feedback.state_fresh && state_at_ != previous;
   if (fresh_sample) {
+    battery_.observe(state_.battery_mv, bit(state_.measurement_valid, 4));
     ++accepted_states_;
     if (previous != Clock::time_point{} && time > previous) {
       const auto interval = std::chrono::duration_cast<std::chrono::microseconds>(

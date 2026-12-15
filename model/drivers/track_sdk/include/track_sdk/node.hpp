@@ -14,6 +14,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 #include "tf2_ros/transform_broadcaster.h"
+#include "track_sdk/battery.hpp"
 #include "track_sdk/protocol.hpp"
 #include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
 #include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
@@ -100,6 +101,7 @@ private:
   std::optional<uint64_t> generation_;
   std::unordered_set<uint64_t> retired_;
   State state_;
+  BatteryEstimate battery_{{}, {}};
   builtin_interfaces::msg::Time state_stamp_;
   bool transmitting_{}, was_permitted_{};
   uint64_t epoch_floor_{};
