@@ -62,6 +62,22 @@ class SelectionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate vehicle entry track'):
             validate(self.services)
 
+    def test_d6_capabilities(self):
+        path = self.track / 'robot_core/config/devices/track_sdk.yaml'
+        data = yaml.safe_load(path.read_text())
+        params = data['track_sdk']['ros__parameters']
+        for modes in (['steering'], ['pivot'], ['pivot', 'steering']):
+            params['control_modes'] = modes
+            path.write_text(yaml.safe_dump(data))
+            validate(self.services)
+        for kind, modes in [('tracked', value) for value in (
+                None, [], True, 'steering', ['crab'], ['pivot', 'pivot'], ['steering', {}]
+        )] + [('ackermann', ['steering']), (None, ['steering'])]:
+            params.update(chassis_type=kind, control_modes=modes)
+            path.write_text(yaml.safe_dump(data))
+            with self.assertRaisesRegex(ValueError, 'D6'):
+                validate(self.services)
+
     def test_selection(self):
         validate(self.services)
         self.assertTrue((self.track / 'robot_core/config/function/nav2.yaml').is_file())
@@ -131,6 +147,12 @@ class SelectionTest(unittest.TestCase):
         self.assertFalse(changed['task_executor']['enable_teleop'])
         self.assertNotIn('enable_teleop', changed['vehicle_gateway'])
         self.assertEqual(changed['velocity_arbiter'], {'stop_dwell_ms': 175})
+        for source in ('max', 'vision', 'teleop'):
+            for axis in ('forward_mps', 'reverse_mps', 'yaw_rad_s'):
+                key = source + '_' + axis
+                path.write_text(text.replace('{}', '{' + key + ': 0.5}'))
+                with self.assertRaisesRegex(ValueError, key):
+                    business_parameters(path)
         for bad in ('enable_teleop: 1', 'enable_teleop: "true"', 'enable_follow_path: false',
                     'vehicle_id: vehicle', '', 'enable_teleop: true\\n  enable_teleop: false'):
             path.write_text(text.replace('enable_teleop: true', bad))

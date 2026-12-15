@@ -21,3 +21,7 @@ bool body_estop
 # Current chassis fault evidence from the same accepted STATE sample.
 bool chassis_fault_valid
 bool chassis_fault
+# Static capability snapshot, valid only while this feedback is fresh.
+uint64 driver_instance
+string chassis_type
+string[] control_modes

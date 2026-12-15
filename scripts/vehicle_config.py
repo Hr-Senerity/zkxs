@@ -106,11 +106,7 @@ def business_parameters(path):
     if not isinstance(limits, dict):
         raise ValueError(f'{path}: velocity_arbiter expected mapping')
     for key, value in limits.items():
-        if key == 'stop_dwell_ms':
-            valid = type(value) is int and 0 < value <= 2147483647
-        else:
-            valid = (re.fullmatch(r'(max|teleop|vision)_(forward_mps|reverse_mps|yaw_rad_s)', str(key))
-                     and type(value) is float and math.isfinite(value) and value >= 0)
+        valid = key == 'stop_dwell_ms' and type(value) is int and 0 < value <= 2147483647
         if not valid:
             raise ValueError(f'{path}: invalid velocity_arbiter.{key} or value type')
     return {name: {**data['shared'], **data[name]} for name in ('vehicle_gateway', 'task_executor')} | {
@@ -206,6 +202,13 @@ def validate(services, installed=False):
         for key in keys:
             if not isinstance(params, dict) or key not in params:
                 raise ValueError(f'{path}: missing {node}.ros__parameters.{key}')
+        if name == 'track_sdk' and params['model_code'] == 0x5A4B00D6:
+            modes = params.get('control_modes')
+            if (params.get('chassis_type') != 'tracked' or not isinstance(modes, list) or not modes
+                    or any(mode not in ('steering', 'pivot') for mode in modes)
+                    or len(set(modes)) != len(modes)):
+                raise ValueError(f'{path}: D6 requires chassis_type tracked and a nonempty unique '
+                                 'control_modes subset of steering, pivot')
     functions = ('date_adapter', 'mola', 'mola_grid', 'mola-navigation-deskew', 'nav2')
     for name in functions:
         mapping(config / 'function' / (name + '.yaml'))
