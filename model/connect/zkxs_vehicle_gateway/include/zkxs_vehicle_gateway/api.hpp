@@ -197,6 +197,13 @@ private:
   std::uint64_t fleet_leader_{}, fleet_revision_{};
   Clock::time_point fleet_seen_{};
   std::mutex mutex_, writes_;
+  struct Joystick
+  {
+    std::string id, chassis_type;
+    std::uint64_t driver, lease_epoch;
+    uint8_t mode, modes;
+  };
+  std::optional<Joystick> joystick_;
   std::optional<Lease> lease_;
   std::optional<RosAdapter::Binding> binding_;
   std::uint64_t control_revision_{}, lease_epoch_{}, safety_revision_{};
