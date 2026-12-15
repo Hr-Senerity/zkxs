@@ -52,6 +52,7 @@ void TaskExecutor::tick_teleop()
     lease_->message.lease_id != session.lease_id || lease_->message.lease_epoch != session.lease_epoch ||
     lease_->message.revision != session.control_revision || lease_->message.principal != session.principal ||
     !fresh(drive_, drive_timeout_) || !drive_->message.healthy || estop() ||
+    drive_->message.driver_instance != session.driver ||
     (drive_->message.board_feedback && (!drive_->message.board_online ||
       !drive_->message.state_fresh || !drive_->message.mode_valid ||
       !drive_->message.automatic_mode || drive_->message.parking_mode)) ||
@@ -101,13 +102,18 @@ const char * TaskExecutor::teleop_request(const srv::Teleop::Request & request)
   }
   if (request.operation == Request::START) {
     if (own) {
-      return nullptr;
+      return request.driver_instance == teleop_->driver ? nullptr : "ID_CONFLICT";
     }
     if (request.lookup_only) {
       return "TELEOP_INACTIVE";
     }
     if (teleop_ || vision_ || attempt_ || (maps_ && maps_->busy())) {
       return "TELEOP_BUSY";
+    }
+    if (!fresh(drive_, drive_timeout_) || !request.driver_instance ||
+      request.driver_instance != drive_->message.driver_instance)
+    {
+      return "NOT_READY";
     }
     if (storage_failed_ || recovery_required_ || !stopped() ||
       (drive_->message.board_feedback && (!drive_->message.board_online ||
@@ -121,15 +127,15 @@ const char * TaskExecutor::teleop_request(const srv::Teleop::Request & request)
     }
     highest_epoch_ = allocate_epoch();
     teleop_.emplace(TeleopSession{request.teleop_id, request.principal, request.lease_id,
-        request.lease_epoch, request.expected_revision, highest_epoch_, 0, 0., 0.,
+        request.lease_epoch, request.expected_revision, highest_epoch_, 0, 0., 0., 0.,
+        request.driver_instance,
         Clock::now() + command_timeout});
     authorize(highest_epoch_, Authorization::TELEOP);
     return nullptr;
   }
   if (request.operation != Request::COMMAND || !request.sequence ||
-    !std::isfinite(request.linear_x_mps) || !std::isfinite(request.angular_z_radps) ||
-    request.linear_x_mps > 0.25 || request.linear_x_mps < -0.15 ||
-    std::abs(request.angular_z_radps) > 0.50)
+    !std::isfinite(request.linear_x_mps) || !std::isfinite(request.linear_y_mps) ||
+    !std::isfinite(request.angular_z_radps))
   {
     return "INVALID_ARGUMENT";
   }
@@ -137,16 +143,21 @@ const char * TaskExecutor::teleop_request(const srv::Teleop::Request & request)
     return "TELEOP_INACTIVE";
   }
   auto & session = *teleop_;
+  if (request.driver_instance != session.driver) {
+    return "TELEOP_INACTIVE";
+  }
   if (request.sequence < session.sequence || (!session.sequence && request.sequence != 1)) {
     return "TELEOP_STALE_COMMAND";
   }
   if (request.sequence == session.sequence) {
-    return request.linear_x_mps == session.linear && request.angular_z_radps == session.angular ?
+    return request.linear_x_mps == session.linear && request.linear_y_mps == session.lateral &&
+           request.angular_z_radps == session.angular ?
            nullptr : "ID_CONFLICT";
   }
   session.sequence = request.sequence;
   session.linear = request.linear_x_mps;
   session.angular = request.angular_z_radps;
+  session.lateral = request.linear_y_mps;
   session.deadline = Clock::now() + command_timeout - std::chrono::nanoseconds(std::max<int64_t>(0, age));
   DirectCommand command;
   command.lease_epoch = session.authorization_epoch;
@@ -155,6 +166,7 @@ const char * TaskExecutor::teleop_request(const srv::Teleop::Request & request)
   command.command.header.stamp = request.stamp;
   command.command.header.frame_id = "base_link";
   command.command.twist.linear.x = session.linear;
+  command.command.twist.linear.y = session.lateral;
   command.command.twist.angular.z = session.angular;
   teleop_velocity_->publish(command);
   return nullptr;

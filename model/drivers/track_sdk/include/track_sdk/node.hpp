@@ -1,5 +1,6 @@
 #pragma once
 
+#include <vector>
 #include <array>
 #include <atomic>
 #include <mutex>
@@ -15,6 +16,7 @@
 #include "sensor_msgs/msg/imu.hpp"
 #include "tf2_ros/transform_broadcaster.h"
 #include "track_sdk/battery.hpp"
+#include "track_sdk/motion_limits.hpp"
 #include "track_sdk/protocol.hpp"
 #include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
 #include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
@@ -76,9 +78,11 @@ private:
   std::string device_, odom_frame_, base_frame_, imu_frame_;
   int baud_, physical_config_;
   uint32_t model_;
-  double acceleration_scale_, angular_scale_, standstill_limit_, max_pivot_yaw_rad_s_;
-  double nav_forward_limit_, nav_reverse_limit_, nav_moving_yaw_limit_;
-  double nav_track_speed_limit_, half_track_;
+  uint64_t driver_instance_{};
+  std::string chassis_type_;
+  std::vector<std::string> control_modes_;
+  double acceleration_scale_, angular_scale_, standstill_limit_;
+  std::optional<MotionLimits> motion_limits_;
   float odom_wheel_deadband_rad_s_{};
   // Solely owned by the serial worker after construction.
   int fd_{-1};

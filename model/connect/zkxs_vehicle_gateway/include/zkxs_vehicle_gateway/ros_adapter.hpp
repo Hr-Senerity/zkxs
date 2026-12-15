@@ -1,5 +1,6 @@
 #pragma once
 
+#include <std_msgs/msg/u_int8.hpp>
 #include <chrono>
 #include <deque>
 #include <string>
@@ -61,6 +62,7 @@ public:
     std::optional<Ready> ready;
     std::optional<Arbiter> arbiter;
     std::optional<Drive> drive;
+    std::chrono::steady_clock::time_point drive_received{};
     std::optional<Odom> odom;
     std::optional<Odom> pose;
     std::optional<float> match_quality;
@@ -89,6 +91,7 @@ public:
   bool soft_estop_ready() const;
   std::shared_ptr<Teleop::Response> teleop(Teleop::Request request);
   bool teleop_ready() const;
+  void publish_control_mode(uint8_t value);
   bool vision_ready() const;
   std::shared_ptr<SetVision::Response> set_vision(SetVision::Request request);
   bool follow_path_enabled() const;
@@ -117,6 +120,7 @@ private:
   rclcpp::Client<Get>::SharedPtr get_;
   rclcpp::Client<Reset>::SharedPtr reset_;
   rclcpp::Client<SoftEstop>::SharedPtr soft_estop_;
+  rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr control_mode_;
   rclcpp::Client<Teleop>::SharedPtr teleop_;
   rclcpp::Client<SetVision>::SharedPtr set_vision_;
   rclcpp::Client<FleetFollow>::SharedPtr fleet_follow_;

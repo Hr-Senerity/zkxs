@@ -21,9 +21,6 @@ struct Limits
 {
   Nanoseconds authorization_timeout, health_timeout, command_timeout;
   Nanoseconds max_future, stop_dwell;
-  double max_forward, max_reverse, max_yaw;
-  double vision_forward, vision_reverse, vision_yaw;
-  double teleop_forward, teleop_reverse, teleop_yaw;
   Nanoseconds navigation_first_command_timeout{5000000000LL};
   Nanoseconds vision_first_command_timeout{5000000000LL};
   double planned_reverse_speed{0.12}, planned_reverse_yaw{1.0};
@@ -33,7 +30,7 @@ struct Limits
 
 struct Velocity
 {
-  double forward{0}, yaw{0};
+  double forward{0}, yaw{0}, lateral{0};
 };
 
 struct Command
@@ -86,7 +83,6 @@ private:
   void revoke(const char * reason);
   void wait_after_navigation_stop();
   bool stopped(Time now) const;
-  Velocity limit(const Command & command) const;
 
   Limits limits_;
   Source source_{Source::none};

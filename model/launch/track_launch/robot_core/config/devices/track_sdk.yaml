@@ -4,14 +4,25 @@ track_sdk:
     serial_device: "/dev/ttyACM0"
     baud_rate: 115200
     model_code: 1514864854  # D6 心跳上报的 0x5A4B00D6。
+    # D6 只支持 steering 与 pivot，可按需缩减。
+    # chassis_type 按实际底盘结构单选，独立于 STM32 的 model_code。
+    #   tracked             履带底盘（本车 D6）
+    #   differential_drive  差速轮底盘，含两轮差速、四轮差速
+    #   ackermann           阿克曼转向底盘
+    #   four_wheel_steering 自研四驱四转底盘
+    #   omnidirectional     全向底盘，含全向轮、麦克纳姆轮
+    # control_modes 仅列出本车已支持的模式，混编时取成员交集。
+    #   steering 常规行驶（vx、ωz），crab 蟹行（vx、vy），pivot 原地旋转（仅 ωz）
+    chassis_type: "tracked"
+    control_modes: ["steering", "pivot"]
     # 主动轮名义直径 44 mm。
     wheel_radius_m: 0.022
-    max_pivot_yaw_rad_s: 2.0
-    wheel_track_m: 0.403  # 左右转反算的等效轮距，用于里程计和导航轮速上限校验。
-    max_navigation_forward_mps: 1.00
-    max_navigation_reverse_mps: 0.60
-    max_navigation_moving_yaw_rad_s: 2.00
-    max_navigation_track_rpm: 450.0
+    wheel_track_m: 0.403  # 等效轮距，供里程计和两侧履带速度校验使用。
+    # 所有控制源共用。任一轴或单侧履带超限时同比例缩放线速度与角速度。
+    max_forward_mps: 1.00
+    max_reverse_mps: 0.60
+    max_yaw_rad_s: 2.00
+    max_track_rpm: 450.0
     # 本车未安装独立车身急停。0 表示未安装，1 表示已安装，-1 表示待确认。
     body_estop_configured: 0
     # 22.4 V / 12 Ah 磷酸铁锂，按 2 A 放电图近似取点。20.65 V 显示 0%，25.55 V 显示 100%。
