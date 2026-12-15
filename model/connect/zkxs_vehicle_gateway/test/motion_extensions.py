@@ -17,6 +17,7 @@ from rclpy.action import ActionServer, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from tf2_ros import TransformBroadcaster
+from std_msgs.msg import UInt8
 from zkxs_velocity_arbiter.msg import ArbiterStatus, AuthorizedTwist, SpeedAuthorization
 
 from client import Client, Connection
@@ -26,6 +27,7 @@ from live_gateway import Simulation, clean_identity, eventually, fixture_session
 class MotionFixture(Simulation):
     def __init__(self, node):
         super().__init__(node)
+        self.chassis = dict(chassis_type='tracked', control_modes=['steering', 'pivot'], driver_instance=1)
         self.cancel_can_finish = True
         self.path_goals = []
         self.through_goals = []
@@ -135,18 +137,21 @@ def exercise(client, directory, fixture, motion_connection, case):
     def renew():
         post('/control/leases/' + lease['lease_id'] + '/renew', 200)
 
-    def start():
+    def start(mode='steering'):
         nonlocal motion_revision
         eventually(lambda: state()['safety']['standstill_confirmed'])
         renew()
         motion_revision = state()['control']['revision']
-        return post('/teleop/start', 201)['teleop_id']
+        result = post('/teleop/start', 201, control_mode=mode)
+        assert result['ttl_ms'] == 200
+        assert set(result) == {'vehicle_id', 'teleop_id', 'ttl_ms'}
+        return result['teleop_id']
 
     def command(session, sequence, status=200):
         sent = time.monotonic()
         try:
             return post('/teleop/command', status, motion_revision, teleop_id=session, sequence=str(sequence),
-                        linear_x_mps=.12, angular_z_radps=.10)
+                        linear_x_mps=.12, linear_y_mps=0., angular_z_radps=.10)
         except AssertionError as error:
             samples = [(sample.lease_epoch, sample.source, sample.state, sample.reason)
                        for sample in arbiter_status[-20:]]
@@ -165,6 +170,86 @@ def exercise(client, directory, fixture, motion_connection, case):
 
     def assert_zero():
         eventually(lambda: velocities and velocities[-1] == (0., 0.), 2)
+
+    def verify_modes():
+        modes, twists = [], []
+        node.create_subscription(UInt8, '/chassis/control_mode', lambda m: modes.append(m.data), 10)
+        node.create_subscription(TwistStamped, '/control/cmd_vel',
+                                 lambda m: twists.append((m.twist.linear.x, m.twist.linear.y,
+                                                          m.twist.angular.z)), 10)
+
+        def capabilities(kind, supported):
+            def matches():
+                cap = state()['capabilities']
+                return (cap['chassis_type'] == kind and cap['control_modes'] == supported and
+                        cap['teleop'] == bool(supported))
+            eventually(matches)
+
+        def frame(session, seq, status, **values):
+            return post('/teleop/command', status, motion_revision, teleop_id=session,
+                        sequence=str(seq), **values)
+
+        def move(mode, target):
+            session = start(mode)
+            for seq in range(1, 80):
+                frame(session, seq, 200, linear_x_mps=target[0], linear_y_mps=target[1],
+                      angular_z_radps=target[2])
+                if twists and twists[-1] == target:
+                    return session
+                time.sleep(.01)
+            raise AssertionError(('no matching output', mode, twists[-5:]))
+
+        def locked():
+            eventually(lambda: twists and twists[-1] == (0., 0., 0.) and
+                       arbiter_status[-1].source == SpeedAuthorization.NONE)
+
+        capabilities('tracked', ['steering', 'pivot'])
+        eventually(lambda: node.count_publishers('/chassis/control_mode'))
+        lease.update(lease_fields(post('/control/leases', 201)))
+        time.sleep(.18)
+        post('/teleop/start', 422)
+        post('/teleop/start', 422, control_mode='crab')
+        session = start()
+        frame(session, 1, 422, linear_x_mps=.1, angular_z_radps=0.)
+        frame(session, 1, 422, linear_x_mps=.1, linear_y_mps=.1, angular_z_radps=0.)
+        frame(session, 1, 422, linear_x_mps=.1, linear_y_mps=False, angular_z_radps=0.)
+        frame(session, 1, 422, linear_x_mps=0., linear_y_mps=0., angular_z_radps=.1,
+              control_mode='pivot')
+        post('/teleop/start', 409, motion_revision, control_mode='pivot')
+        post('/teleop/stop', 200, motion_revision, teleop_id=session)
+        locked()
+        session = move('pivot', (0., 0., -.8))
+        frame(session, 100, 422, linear_x_mps=.1, linear_y_mps=0., angular_z_radps=.2)
+        fixture.chassis = dict(fixture.chassis, driver_instance=2)
+        locked()
+        assert frame(session, 100, 409, linear_x_mps=0., linear_y_mps=0.,
+                     angular_z_radps=.1)['error']['code'] == 'TELEOP_INACTIVE'
+        assert modes == [0, 2], modes
+        fixture.drive_enabled = False
+        capabilities('', [])
+        fixture.drive_enabled = True
+        for kind in ['four_wheel_steering', 'tracked', 'unknown']:
+            fixture.chassis = dict(chassis_type=kind, control_modes=['crab'], driver_instance=3)
+            time.sleep(.15)
+            capabilities('', [])
+            post('/teleop/start', 503, control_mode='crab')
+        fixture.chassis = dict(chassis_type='ackermann', control_modes=['steering'], driver_instance=4)
+        capabilities('ackermann', ['steering'])
+        session = start()
+        frame(session, 1, 422, linear_x_mps=0., linear_y_mps=0., angular_z_radps=.1)
+        post('/teleop/stop', 200, motion_revision, teleop_id=session)
+        locked()
+        fixture.chassis = dict(chassis_type='omnidirectional', control_modes=['crab'], driver_instance=5)
+        capabilities('omnidirectional', ['crab'])
+        session = move('crab', (.1, -.2, 0.))
+        frame(session, 100, 422, linear_x_mps=0., linear_y_mps=.1, angular_z_radps=.2)
+        assert modes == [0, 2, 0, 1], modes
+        fixture.chassis = dict(fixture.chassis, control_modes=['steering'])
+        locked()
+        capabilities('omnidirectional', ['steering'])
+        post('/control/leases/' + lease['lease_id'] + '/release', 200)
+        print('PASS D6 axes, start-only mode, stale driver, restart revoke, mechanical denial, '
+              'Ackermann, simulated omni lateral and capability change, modes', modes)
 
     def verify_arbitration():
         eventually(lambda: state()['capabilities']['teleop'])
@@ -247,6 +332,9 @@ def exercise(client, directory, fixture, motion_connection, case):
         print('PASS teleop watchdogs: command timeout on repeated sequence, estop/reset, '
               'lease release and lease expiry lock zero', flush=True)
 
+    if case == 'modes':
+        verify_modes()
+        return
     if case in ('navigation', 'watchdogs'):
         lease.update(lease_fields(post('/control/leases', 201)))
         time.sleep(.16)
@@ -313,7 +401,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', required=True, type=Path)
     parser.add_argument('--port', default=18464, type=int)
-    parser.add_argument('--case', default='all', choices=('all', 'arbitration', 'watchdogs', 'navigation'))
+    parser.add_argument('--case', default='all', choices=('all', 'arbitration', 'watchdogs', 'navigation', 'modes'))
     args = parser.parse_args()
     assert args.directory.is_absolute()
     assert os.environ.get('ROS_DOMAIN_ID') == '197'

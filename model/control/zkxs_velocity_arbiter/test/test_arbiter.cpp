@@ -14,8 +14,7 @@ constexpr int64_t ms = 1000000;
 class ArbiterTest : public testing::Test
 {
 protected:
-  Arbiter arbiter{{250 * ms, 250 * ms, 200 * ms, 25 * ms, 150 * ms,
-    0.50, 0.25, 1.00, 0.15, 0.0, 0.4, 0.25, 0.15, 0.5}};
+  Arbiter arbiter{{250 * ms, 250 * ms, 200 * ms, 25 * ms, 150 * ms}};
   Time time{5000 * ms, 5000 * ms};
 
   void advance(int64_t elapsed_ms)
@@ -39,6 +38,7 @@ protected:
   void zero()
   {
     const auto output = out();
+    EXPECT_DOUBLE_EQ(output.velocity.lateral, 0);
     EXPECT_DOUBLE_EQ(output.velocity.forward, 0);
     EXPECT_DOUBLE_EQ(output.velocity.yaw, 0);
   }
@@ -68,6 +68,92 @@ protected:
     auth(1, source);
   }
 };
+}
+
+TEST_F(ArbiterTest, AllSourcesPassPlanarVelocityOnlyWhileAuthorized)
+{
+  for (const auto source : {Source::navigation, Source::vision, Source::teleop}) {
+    advance(10);
+    const auto epoch = out().epoch + 1;
+    auto input = cmd(epoch);
+    input.twist = {.2, -.3, 0, 0, 0, .4};
+    arbiter.command(time, source, input);
+    zero();
+    arm(source, epoch);
+    advance(10);
+    input.stamp = time.ros;
+    arbiter.command(time, source, input);
+    EXPECT_DOUBLE_EQ(out().velocity.forward, .2);
+    EXPECT_DOUBLE_EQ(out().velocity.lateral, -.3);
+    EXPECT_DOUBLE_EQ(out().velocity.yaw, .4);
+    advance(10);
+    auth(epoch + 1, Source::none);
+    zero();
+    advance(10);
+    auth(epoch, source);
+    input.stamp = time.ros;
+    ++input.sequence;
+    arbiter.command(time, source, input);
+    zero();
+    EXPECT_EQ(out().source, Source::none);
+  }
+}
+
+TEST_F(ArbiterTest, BothNavigationReverseGuardsRejectLateralVelocity)
+{
+  for (const auto kind : {NavigationCommand::recovery, NavigationCommand::planned}) {
+    advance(10);
+    arm(Source::navigation, out().epoch + 1);
+    advance(10);
+    auto input = cmd();
+    input.twist = {-.02, .01, 0, 0, 0, 0};
+    arbiter.command(time, Source::navigation, input, kind);
+    zero();
+    EXPECT_EQ(out().source, Source::none);
+    EXPECT_STREQ(out().reason, kind == NavigationCommand::recovery ?
+      "INVALID_NAVIGATION_RETREAT" : "INVALID_PLANNED_NAVIGATION_REVERSE");
+  }
+}
+
+TEST_F(ArbiterTest, PlannedForwardPermitsLateralButNonPlanarComponentsRevoke)
+{
+  for (int index : {2, 3, 4}) {
+    advance(10);
+    arm(Source::navigation, out().epoch + 1);
+    advance(10);
+    auto input = cmd();
+    input.twist = {.2, -.1, 0, 0, 0, 0};
+    arbiter.command(time, Source::navigation, input, NavigationCommand::planned);
+    EXPECT_DOUBLE_EQ(out().velocity.lateral, -.1);
+    advance(10);
+    input.stamp = time.ros;
+    input.twist[index] = .01;
+    arbiter.command(time, Source::navigation, input, NavigationCommand::planned);
+    zero();
+    EXPECT_EQ(out().source, Source::none);
+  }
+}
+
+TEST_F(ArbiterTest, LateralTimeoutAndNonFiniteInputLockZero)
+{
+  arm(Source::teleop, 1);
+  advance(10);
+  auto input = cmd(1);
+  input.twist = {0, -.3, 0, 0, 0, 0};
+  arbiter.command(time, Source::teleop, input);
+  EXPECT_DOUBLE_EQ(out().velocity.lateral, -.3);
+  refresh(Source::teleop, 120);
+  advance(81);
+  zero();
+  EXPECT_EQ(out().source, Source::none);
+  advance(10);
+  arm(Source::teleop, 2);
+  advance(10);
+  input = cmd(2);
+  input.twist[1] = std::numeric_limits<double>::quiet_NaN();
+  arbiter.command(time, Source::teleop, input);
+  zero();
+  EXPECT_EQ(out().source, Source::none);
 }
 
 TEST_F(ArbiterTest, HealthAndAuthorizationAreBothRequired)
@@ -231,7 +317,8 @@ TEST_F(ArbiterTest, SwitchRequiresPostZeroWheelReportsAndOldSourceTermination)
   arm(Source::navigation, 1);
   advance(1);
   arbiter.command(time, Source::navigation, cmd());
-  EXPECT_EQ(out().velocity.forward, 0.50);
+  EXPECT_EQ(out().velocity.forward, 2.0);
+  EXPECT_DOUBLE_EQ(out().velocity.yaw, 3.0);
   advance(1);
   auth(2, Source::teleop, false);
   zero();
@@ -247,10 +334,10 @@ TEST_F(ArbiterTest, SwitchRequiresPostZeroWheelReportsAndOldSourceTermination)
   arbiter.command(time, Source::navigation, cmd());
   zero();
   arbiter.command(time, Source::teleop, cmd(2));
-  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.25);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 2.0);
 }
 
-TEST_F(ArbiterTest, VisionClampsAndRejectsOldEpochSequenceAndTimestamp)
+TEST_F(ArbiterTest, VisionPassesThroughAndRejectsOldEpochSequenceAndTimestamp)
 {
   arm(Source::vision, 5);
   advance(1);
@@ -260,16 +347,16 @@ TEST_F(ArbiterTest, VisionClampsAndRejectsOldEpochSequenceAndTimestamp)
   arbiter.command(time, Source::vision, old);
   zero();
   arbiter.command(time, Source::vision, cmd(5, 10));
-  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.15);
-  EXPECT_DOUBLE_EQ(out().velocity.yaw, 0.4);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 2.0);
+  EXPECT_DOUBLE_EQ(out().velocity.yaw, 3.0);
   advance(1);
   auto reverse = cmd(5, 10);
   reverse.twist[0] = -1;
   arbiter.command(time, Source::vision, reverse);
-  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.15);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 2.0);
   reverse.sequence = 11;
   arbiter.command(time, Source::vision, reverse);
-  EXPECT_DOUBLE_EQ(out().velocity.forward, 0);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, -1.0);
 }
 
 TEST_F(ArbiterTest, DeadmanRevokesTeleopAndSameEpochCannotRearm)
@@ -277,7 +364,7 @@ TEST_F(ArbiterTest, DeadmanRevokesTeleopAndSameEpochCannotRearm)
   arm(Source::teleop, 1);
   advance(1);
   arbiter.command(time, Source::teleop, cmd(1));
-  EXPECT_DOUBLE_EQ(out().velocity.yaw, 0.5);
+  EXPECT_DOUBLE_EQ(out().velocity.yaw, 3.0);
   advance(1);
   auto released = cmd(1, 2);
   released.deadman = false;
@@ -301,7 +388,7 @@ TEST_F(ArbiterTest, OnlyAuthorizedSourceCanDriveAndRevocationDiscardsOldCommands
   zero();
   arbiter.command(time, Source::teleop, cmd(1));
   EXPECT_EQ(out().state, State::driving);
-  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.25);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 2.0);
   advance(1);
   auth(2, Source::none);
   zero();
@@ -320,7 +407,7 @@ TEST_F(ArbiterTest, OnlyAuthorizedSourceCanDriveAndRevocationDiscardsOldCommands
   arbiter.command(time, Source::vision, cmd(2));
   zero();
   arbiter.command(time, Source::vision, cmd(3));
-  EXPECT_DOUBLE_EQ(out().velocity.forward, 0.15);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, 2.0);
 }
 
 TEST_F(ArbiterTest, InvalidAndExpiredCommandsCannotDrive)
@@ -516,7 +603,7 @@ TEST_F(ArbiterTest, GuardedReverseIsBoundedAndStillHonorsEstop)
 TEST_F(ArbiterTest, ConfiguredNavigationSpeedPreservesTheGuardedReverseBoundary)
 {
   arbiter = Arbiter{{250 * ms, 250 * ms, 200 * ms, 25 * ms, 150 * ms,
-    1.0, 0.60, 2.0, 0.15, 0.0, 0.4, 0.25, 0.15, 0.5, 5000 * ms, 5000 * ms,
+    5000 * ms, 5000 * ms,
     0.60, 2.0}};
   arm(Source::navigation, 1);
   advance(20);

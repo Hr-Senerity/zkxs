@@ -10,6 +10,8 @@ uint64 lease_epoch
 uint64 expected_revision
 string teleop_id
 uint64 sequence
+uint64 driver_instance
+float64 linear_y_mps
 float64 linear_x_mps
 float64 angular_z_radps
 builtin_interfaces/Time stamp

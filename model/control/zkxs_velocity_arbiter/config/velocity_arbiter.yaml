@@ -9,12 +9,3 @@ zkxs_velocity_arbiter:
     vision_first_command_timeout_ms: 5000
     max_future_ms: 25
     stop_dwell_ms: 150
-    max_forward_mps: 0.50
-    max_reverse_mps: 0.25
-    max_yaw_rad_s: 1.00
-    vision_forward_mps: 0.15
-    vision_reverse_mps: 0.0
-    vision_yaw_rad_s: 0.40
-    teleop_forward_mps: 0.25
-    teleop_reverse_mps: 0.15
-    teleop_yaw_rad_s: 0.50

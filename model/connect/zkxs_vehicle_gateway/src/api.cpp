@@ -1,3 +1,4 @@
+#include "zkxs_vehicle_gateway/chassis.hpp"
 #include "zkxs_vehicle_gateway/api.hpp"
 
 #include <zkxs_mola_grid/map_bundle.hpp>
@@ -22,6 +23,15 @@ namespace
 {
 using namespace std::chrono_literals;
 using Wall = std::chrono::system_clock;
+
+uint8_t drive_modes(RosAdapter & ros, const RosAdapter::State & sample)
+{
+  if (!sample.drive || std::chrono::steady_clock::now() - sample.drive_received >= 250ms) {
+    return 0;
+  }
+  const auto age = ros.age_ms(sample.drive->stamp);
+  return age && *age < 250 ? chassis::available(*sample.drive) : 0;
+}
 using Binding = RosAdapter::Binding;
 using Task = RosAdapter::Task;
 constexpr auto lease_ttl = 3s;
@@ -389,6 +399,7 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
       {"task_resume", true}, {"map_preview", maps_.enabled()},
       {"map_management", maps_.enabled()}, {"initial_pose", maps_.enabled()},
       {"map_bundle_transfer", maps_.transfer_enabled()}, {"teleop", false}, {"vision_control", false},
+      {"chassis_type", ""}, {"control_modes", Json::array()},
       {"self_unpair", true},
       {"localization_mode_control", false}, {"follow_path", ros_.follow_path_enabled()},
       {"fleet_view", !fleet_session_.empty()}, {"fleet_continuous_follow", false},
@@ -1176,10 +1187,46 @@ Reply Api::teleop_write(std::unique_lock<std::mutex> & lock, const std::string &
   request.lease_epoch = lease_epoch_;
   request.expected_revision = expected;
   request.teleop_id = start ? id : string(body, "teleop_id");
+  std::optional<Joystick> selected;
+  if (!start && body.contains("control_mode")) {
+    return error("INVALID_ARGUMENT", id);
+  }
+  if (start || command) {
+    const auto sample = ros_.sample();
+    const auto modes = drive_modes(ros_, sample);
+    if (!modes) {
+      joystick_.reset();
+      return error("NOT_READY", id);
+    }
+    const auto & drive = *sample.drive;
+    request.driver_instance = drive.driver_instance;
+    if (start) {
+      if (!body.contains("control_mode") || !body.at("control_mode").is_string()) {
+        return error("INVALID_ARGUMENT", id);
+      }
+      const auto mode = chassis::mode_id(string(body, "control_mode"));
+      if (!(modes & chassis::bit(mode))) {return error("INVALID_ARGUMENT", id);}
+      selected = Joystick{id, drive.chassis_type, drive.driver_instance, lease_epoch_, mode, modes};
+    } else if (!joystick_ || joystick_->id != request.teleop_id ||
+      joystick_->lease_epoch != lease_epoch_ || joystick_->driver != drive.driver_instance ||
+      joystick_->modes != modes || joystick_->chassis_type != drive.chassis_type)
+    {
+      return error("TELEOP_INACTIVE", id);
+    }
+  }
   if (command) {
     request.sequence = number(body, "sequence");
+    for (const auto * key : {"linear_x_mps", "linear_y_mps", "angular_z_radps"}) {
+      if (!body.contains(key) || !body.at(key).is_number()) {return error("INVALID_ARGUMENT", id);}
+    }
+    request.linear_y_mps = body.at("linear_y_mps").get<double>();
     request.linear_x_mps = body.at("linear_x_mps").get<double>();
     request.angular_z_radps = body.at("angular_z_radps").get<double>();
+    if (!chassis::valid(joystick_->mode, request.linear_x_mps, request.linear_y_mps,
+        request.angular_z_radps, joystick_->modes))
+    {
+      return error("INVALID_ARGUMENT", id);
+    }
   } else if (!prior) {
     store_.execute("INSERT INTO requests VALUES (?,?,?,'teleop',0,'',?)",
       {actor.principal, id, digest, std::to_string(seconds_now())});
@@ -1201,8 +1248,21 @@ Reply Api::teleop_write(std::unique_lock<std::mutex> & lock, const std::string &
     reply.body["sequence"] = std::to_string(request.sequence);
   } else {
     if (start) {
-      reply.body.update({{"ttl_ms",200},{"max_linear_x_mps",0.25},{"max_reverse_x_mps",0.15},
-        {"max_angular_z_radps",0.50}});
+      // Task admission ran without the API mutex. Do not signal a stale mode
+      // if the SDK restarted or its capability snapshot expired meanwhile.
+      const auto latest = ros_.sample();
+      if (!held(actor, body) || expected != control_revision_ ||
+        drive_modes(ros_, latest) != selected->modes ||
+        latest.drive->driver_instance != selected->driver ||
+        latest.drive->chassis_type != selected->chassis_type)
+      {
+        return error("TELEOP_INACTIVE", id);
+      }
+      joystick_ = selected;
+      ros_.publish_control_mode(selected->mode);
+      reply.body["ttl_ms"] = 200;
+    } else if (joystick_ && joystick_->id == request.teleop_id) {
+      joystick_.reset();
     }
     store_.execute("UPDATE requests SET status=?,response=? WHERE principal=? AND id=?",
       {std::to_string(reply.status),reply.body.dump(),actor.principal,id});
@@ -2615,7 +2675,7 @@ void Api::reconcile()
   // copy the full capabilities (including media profiles) on a transition.
   const auto & capabilities = state_.at("capabilities");
   Json changed_capabilities;
-  const auto capability = [&](const char * key, bool value) {
+  const auto capability = [&](const char * key, const auto & value) {
       const auto it = capabilities.find(key);
       if (it == capabilities.end() || *it != value) {
         if (changed_capabilities.is_null()) {
@@ -2638,7 +2698,16 @@ void Api::reconcile()
     ros_.vision_ready() ? &*sample.vision : nullptr;
   const bool soft_estop = ros_.soft_estop_ready();
   capability("program_control", program_fresh && ros_.program_ready());
-  capability("teleop", ros_.teleop_ready());
+  const auto modes = drive_modes(ros_, sample);
+  const bool teleop_ready = ros_.teleop_ready() && modes != 0;
+  if (joystick_ && (!teleop_ready || joystick_->driver != sample.drive->driver_instance ||
+    joystick_->chassis_type != sample.drive->chassis_type || joystick_->modes != modes))
+  {
+    joystick_.reset();
+  }
+  capability("teleop", teleop_ready);
+  capability("chassis_type", modes ? sample.drive->chassis_type : std::string{});
+  capability("control_modes", modes ? Json(sample.drive->control_modes) : Json::array());
   capability("vision_control", vision && vision->available);
   capability("app_soft_estop", soft_estop);
   capability("task_continue", false);
