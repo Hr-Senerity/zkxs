@@ -22,9 +22,7 @@ void Limits::validate() const
   {
     throw std::invalid_argument("Invalid timing limits");
   }
-  for (const auto speed : {max_forward, max_reverse, max_yaw, vision_forward, vision_reverse,
-      vision_yaw, teleop_forward, teleop_reverse, teleop_yaw, planned_reverse_speed,
-      planned_reverse_yaw})
+  for (const auto speed : {planned_reverse_speed, planned_reverse_yaw})
   {
     if (!std::isfinite(speed) || speed < 0) {
       throw std::invalid_argument("Velocity limits must be finite and nonnegative");
@@ -251,23 +249,6 @@ void Arbiter::authorize(Time now, Nanoseconds stamp, uint64_t epoch, Source sour
   seen_sequence_ = false;
 }
 
-Velocity Arbiter::limit(const Command & input) const
-{
-  double forward = limits_.max_forward;
-  double reverse = limits_.max_reverse;
-  double yaw = limits_.max_yaw;
-  if (source_ == Source::vision) {
-    forward = std::min(forward, limits_.vision_forward);
-    reverse = std::min(reverse, limits_.vision_reverse);
-    yaw = std::min(yaw, limits_.vision_yaw);
-  } else if (source_ == Source::teleop) {
-    forward = std::min(forward, limits_.teleop_forward);
-    reverse = std::min(reverse, limits_.teleop_reverse);
-    yaw = std::min(yaw, limits_.teleop_yaw);
-  }
-  return {std::clamp(input.twist[0], -reverse, forward), std::clamp(input.twist[5], -yaw, yaw)};
-}
-
 void Arbiter::command(Time now, Source source, const Command & input, NavigationCommand navigation)
 {
   check(now);
@@ -287,20 +268,22 @@ void Arbiter::command(Time now, Source source, const Command & input, Navigation
   }
   if (!input.frame_valid ||
     !std::ranges::all_of(input.twist, [](double value) {return std::isfinite(value);}) ||
-    std::ranges::any_of(input.twist.begin() + 1, input.twist.end() - 1,
+    std::ranges::any_of(input.twist.begin() + 2, input.twist.end() - 1,
       [](double value) {return value != 0;}) || (source == Source::teleop && !input.deadman))
   {
     revoke("INVALID_COMMAND_OR_DEADMAN_RELEASED");
     return;
   }
-  const bool zero = input.twist[0] == 0.0 && input.twist[5] == 0.0;
+  const bool zero = input.twist[0] == 0.0 && input.twist[1] == 0.0 && input.twist[5] == 0.0;
   if (source == Source::navigation) {
     if (recovery && zero && state_ == State::waiting_for_command) {
       // The guarded action can publish zero while confirming its starting pose.
       return;
     }
     if (recovery && !zero) {
-      if (input.twist[0] >= 0.0 || input.twist[0] < -retreat_speed_limit || input.twist[5] != 0.0) {
+      if (input.twist[0] >= 0.0 || input.twist[0] < -retreat_speed_limit ||
+        input.twist[1] != 0.0 || input.twist[5] != 0.0)
+      {
         revoke("INVALID_NAVIGATION_RETREAT");
         return;
       }
@@ -317,8 +300,8 @@ void Arbiter::command(Time now, Source source, const Command & input, Navigation
         return;
       }
       if (planned && input.twist[0] < 0.0 &&
-        (input.twist[0] < -std::min(limits_.planned_reverse_speed, limits_.max_reverse) - 1e-6 ||
-        std::abs(input.twist[5]) > std::min(limits_.planned_reverse_yaw, limits_.max_yaw) + 1e-6))
+        (input.twist[1] != 0.0 || input.twist[0] < -limits_.planned_reverse_speed - 1e-6 ||
+        std::abs(input.twist[5]) > limits_.planned_reverse_yaw + 1e-6))
       {
         revoke("INVALID_PLANNED_NAVIGATION_REVERSE");
         return;
@@ -343,7 +326,7 @@ void Arbiter::command(Time now, Source source, const Command & input, Navigation
       navigation_stop_at_.reset();
     }
   }
-  velocity_ = limit(input);
+  velocity_ = {input.twist[0], input.twist[5], input.twist[1]};
   state_ = State::driving;
   reason_ = "COMMAND_VALID";
 }

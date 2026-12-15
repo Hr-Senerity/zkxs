@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <random>
 #include <stdexcept>
 #include <utility>
 
@@ -16,7 +17,6 @@
 
 #include "odom_all_model/odometry.hpp"
 #include "rcl_interfaces/msg/parameter_descriptor.hpp"
-#include "zkxs_velocity_arbiter/msg/speed_authorization.hpp"
 
 namespace track_sdk
 {
@@ -77,17 +77,25 @@ Driver::Driver()
   }
   model_ = static_cast<uint32_t>(model);
   physical_config_ = static_cast<int>(physical_config);
+  chassis_type_ = param("chassis_type", std::string{});
+  control_modes_ = param("control_modes", std::vector<std::string>{});
+  if (model_ == 0x5A4B00D6 && chassis_type_ == "tracked" &&
+    !control_modes_.empty() && std::ranges::all_of(control_modes_, [this](const auto & mode) {
+      return (mode == "steering" || mode == "pivot") && std::ranges::count(control_modes_, mode) == 1;
+    }))
+  {
+    std::random_device random;
+    do {
+      driver_instance_ = (uint64_t{random()} << 32) | random();
+    } while (!driver_instance_);
+  } else {
+    RCLCPP_WARN(get_logger(), "Missing or invalid D6 capabilities; joystick disabled");
+  }
   battery_ = BatteryEstimate(
     param("battery_curve_mv", std::vector<int64_t>{}),
     param("battery_curve_pct", std::vector<int64_t>{}));
   if (!battery_.configured()) {
     RCLCPP_WARN(get_logger(), "Missing or invalid battery curve. Battery percentage disabled.");
-  }
-  max_pivot_yaw_rad_s_ = param("max_pivot_yaw_rad_s", 1.0);
-  if (!std::isfinite(max_pivot_yaw_rad_s_) || max_pivot_yaw_rad_s_ < 1.0 ||
-    max_pivot_yaw_rad_s_ > 2.0)
-  {
-    throw std::invalid_argument("max_pivot_yaw_rad_s must be in [1.0, 2.0]");
   }
   const auto radius = param("wheel_radius_m", 0.0);
   const auto track = param("wheel_track_m", 0.0);
@@ -103,21 +111,9 @@ Driver::Driver()
     }
     odom_wheel_deadband_rad_s_ = static_cast<float>(deadband / radius);
   }
-  nav_forward_limit_ = param("max_navigation_forward_mps", 0.50);
-  nav_reverse_limit_ = param("max_navigation_reverse_mps", 0.25);
-  nav_moving_yaw_limit_ = param("max_navigation_moving_yaw_rad_s", 1.0);
-  const auto max_track_rpm = param("max_navigation_track_rpm", 0.0);
-  half_track_ = track / 2.0;
-  nav_track_speed_limit_ = max_track_rpm * radius * (2.0 * std::numbers::pi / 60.0);
-  if (!std::isfinite(nav_forward_limit_) || nav_forward_limit_ <= 0.0 || nav_forward_limit_ > 1.0 ||
-    !std::isfinite(nav_reverse_limit_) || nav_reverse_limit_ <= 0.0 || nav_reverse_limit_ > 0.60 ||
-    !std::isfinite(nav_moving_yaw_limit_) || nav_moving_yaw_limit_ <= 0.0 || nav_moving_yaw_limit_ > 2.0 ||
-    !std::isfinite(max_track_rpm) || max_track_rpm < 0.0 || max_track_rpm > 450.0 ||
-    ((nav_forward_limit_ > 0.50 || nav_reverse_limit_ > 0.25 || nav_moving_yaw_limit_ > 1.0) &&
-    (nav_track_speed_limit_ <= 0.0 || half_track_ <= 0.0)))
-  {
-    throw std::invalid_argument("Invalid navigation limits or missing track geometry and RPM");
-  }
+  motion_limits_.emplace(
+    param("max_forward_mps", 0.50), param("max_reverse_mps", 0.25),
+    param("max_yaw_rad_s", 1.0), param("max_track_rpm", 450.0), radius, track);
   acceleration_scale_ = param("accel_lsb_per_g", 0.0);
   angular_scale_ = param("gyro_lsb_per_deg_s", 0.0);
   standstill_limit_ = param("standstill_wheel_rad_s", 0.02);
@@ -272,6 +268,11 @@ Driver::Safety Driver::safety(Clock::time_point time, const rclcpp::Time & stamp
   feedback.mode_valid = bit(state_.safety_valid, 2) && !(automatic && parking);
   feedback.automatic_mode = feedback.mode_valid && automatic;
   feedback.parking_mode = feedback.mode_valid && parking;
+  if (driver_instance_) {
+    feedback.driver_instance = driver_instance_;
+    feedback.chassis_type = chassis_type_;
+    feedback.control_modes = control_modes_;
+  }
   feedback.remote_estop_valid = bit(state_.safety_valid, 0);
   feedback.remote_estop = feedback.remote_estop_valid && bit(state_.safety_state, 0);
   feedback.body_estop_valid = physical_config_ != 0 && bit(state_.safety_valid, 1);
@@ -475,29 +476,22 @@ void Driver::update_command(const Safety & feedback, const rclcpp::Time & stamp)
     was_permitted_ = true;
   }
   const auto sample = command_ ? rclcpp::Time(command_->header.stamp).nanoseconds() : 0;
-  const bool navigation = status_ &&
-    status_->source == zkxs_velocity_arbiter::msg::SpeedAuthorization::NAVIGATION;
-  const double forward = command_ ? command_->twist.linear.x : 0.0;
-  const double yaw = command_ ? command_->twist.angular.z : 0.0;
-  const double yaw_limit = forward == 0.0 ? max_pivot_yaw_rad_s_ :
-    (navigation ? nav_moving_yaw_limit_ : 1.0);
-  const double reverse_limit = navigation ? nav_reverse_limit_ : 0.25;
-  const double forward_limit = navigation ? nav_forward_limit_ : 0.50;
-  const bool track_limit_ok = !navigation || nav_track_speed_limit_ == 0.0 ||
-    std::abs(forward) + half_track_ * std::abs(yaw) <= nav_track_speed_limit_;
+  const auto velocity = command_ && command_->twist.linear.y == 0.0 ?
+    motion_limits_->apply(command_->twist.linear.x, command_->twist.angular.z) : std::nullopt;
   const bool approved = board_permits && status_ && command_ &&
     status_->stamp == command_->header.stamp && status_->state == Status::DRIVING &&
     status_->source != 0 && status_->drive_healthy && status_->health_fresh &&
     !status_->estop_active && !status_->estop_latched && status_->lease_epoch > epoch_floor_ &&
     command_->header.frame_id == base_frame_ && sample > permit_stamp_ &&
     sample <= time && time - sample < 100000000 &&
-    std::isfinite(forward) && std::isfinite(yaw) && forward >= -reverse_limit &&
-    forward <= forward_limit && std::abs(yaw) <= yaw_limit && track_limit_ok;
+    velocity.has_value();
   if (!approved) {
     // Paired topics may reach the executor on different polls. Wait for the pair
     // while the last transmitted sample is still fresh and the grant still holds.
-    if (board_permits && transmitting_ && status_ && status_->state == Status::DRIVING &&
-      status_->lease_epoch > epoch_floor_ && time >= sent_stamp_ && time - sent_stamp_ < 100000000)
+    if (board_permits && transmitting_ && velocity && status_ && status_->state == Status::DRIVING &&
+      status_->source != 0 && status_->drive_healthy && status_->health_fresh &&
+      !status_->estop_active && !status_->estop_latched && status_->lease_epoch > epoch_floor_ &&
+      status_->stamp != command_->header.stamp && time >= sent_stamp_ && time - sent_stamp_ < 100000000)
     {
       return;
     }
@@ -512,8 +506,7 @@ void Driver::update_command(const Safety & feedback, const rclcpp::Time & stamp)
   }
   if (sample > sent_stamp_) {
     sent_stamp_ = sample;
-    transmitting_ = send(static_cast<float>(command_->twist.linear.x),
-      static_cast<float>(command_->twist.angular.z));
+    transmitting_ = send(velocity->forward, velocity->yaw);
   }
 }
 
