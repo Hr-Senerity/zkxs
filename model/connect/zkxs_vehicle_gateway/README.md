@@ -1,5 +1,7 @@
 # V1 车端网关
 
+遥控需要与同版 SDK、Task、仲裁器和 App 一起更新。状态中 `capabilities.chassis_type` 与 `control_modes` 随 SDK 新鲜能力刷新。启动必填 `control_mode`，同一会话不允许变更。每条命令必须传三个数值轴，未使用的轴填 0。网关核对车型、模式支持、会话和三项数值的组合，驱动重启或能力失效后拒绝旧会话继续发命令。网关只在成功启动时经 `/chassis/control_mode` 发布枚举值，速度统一经 Task 和仲裁器。D6 无横移、无机械切换订阅，需机械到位确认的底盘暂不开放。
+
 深度预览 `front_depth/depth_low` 使用 `rvl_depth_mm`，按需最近邻缩小至 320×180 包围盒，按原宽高比输出，16 位毫米值，0 无效。逐帧 RVL，最高 10 Hz，每帧最多 192 KiB。需要与支持 RVL 的 App 同步更新。深度和点云限频独立，同一深度帧复用编码，仍受终端和整车带宽预算约束。
 
 `model/connect/zkxs_vehicle_gateway` 在 `robot_core` 内提供 Android、PC 和本机界面共用的车辆身份、任务租约和状态。独立 HTTPS/WSS 进程按配置监听一个或多个车端地址。车内 ROS adapter 发布 `/task_executor/control_lease`，调用 `/zkxs_task_executor/mutate`、`/zkxs_task_executor/get`，订阅任务和就绪状态、仲裁、安全和里程计。现有任务执行器负责 Nav2 Goal，现有仲裁器决定速度输出。

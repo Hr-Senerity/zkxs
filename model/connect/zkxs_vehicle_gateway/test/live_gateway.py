@@ -142,6 +142,7 @@ class Simulation:
         self.odom_enabled = True
         self.estop = False
         self.drive_enabled = True
+        self.chassis = {}
         self.drive_healthy = True
         self.abort_next = False
         self.stopping = False
@@ -170,7 +171,7 @@ class Simulation:
             localization_method=self.localization_method))
         if self.drive_enabled:
             self.pubs['safety'].publish(DriveSafety(stamp=stamp, healthy=self.drive_healthy,
-                standstill=self.standstill, emergency_stop=self.estop))
+                standstill=self.standstill, emergency_stop=self.estop, **self.chassis))
         odom = Odometry()
         odom.header.stamp = stamp
         odom.header.frame_id = 'odom'
