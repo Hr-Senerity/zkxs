@@ -12,9 +12,17 @@
 | `/tf` | 动态 `odom → base_link`，时间戳和位姿与同一次 `/odom` 更新一致。 |
 | `/control/drive_safety` | `zkxs_velocity_arbiter/msg/DriveSafety`，包含板端实际模式、遥控和车身来源、适用性、有效性及实测停稳。 |
 | `/track_sdk/imu` | `sensor_msgs/msg/Imu`。仅在明确配置安装坐标系和量程时将有效分量换算为 SI。 |
-| `/diagnostics` | 心跳、车型、STATE 健康，及有效性约束下的电池端 mV、电机电流原值、温度和故障。 |
+| `/diagnostics` | 心跳、车型、STATE 健康，及有效性约束下的电池端电压 `battery_mv`、估算电量 `battery_pct`、电机电流原值、温度和故障。 |
 
 定位层 MOLA 负责 `map → odom`，车体描述包 `track_sensor_kit` 负责 `base_link → sensor` 的静态安装外参。 [TF 发布归属](../../localization/README.md#tf-发布归属)
+
+## 电池电量显示
+
+STM32 的 D6 V2 STATE 提供电压，单位为 mV，`measurement_valid` 的 bit4 指示读数有效。SDK 保留最新 `battery_mv`，每个诊断周期（约 1 秒）取该窗口内有效样本的平均电压，按 `battery_curve_mv` 和 `battery_curve_pct` 分段线性插值并四舍五入。结果写入 `/diagnostics` 的 `track_sdk/serial` 下唯一的 `battery_pct` 字段，取值 0–100。网关直接读取该字段。
+
+两组参数为等长、严格递增的整数数组，百分比首尾为 0、100。当前 22.4 V、12 Ah 电池按 2 A 放电图近似取点。20.65 V 及以下显示 0%，25.55 V 及以上显示 100%。原曲线底部约 5% 的电量留作余量，其余标定点按 `(原百分比 - 5) × 100 / 95` 取整后写入 YAML，SDK 直接插值。带载、温度及电压回升会影响估算，尤其在放电平台区。该值仅用于显示，不改变电池的实际截止电压或底层保护。
+
+曲线缺失或非法时停用估算。电压有效位为 0、读数为 0 或 65535、反馈中断均清空窗口。没有有效样本、车型不匹配或 STATE 过期时省略 `battery_pct`。更换电池后按对应放电曲线更新实际加载的 YAML。
 
 ## 串口与 ROS 调度
 
