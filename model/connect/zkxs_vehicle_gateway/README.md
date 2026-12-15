@@ -19,7 +19,7 @@
 
 独立网关默认关闭地图和媒体。Track 车型从 `config/function/business.yaml` 分别启用。单终端本机会话无需配置共享镜像，跨终端共享会话才要求配置 `fleet_session_id` 和 `fleet_view_publisher`。导航、编队跟随和遥操作仍由 Task 校验并仲裁授权。网关状态使用定位/导航就绪、底盘和实际里程计反馈，来源过期显示未知。生产 ROS 写权限仍需由车端网络或 DDS 策略限制。
 
-`health.battery_pct` 只接收 `track_sdk/serial` 的 STM32 诊断百分比，0–100 有效。缺失、无效、离线或满 2 秒未更新时返回 `null`，不从电压换算。当前只验过模拟百分比，真实值待 SDK 提供。
+`health.battery_pct` 只接收 `track_sdk/serial` 的 STM32 诊断百分比，0–100 有效。缺失、无效、离线或满 2 秒未更新时返回 `null`，不从电压换算。Track SDK 根据 STM32 电压和车型放电曲线估算百分比，仅用于显示。
 
 解除配对和回执同事务提交。回执只存秘密摘要，独立容量 4096 条，满时返回 `429 UNPAIR_QUOTA_EXCEEDED`。已解除终端的 HTTPS 令牌失效，活动 WS 停止发送新保护数据并关闭。本人持租时同步发布失权，其他终端的租约、车码及车辆数据保留。隔离验证使用 `test/live_gateway.py --scenario self_unpair`。
 
