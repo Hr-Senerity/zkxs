@@ -132,7 +132,10 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
   drive_ = create_subscription<Drive>("/control/drive_safety", reliable,
     [this](Drive::ConstSharedPtr incoming) {
       std::lock_guard lock(mutex_);
-      update(state_.drive, *incoming);
+      if (!state_.drive || nanoseconds(incoming->stamp) > nanoseconds(state_.drive->stamp)) {
+        state_.drive_received = std::chrono::steady_clock::now();
+        state_.drive = *incoming;
+      }
     });
   odom_ = create_subscription<Odom>("/odom", rclcpp::SensorDataQoS(),
     [this](Odom::ConstSharedPtr incoming) {
@@ -173,6 +176,8 @@ RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
   get_ = create_client<Get>("/zkxs_task_executor/get");
   reset_ = create_client<Reset>("/control/reset_estop_checked");
   soft_estop_ = create_client<SoftEstop>("/control/set_soft_estop");
+  control_mode_ = create_publisher<std_msgs::msg::UInt8>(
+    "/chassis/control_mode", rclcpp::QoS(1).reliable().durability_volatile());
   teleop_ = create_client<Teleop>("/zkxs_task_executor/teleop");
   set_vision_ = create_client<SetVision>("/zkxs_task_executor/set_vision");
   vision_view_ = create_subscription<VisionView>(
@@ -210,6 +215,7 @@ RosAdapter::State RosAdapter::sample(bool drain_updates)
   result.ready = state_.ready;
   result.arbiter = state_.arbiter;
   result.drive = state_.drive;
+  result.drive_received = state_.drive_received;
   result.odom = state_.odom;
   result.pose = state_.pose;
   result.match_quality = state_.match_quality;
@@ -285,6 +291,13 @@ std::shared_ptr<RosAdapter::SoftEstop::Response> RosAdapter::set_soft_estop(
     update(state_.arbiter, response->status);
   }
   return response;
+}
+
+void RosAdapter::publish_control_mode(uint8_t value)
+{
+  std_msgs::msg::UInt8 mode;
+  mode.data = value;
+  control_mode_->publish(mode);
 }
 
 bool RosAdapter::teleop_ready() const {return teleop_->service_is_ready();}

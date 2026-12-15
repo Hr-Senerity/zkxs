@@ -213,7 +213,8 @@ private:
   {
     std::string id, principal, lease_id;
     uint64_t lease_epoch{}, control_revision{}, authorization_epoch{}, sequence{};
-    double linear{}, angular{};
+    double linear{}, angular{}, lateral{};
+    uint64_t driver{};
     Clock::time_point deadline;
   };
   std::optional<TeleopSession> teleop_;

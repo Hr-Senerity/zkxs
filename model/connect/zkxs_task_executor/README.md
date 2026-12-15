@@ -13,7 +13,7 @@ ROS 2 Jazzy C++20 独立节点。负责单点和有序多点导航、查询与�
 | `/task_executor/control_lease` | `ControlLease`。由车端网关发布现有授权快照，带车端时间、主体、租约 ID、代次及 revision。执行器验证快照，租约签发、续期和终端鉴权由上游负责。 |
 | `/control/drive_safety`、`/control/arbiter_status` | 使用已有仲裁包消息。实车停稳应来自实际履带轮速，测试由隔离发布者模拟。 |
 | `/control/speed_authorization` | `SpeedAuthorization`。执行器为当前选源续期，仅在 Nav2 接受当前 Goal 后授予 `NAVIGATION`。撤销发送更高代次的 `NONE`。 |
-| `/zkxs_task_executor/teleop`、`/teleop/cmd_vel` | 启用 `enable_teleop` 后，执行器校验租约、会话、序号、命令时效及幅度，再将 App 摇杆指令以 `AuthorizedTwist` 转发给仲裁器。启动会话需已停稳及当前没有导航交接、地图操作或其他速度授权。释放、失租、超时、急停或底盘不可用会撤销 `TELEOP` 授权。 |
+| `/zkxs_task_executor/teleop`、`/teleop/cmd_vel` | 启用 `enable_teleop` 后，执行器校验租约、会话、序号、命令时效和数值有限性，核对驱动实例以防重启后续用旧会话，再将 x、y 线速度与 z 角速度以 `AuthorizedTwist` 原值转发给仲裁器。模式和车型能力由 Gateway 校验，Task 的遥控服务不传模式。启动会话需已停稳及当前没有导航交接、地图操作或其他速度授权。释放、失租、超时、急停或底盘不可用会撤销 `TELEOP` 授权。 |
 | `/navigate_to_pose`、`/navigate_through_poses` | 官方 Nav2 Actions。车内 `map`，单位米和弧度，使用各自的默认行为树。多点目标顺序保留。 |
 | `/zkxs_task_executor/begin_map_job` | `BeginMapJob`。校验车号、控制租约、版本以及导航任务占用。协调成套地图保存、加载和 `/initialpose`。 |
 | `/task_executor/map_view` | `MapView`。发布作业、模式、绑定、预览有效性和栅格时间戳。核对地图加载边界，供网关确认首图归属。稳定绑定及非零加载标识下，网关按变化推图，无需逐帧等待此消息。 |

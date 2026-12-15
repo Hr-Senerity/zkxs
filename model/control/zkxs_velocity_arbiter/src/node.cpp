@@ -165,15 +165,6 @@ Limits ArbiterNode::parameters()
     duration("authorization_timeout_ms", 250), duration("health_timeout_ms", 250),
     duration("command_timeout_ms", 200),
     duration("max_future_ms", 25), duration("stop_dwell_ms", 150),
-    declare_parameter("max_forward_mps", 0.50, read_only()),
-    declare_parameter("max_reverse_mps", 0.25, read_only()),
-    declare_parameter("max_yaw_rad_s", 1.00, read_only()),
-    declare_parameter("vision_forward_mps", 0.15, read_only()),
-    declare_parameter("vision_reverse_mps", 0.0, read_only()),
-    declare_parameter("vision_yaw_rad_s", 0.40, read_only()),
-    declare_parameter("teleop_forward_mps", 0.25, read_only()),
-    declare_parameter("teleop_reverse_mps", 0.15, read_only()),
-    declare_parameter("teleop_yaw_rad_s", 0.50, read_only()),
     duration("navigation_first_command_timeout_ms", 5000),
     duration("vision_first_command_timeout_ms", 5000),
     declare_parameter("planned_reverse_speed_mps", 0.12, read_only()),
@@ -203,6 +194,7 @@ void ArbiterNode::publish()
   message.header.stamp = rclcpp::Time(stamp.ros, get_clock()->get_clock_type());
   message.header.frame_id = base_frame_;
   message.twist.linear.x = result.velocity.forward;
+  message.twist.linear.y = result.velocity.lateral;
   message.twist.angular.z = result.velocity.yaw;
   output_->publish(message);
   status_->publish(status_message(stamp, result));

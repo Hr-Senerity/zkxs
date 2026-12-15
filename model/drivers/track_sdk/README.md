@@ -4,13 +4,19 @@
 
 当前设计由 STM32 执行运动学逆解，将 NX目标速度分配给左右履带。NX 的 `track_sdk` 用实测轮速做运动学正解。**TODO** 后续将正解移到 STM32，迁移前双方确认新的反馈协议及切换方式，运行时只保留一个正解来源。里程计积分及 `odom → base_link` 仍归 NX，若需调整另行确认。
 
-包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 D6 的车型码、轮速换算和 BMI088 量程。主动轮半径为 22 mm。两份配置均使用左右转数据反算的等效轮距 403 mm，供里程计正解和导航轮速上限校验使用。该值受履带滑移和地面条件影响，机械中心距应单独测量。独立驱动和[整车入口](../../launch/track_launch/robot_core/config/devices/track_sdk.yaml)均按当前实车配置 `serial_device: "/dev/ttyACM0"` 和 `body_estop_configured: 0`。本车未安装独立车身急停，遥控器急停仍参与判定。换车时应复核设备与急停配置，已安装独立车身急停填 `1`，尚未确认填 `-1`。独立启动和隔离测试可通过 `config:=/absolute/path/to/track_sdk.yaml` 指定实车或伪串口配置。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
+包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 D6 的车型码、轮速换算和 BMI088 量程。主动轮半径为 22 mm。两份配置均使用左右转数据反算的等效轮距 403 mm，供里程计正解和各来源的履带速度约束使用。该值受履带滑移和地面条件影响，机械中心距应单独测量。独立驱动和[整车入口](../../launch/track_launch/robot_core/config/devices/track_sdk.yaml)均按当前实车配置 `serial_device: "/dev/ttyACM0"` 和 `body_estop_configured: 0`。本车未安装独立车身急停，遥控器急停仍参与判定。换车时应复核设备与急停配置，已安装独立车身急停填 `1`，尚未确认填 `-1`。独立启动和隔离测试可通过 `config:=/absolute/path/to/track_sdk.yaml` 指定实车或伪串口配置。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
+
+### 下发速度
+
+[物理限幅](src/motion_limits.cpp)对所有有效授权源使用相同的 D6 配置。前进 1.00 m/s、倒车 0.60 m/s、角速度绝对值 2.00 rad/s、左右各 450 rpm。先按轮半径换算单侧最大线速度，再用 `|v| + 轮距/2 × |ω|` 计算两侧中较大的速度绝对值。取前后方向、转向、单侧履带三个需求与各自上限之比的最大值，超过 1 时将 v 和 ω 同除以该值。D6 帧按 float 精度向界内修正。
+
+超过 1.5 倍仍按同一规则缩放，单纯限幅不改变租约、遥控会话或授权代次。非有限值、过期、失权、急停和底盘状态异常不产生新的运动指令。授权状态和速度须按相同时间戳配对。配置缺失轮径、轮距或上限非法时拒绝启动。实车速度以轮速反馈为准。
 
 | 输出接口 | 约定 |
 | --- | --- |
 | `/odom` | `nav_msgs/msg/Odometry`。串口帧不带板端时间戳，取 NX 接收并校验有效 STATE 时的 ROS 时间作为消息时间戳。积分使用 NX 本地单调接收间隔。`header.frame_id=odom`，`child_frame_id=base_link`。位姿在 `odom` 中表达，`twist` 在 `base_link` 中表达，同时填写两者的协方差。 |
 | `/tf` | 动态 `odom → base_link`，时间戳和位姿与同一次 `/odom` 更新一致。 |
-| `/control/drive_safety` | `zkxs_velocity_arbiter/msg/DriveSafety`，包含板端实际模式、遥控和车身来源、适用性、有效性及实测停稳。 |
+| `/control/drive_safety` | `zkxs_velocity_arbiter/msg/DriveSafety`，包含板端实际模式、遥控和车身来源、适用性、有效性及实测停稳。匹配 D6 在线反馈时附带本次 SDK 实例及 YAML 配置的 `tracked` 能力，允许 `steering`、`pivot` 的非空无重复子集。D6 不订阅 `/chassis/control_mode`，非零横向不下发。 |
 | `/track_sdk/imu` | `sensor_msgs/msg/Imu`。仅在明确配置安装坐标系和量程时将有效分量换算为 SI。 |
 | `/diagnostics` | 心跳、车型、STATE 健康，及有效性约束下的电池端电压 `battery_mv`、估算电量 `battery_pct`、电机电流原值、温度和故障。 |
 
