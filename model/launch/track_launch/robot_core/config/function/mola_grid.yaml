@@ -12,8 +12,9 @@ zkxs_mola_grid:
     min_height: 0.05
     max_height: 0.50
     min_range: 0.25
-    marking_range: 6.0
-    clearing_range: 8.0
+    # Longer valid returns clear only the observed ray up to clearing_range.
+    marking_range: 20.0
+    clearing_range: 25.0
 
     max_points_per_scan: 30000
     max_rays_per_scan: 2048

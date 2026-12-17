@@ -1,5 +1,6 @@
 #include "zkxs_mola_grid/grid_data.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -20,15 +21,53 @@ size_t cell_at(const Geometry & geometry, double x, double y)
   return std::llround((y - geometry.origin_y) / geometry.resolution) * geometry.width +
     std::llround((x - geometry.origin_x) / geometry.resolution);
 }
+
+void test_range_limits()
+{
+  const ScanLimits limits{0.05, 0.50, 0.25, 20.0, 25.0, 30000, 2048};
+  const Point origin{0, 0, 0.33};
+  const std::vector<Point> far{{40, 0, 0.2}};
+  const auto grid = live_geometry({}, limits, origin, far).value();
+  require(grid == live_geometry({}, limits, origin, {{25, 0, 0.2}}),
+    "Far return expanded geometry beyond the clearing limit");
+  const auto cleared = [&](const Evidence & evidence, double x, double y = 0) {
+      return std::find(evidence.free.begin(), evidence.free.end(), cell_at(grid, x, y)) !=
+             evidence.free.end();
+    };
+  const auto clipped = scan_evidence(grid, limits, origin, far);
+  require(clipped.occupied.empty() && cleared(clipped, 25) && !cleared(clipped, 25.05) &&
+    !cleared(clipped, 10, 0.10), "Far return must clear only the clipped ray");
+
+  const auto wall = scan_evidence(grid, limits, origin, {{20, 0, 0.2}, far.front()});
+  require(wall.occupied == std::vector<size_t>{cell_at(grid, 20, 0)} &&
+    cleared(wall, 19.95) && !cleared(wall, 20) && !cleared(wall, 21),
+    "Far ray erased or crossed a nearer wall");
+  for (double range : {20.05, 23.0, 25.0}) {
+    const auto hit = scan_evidence(grid, limits, origin, {far.front(), {range, 0, 0.2}});
+    require(hit.occupied.empty() && cleared(hit, range - 0.05) && !cleared(hit, range) &&
+      !cleared(hit, range + 0.05), "Clearing-only return must still block farther rays");
+  }
+  const std::vector<Point> diagonal{{-30, 40, 0.2}};
+  const auto angled = live_geometry({}, limits, origin, diagonal).value();
+  const auto ray = scan_evidence(angled, limits, origin, diagonal);
+  require(ray.occupied.empty() && !ray.free.empty() && ray.free.back() == cell_at(angled, -15, 20),
+    "Clearing limit must apply to horizontal distance along the ray");
+  const std::vector<Point> invalid{{40, 0, 0.04}, {0, 40, 0.51}, {0.20, 0, 0.2},
+    {std::numeric_limits<double>::infinity(), 0, 0.2}};
+  require(!live_geometry({}, limits, origin, invalid) &&
+    scan_evidence(grid, limits, origin, invalid).free.empty(),
+    "Invalid returns must not generate free space");
+}
 }
 
 int main()
 {
+  test_range_limits();
   const ScanLimits limits{0.05, 0.50, 0.25, 6.0, 8.0, 30000, 2048};
   const Point origin{-0.50, -0.20, 0.0};
   require(!live_geometry({}, limits, origin, {}), "Empty scan established geometry");
   require(!live_geometry({}, limits, origin, {
-      {-1.25, -0.20, 2.0}, {0.0, 200.0, 0.2}, {-0.51, -0.20, 0.2},
+      {-1.25, -0.20, 2.0}, {-0.51, -0.20, 0.2},
       {std::numeric_limits<double>::quiet_NaN(), -0.20, 0.2}}),
     "Filtered scan established geometry");
 
