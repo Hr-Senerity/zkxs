@@ -61,8 +61,9 @@ double observed_range(const ScanLimits & limits, const Point & origin, const Poi
     return 0;
   }
   const double distance = std::hypot(point[0] - origin[0], point[1] - origin[1]);
-  return distance >= limits.min_range &&
-    distance <= std::max(limits.marking_range, limits.clearing_range) ? distance : 0;
+  // A return beyond clearing_range still observes the path up to that limit.
+  // Keep the true hit distance. Only the free ray and its grid extent are clipped.
+  return std::isfinite(distance) && distance >= limits.min_range ? distance : 0;
 }
 
 // One-tenth of a span, rounded outward to a whole cell.
