@@ -30,7 +30,7 @@ MolaGrid::MolaGrid()
     };
   limits_ = {
     parameter("min_height", 0.05), parameter("max_height", 0.50), parameter("min_range", 0.25),
-    parameter("marking_range", 6.0), parameter("clearing_range", 8.0),
+    parameter("marking_range", 20.0), parameter("clearing_range", 25.0),
     parameter("max_points_per_scan", int64_t{30000}), parameter("max_rays_per_scan", int64_t{2048})};
   limits_.validate();
 
