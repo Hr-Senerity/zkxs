@@ -24,7 +24,12 @@ ROS 2 Jazzy C++20 独立节点。负责单点和有序多点导航、查询与�
 
 取消时进入 `CANCELING`，并等待 Nav2 Goal 终态（包括迟到受理后再取消）、仲裁确认更高代次已锁零，以及锁零确认之后的新鲜停稳反馈。超时仍保持锁零并报告 `STOP_UNCONFIRMED`。遥控器急停由仲裁器独立锁零，执行器保留业务任务并进入 `WAIT_ESTOP`。通过受控入口调用已有 `/control/reset_estop_checked`，随后显式恢复任务。恢复会重新校验地图绑定、旧 Goal 结束、新鲜停稳和本地就绪，再提交下一代 Goal。导航的速度和避障由 Nav2 负责，固定路线进度继续读取新鲜车体 TF。
 
-任务及幂等受理记录存于 `state_file`，保留窗口 24 小时，最多 4096 条。未结束的任务在执行器重启后进入 `RECOVERY_REQUIRED`。现有 ROS Action 客户端无法确认上个进程的 Goal 已结束，因此保持无运动授权。工程恢复需要先确认旧导航 Goal 和所有恢复行为结束、仲裁已锁零、车辆实际停稳，然后离线归档该日志并以新日志恢复接入。在途任务的自动接管留待后续实现。
+任务及幂等受理记录存于 `state_file`，幂等窗口 24 小时，最多 4096 条。只对执行器重启时读到的非终态任务启动 [F22 核验](src/restart.cpp)。保留任务 ID、执行代次和历史回执，禁止续跑。同一进程内的 `BLOCKED` 仍走原显式恢复流程。
+
+1. 每 100 ms 复查。向仲裁器发更高代次的 `NONE`，等新鲜同代 `LOCKED/NONE`、健康反馈和锁零后采集的实际停稳。健康停车挡可确认静止，不取得运动授权。急停仍按原规则解除。
+2. 受管任务保存 Linux 启动标识、PID 命名空间、Nav2 独立进程组和授权代次下限。内核确认旧系统重启，或同一 PID 命名空间内旧组已退出，才可采信进程退出证据。旧账本缺来源或容器命名空间改变时，可手动启动业务。需受管启动、生命周期激活及七路 Action 端点唯一、稳定匹配，不依赖地图或定位就绪。新端已有活动仍阻断。
+3. 检查 `navigate_to_pose`、`navigate_through_poses`、`follow_path`、两种 `compute_path`、`backup`、`wait` 的保留状态。同一发布端及 Goal UUID 的终态才能消除已观察的活动，或须证实旧组退出且相应旧端消失。独立运行且无受管证明时要求七路均有新鲜完整状态，标准 Nav2 若只按变化发布，可能持续保护。无消息、服务消失、新客户端没有 Goal 均不能单独放行。
+4. 将 `FAILED / INTERRUPTED_BY_RESTART` 写盘成功后才恢复待命。存储故障保留保护和等待原因。不得删除原账本来解锁。隔离回归见 [restart_recovery.py](test/restart_recovery.py)，仅限独立容器、ROS 域 197、LOCALHOST。
 
 ```bash
 ros2 launch zkxs_task_executor task_executor.launch.py
