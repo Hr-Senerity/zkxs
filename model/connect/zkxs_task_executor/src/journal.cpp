@@ -142,6 +142,10 @@ void Journal::load()
   if (schema < 1 || schema > 4) {
     throw std::runtime_error("Unsupported task journal schema");
   }
+  navigation_boot = data.value("navigation_boot", std::string{});
+  navigation_namespace = data.value("navigation_namespace", std::string{});
+  navigation_group = data.value("navigation_group", 0);
+  authorization_floor = data.value("authorization_floor", uint64_t{});
   latest_id = data.at("latest_id").get<std::string>();
   for (const auto & [id, value] : data.at("tasks").items()) {
     tasks.emplace(id, schema == 1 ? upgrade(decode<msg::LegacyTaskStatus>(value)) :
@@ -201,6 +205,8 @@ void Journal::save() const
       {"created_s", entry.created_s}};
   }
   const auto bytes = Json::to_cbor(Json{{"schema", 4}, {"latest_id", latest_id},
+        {"navigation_boot", navigation_boot}, {"navigation_namespace", navigation_namespace},
+        {"navigation_group", navigation_group}, {"authorization_floor", authorization_floor},
         {"tasks", task_data}, {"requests", request_data}});
   if (bytes.size() > 32 * 1024 * 1024) {
     throw std::runtime_error("Task journal exceeds its storage limit");

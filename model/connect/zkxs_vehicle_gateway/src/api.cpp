@@ -280,7 +280,7 @@ Json task_json(const Task & task, bool resume_allowed = false,
   if (task.status == Task::FAILED || task.status == Task::BLOCKED || task.reason == "STOP_UNCONFIRMED" ||
     task.reason == "RECOVERY_REQUIRED")
   {
-    error = {{"code", task.reason}, {"message", task.reason}, {"retryable", task.status == Task::BLOCKED}};
+    error = {{"code", task.reason}, {"message", task.reason}, {"retryable", task.status == Task::BLOCKED && task.reason != "RECOVERY_REQUIRED"}};
     if (task.nav2_error_code || !task.nav2_error_message.empty()) {
       error["details"] = {{"nav2_error_code", task.nav2_error_code},
         {"nav2_error_message", task.nav2_error_message}};
