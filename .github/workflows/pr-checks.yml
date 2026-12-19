@@ -1,0 +1,57 @@
+name: Lightweight PR checks
+
+on:
+  pull_request:
+    branches:
+      - main
+      - dev/robot_core
+      - dev/vision
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lightweight-pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Scripts and Compose
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Check Bash and Python syntax
+        run: |
+          git ls-files -z -- scripts docker | while IFS= read -r -d '' file; do
+            case "$file" in
+              *.sh) bash -n -- "$file" ;;
+            esac
+          done
+          python3 -m compileall -q scripts docker
+
+      - name: Validate Docker Compose configurations
+        env:
+          ZKXS_WORKTREE: ${{ github.workspace }}
+        run: |
+          docker compose version
+          compose=(docker compose --project-directory "$PWD" --env-file docker/zkxs.env)
+          core=docker/robot_core/compose.yaml
+          vision=docker/vision/compose.yaml
+          deployment=(-f "$core" -f "$vision" -f docker/compose.deploy.yaml)
+
+          echo 'Checking Core development configuration'
+          "${compose[@]}" -f "$core" -f docker/robot_core/compose.dev.yaml config --quiet
+          echo 'Checking Vision development configuration'
+          "${compose[@]}" -f "$vision" -f docker/vision/compose.dev.yaml config --quiet
+          echo 'Checking UDP deployment configuration'
+          ZKXS_DDS_MODE=udp "${compose[@]}" "${deployment[@]}" config --quiet
+          echo 'Checking mixed SHM + UDP deployment configuration'
+          ZKXS_DDS_MODE=mixed "${compose[@]}" "${deployment[@]}" -f docker/compose.dds-shm.yaml config --quiet
