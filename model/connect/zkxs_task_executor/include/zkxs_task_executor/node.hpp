@@ -1,7 +1,10 @@
 #pragma once
 
+#include <array>
 #include <chrono>
+#include <action_msgs/msg/goal_status_array.hpp>
 #include <optional>
+#include <set>
 #include <variant>
 
 #include "nav2_msgs/action/navigate_to_pose.hpp"
@@ -174,6 +177,30 @@ private:
   int64_t program_zero_stamp_{0};
   Millis readiness_timeout_, lease_timeout_, drive_timeout_, action_timeout_, stop_timeout_,
     arbiter_timeout_, task_timeout_;
+  void monitor_restart();
+  void record_navigation_owner();
+  enum class NavigationProof {unknown, live_group, exited, needs_start, activated};
+  NavigationProof navigation_proof() const;
+  bool actions_finished();
+  void recover_interrupted();
+  struct ActionEvidence
+  {
+    rclcpp::Subscription<action_msgs::msg::GoalStatusArray>::SharedPtr subscription;
+    Clock::time_point received{};
+    using Gid = std::array<uint8_t, RMW_GID_STORAGE_SIZE>;
+    using GoalId = std::array<uint8_t, 16>;
+    Gid publisher{};
+    std::optional<Gid> matched_new_server;
+    std::map<Gid, std::set<GoalId>> pending;
+    std::set<Gid> previous_group;
+    bool overflow{false};
+  };
+  std::array<ActionEvidence, 7> restart_actions_{};
+  const char * restart_wait_{"WAITING_FOR_GOAL_TERMINATION"};
+  uint64_t restart_epoch_{};
+  int64_t restart_zero_ns_{}, restart_sent_ns_{};
+  bool navigation_restarted_{false};
+  bool restart_locked() const;
   bool recovery_required_{false}, storage_failed_{false};
   std::optional<Input<msg::Readiness>> readiness_;
   std::optional<Input<msg::ControlLease>> lease_;

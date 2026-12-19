@@ -105,6 +105,7 @@ TaskExecutor::TaskExecutor()
   if (!journal_.latest_id.empty() && task().vehicle_id != vehicle_id_) {
     throw std::runtime_error("Task journal belongs to another vehicle");
   }
+  highest_epoch_ = journal_.authorization_floor;
   const auto reliable = rclcpp::QoS(1).reliable().durability_volatile();
   nav_ = rclcpp_action::create_client<Nav>(this, "/navigate_to_pose");
   through_ = rclcpp_action::create_client<Through>(this, "/navigate_through_poses");
@@ -150,8 +151,12 @@ TaskExecutor::TaskExecutor()
     "~/get", [this](Get::Request::SharedPtr req, Get::Response::SharedPtr out) {get(*req, *out);});
   if (!journal_.latest_id.empty() && !finished(task())) {
     recovery_required_ = true;
-    // A restarted action client cannot prove the old goal has terminated.
-    transition(task().status, "RECOVERY_REQUIRED");
+    monitor_restart();
+    if (task().reason == "RECOVERY_REQUIRED") {
+      publish();  // A second restart must also populate the transient-local view.
+    } else {
+      transition(task().status, "RECOVERY_REQUIRED");
+    }
   } else {
     publish();
   }
@@ -254,6 +259,7 @@ TaskExecutor::Millis TaskExecutor::duration(const char * name, int64_t fallback,
 bool TaskExecutor::save()
 {
   try {
+    journal_.authorization_floor = highest_epoch_;
     journal_.save();
     return true;
   } catch (const std::exception & error) {
@@ -378,7 +384,7 @@ void TaskExecutor::authorize(uint64_t epoch, uint8_t source, uint64_t continue_g
   message.stamp = now();
   message.lease_epoch = epoch;
   message.source = source;
-  message.handoff_complete = true;
+  message.handoff_complete = !recovery_required_;
   message.continue_estop_generation = continue_generation;
   authorization_->publish(message);
 }
@@ -782,12 +788,18 @@ void TaskExecutor::tick()
       stop_vision("CLOCK_RESET");
     }
     vision_endpoint_.reset();
+    restart_sent_ns_ = restart_zero_ns_ = 0;
+    restart_epoch_ = 0;
     drive_.reset();
     readiness_.reset();
     lease_.reset();
     arbiter_.reset();
   }
   last_ros_ns_ = time;
+  if (recovery_required_) {
+    recover_interrupted();
+    return;
+  }
   observe_estop();
   if (vision_view_publisher_) {
     tick_vision();
@@ -900,9 +912,8 @@ const char * TaskExecutor::start_error(const msg::MapBinding & binding, bool thr
 
 const char * TaskExecutor::resume_error(const Task & selected) const
 {
-  if (storage_failed_ || recovery_required_) {
-    return storage_failed_ ? "STORAGE_FAILED" : "RECOVERY_REQUIRED";
-  }
+  if (storage_failed_) {return "STORAGE_FAILED";}
+  if (recovery_required_ && selected.task_id == journal_.latest_id) {return restart_wait_;}
   if (selected.status == Task::FAILED && selected.reason == "MAP_BINDING_MISMATCH") {
     return "MAP_BINDING_MISMATCH";
   }
@@ -969,6 +980,11 @@ void TaskExecutor::configure_program()
       [this](const auto & req) {return prepare_program(req);},
       [this] {return business_->observe();},
       [this](bool available) {
+        if (recovery_required_) {
+          navigation_restarted_ = available;
+          restart_zero_ns_ = 0;
+          for (auto & action : restart_actions_) {action.matched_new_server.reset();}
+        }
         if (maps_) {
           maps_->set_business_available(available);
         }
@@ -979,6 +995,12 @@ void TaskExecutor::configure_program()
 std::optional<std::string> TaskExecutor::prepare_program(const srv::ProgramAction::Request & req)
 {
   if (req.action == "start") {
+    if (recovery_required_ && std::ranges::any_of(restart_actions_, [this](const auto & action) {
+        return !get_publishers_info_by_topic(action.subscription->get_topic_name()).empty();
+      }))
+    {
+      return "PROGRAM_PROCESS_CONFLICT";
+    }
     if (vision_) {
       return "VISION_BUSY";
     }
@@ -994,8 +1016,17 @@ std::optional<std::string> TaskExecutor::prepare_program(const srv::ProgramActio
         return error;
       }
     }
+    // A failed partial startup must still be stoppable. During recovery reuse
+    // its NONE epoch instead of racing it with the normal program-stop epoch.
     if (recovery_required_) {
-      return "RECOVERY_REQUIRED";
+      if (!restart_locked() || !restart_zero_ns_ || !stopped() ||
+        !arbiter_->message.standstill_confirmed ||
+        stamp_ns(drive_->message.stamp) <= restart_zero_ns_)
+      {
+        return "PROGRAM_STOP_UNCONFIRMED";
+      }
+      if (maps_) {maps_->set_business_available(false);}
+      return std::string{};
     }
     stop_teleop();
     if (vision_ && vision_->target) {
@@ -1193,6 +1224,7 @@ void TaskExecutor::mutate(
     next.path = req.path;
     next.updated_at = now();
     next.reason = "WAITING_FOR_NAV2";
+    record_navigation_owner();
     journal_.latest_id = next.task_id;
     journal_.tasks.emplace(next.task_id, next);
     attempt_.emplace();
@@ -1261,6 +1293,7 @@ void TaskExecutor::mutate(
         return;
       }
       attempt_.emplace();
+      record_navigation_owner();
       ++selected.execution_epoch;
       ++selected.revision;
       selected.status = Task::ACCEPTED;
