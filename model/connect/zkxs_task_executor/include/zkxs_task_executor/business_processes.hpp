@@ -19,6 +19,8 @@ public:
   ProgramResult start();
   ProgramResult stop();
   std::string observe();
+  // Only read on the executor thread when the program manager is idle.
+  pid_t navigation_group() const {return processes_.back().group;}
 
 private:
   struct Process

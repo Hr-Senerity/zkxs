@@ -30,6 +30,11 @@ public:
   std::map<std::string, msg::TaskStatus> tasks;
   std::map<std::string, RequestRecord> requests;
   std::string latest_id;
+  // Ownership of the navigation process group at task admission. Never derive
+  // these fields from a new executor's (initially empty) process table.
+  std::string navigation_boot, navigation_namespace;
+  int navigation_group{};
+  uint64_t authorization_floor{};
 
 private:
   void load();
