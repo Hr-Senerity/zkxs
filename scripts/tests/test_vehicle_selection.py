@@ -27,10 +27,9 @@ class SelectionTest(unittest.TestCase):
             'environment': {'ZKXS_VEHICLE_TYPE': 'track', 'ZKXS_VEHICLE_ID': 'sample'},
             'volumes': [{'source': str(self.root), 'target': '/workspace/zkxs'}],
         } for role in ROLES}
-        for directory in ('model/launch', 'model/vision/zkxs_vision_control/config'):
+        for directory in ('model/launch', 'model/common/zkxs_device_launch', 'model/vision/zkxs_vision_control/config'):
             shutil.copytree(ROOT / directory, self.root / directory)
         for item in ['docker/vehicle-package.sh', 'docker/run-launch.sh', 'scripts/vehicle_config.py',
-                     'model/drivers/zkxs_device_launch/zkxs_device_launch/__init__.py',
                      *(f'docker/{role}/colcon-defaults.yaml' for role in ROLES)]:
             path = self.root / item
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -172,11 +171,12 @@ class SelectionTest(unittest.TestCase):
             self.services[role]['environment']['ZKXS_VEHICLE_TYPE'] = kind
             env = dict(os.environ, ZKXS_VEHICLE_TYPE=kind,
                        COLCON_DEFAULTS_FILE=str(self.root / 'docker' / role / 'colcon-defaults.yaml'))
-            # Limit discovery to the isolated launch tree. Other workspace targets are absent in this fixture.
-            subprocess.run(['colcon', 'build', '--base-paths', 'model/launch',
+            # Use the role's real discovery paths so a missing shared launch dependency fails here.
+            subprocess.run(['colcon', 'build',
                             '--packages-up-to', 'zkxs_vehicle_selection',
                             '--cmake-args', '-DBUILD_TESTING=OFF'], cwd=self.root, env=env, check=True)
             prefix = self.root / 'install' / role
+            self.assertTrue((prefix / 'zkxs_device_launch/share/zkxs_device_launch/package.xml').is_file())
             self.assertTrue((prefix / selected.name / 'share' / selected.name / CONFIG).is_file())
             self.assertFalse((prefix / excluded.name).exists())
             output = subprocess.check_output(['bash', '-ec',
@@ -201,7 +201,7 @@ class SelectionTest(unittest.TestCase):
         identity = dict(ZKXS_GATEWAY_IDENTITY='/tmp/sample', ZKXS_VEHICLE_ID='test-42',
                         ZKXS_GATEWAY_NAME='Robot', ZKXS_GATEWAY_PORT='8443')
         shutil.copyfile(ROOT / 'scripts/vehicle_config.py', selected / 'vehicle_config.py')
-        with patch.object(sys, 'path', [str(ROOT / 'model/drivers/zkxs_device_launch'), *sys.path]):
+        with patch.object(sys, 'path', [str(ROOT / 'model/common/zkxs_device_launch'), *sys.path]):
             launch = runpy.run_path(str(selected / 'robot_core/robot_core.launch.py'))
         params = {}
 

@@ -42,7 +42,8 @@ colcon build
 source /opt/ros/jazzy/setup.bash
 export COLCON_DEFAULTS_FILE=/src/docker/vision/colcon-defaults.yaml
 export MAKEFLAGS=-j4 CMAKE_BUILD_PARALLEL_LEVEL=4
-colcon build --base-paths /src/model/vision /src/model/launch /src/model/drivers/zkxs_device_launch \
+colcon build --base-paths /src/model/vision /src/model/launch \
+  /src/model/common/zkxs_nv12_frame /src/model/common/zkxs_device_launch \
   /src/model/control/zkxs_velocity_arbiter /src/docker/vision/interfaces \
   --cmake-args -DBUILD_TESTING=ON
 ctest --test-dir build/vision/zkxs_vision_control --output-on-failure

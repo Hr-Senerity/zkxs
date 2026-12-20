@@ -271,7 +271,7 @@ def validate(services, installed=False):
     for driver, entry in (('track_sdk', 'track_sdk.launch.py'), ('rslidar_sdk', 'start.py'),
                           ('rslidar_sdk', 'lidar_drive.launch.py'), ('orbbec_drive', 'orbbec_drive.launch.py')):
         paths.append(root / 'model/drivers' / driver / 'launch' / entry)
-    paths.append(root / 'model/drivers/zkxs_device_launch/zkxs_device_launch/__init__.py')
+    paths.append(root / 'model/common/zkxs_device_launch/zkxs_device_launch/__init__.py')
     paths.extend(core / 'launch/devices' / (name + '.launch.py') for name in devices)
     paths.extend(core / 'launch/function' / (name + '.launch.py')
                  for name in ('date_adapter', 'navigation', 'mola', 'mola_grid'))
