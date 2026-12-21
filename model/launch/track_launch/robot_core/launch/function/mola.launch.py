@@ -5,7 +5,7 @@ from ament_index_python.packages import (
     PackageNotFoundError, get_package_prefix, get_package_share_path,
 )
 from launch import LaunchDescription
-from zkxs_device_launch import claim_group
+from zkxs_device_launch import claim_group, hardware
 from launch.actions import (
     DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction,
     SetEnvironmentVariable,
@@ -47,6 +47,10 @@ def start_mola(context):
         config = yaml.safe_load(stream)
     share = get_package_share_path('mola_lidar_odometry')
     arguments = {key: str(value) for key, value in config['launch_arguments'].items()}
+    hw = hardware(get_package_share_path('track_launch'))
+    if arguments.get('imu_topic_name') != hw['imu']['corrected'] or (
+            arguments.get('lidar_topic_name') != hw['lidar']['filtered']):
+        raise ValueError(f'{config_path}: MOLA sources do not match selected sensors')
     arguments.setdefault('mola_lo_pipeline', str(share / 'pipelines/lidar3d-gicp.yaml'))
     config_environment = {key: str(value) for key, value in config['environment'].items()}
     environment = [

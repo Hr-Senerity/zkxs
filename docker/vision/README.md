@@ -1,66 +1,165 @@
-# vision 容器环境
+# Vision 容器部署与验证
 
-用于 Jetson Orin NX 的 `linux/arm64` 视觉环境。镜像基于 Ubuntu 24.04 ROS 2 Jazzy，包含 `cv_bridge`、`image_transport`、`vision_msgs` 和 Fast DDS。CUDA 12.6、TensorRT 10.3 的 C++ 运行库、头文件、ONNX parser 及 TensorRT 的 cuDLA 依赖取自 NVIDIA Jetson 软件仓库。每个包按 `jetson-runtime.sha256` 下载和完整校验。C++ 编译时为 CUDA 指定 `-I"$CUDA_HOME/targets/aarch64-linux/include"` 和 `-L"$CUDA_HOME/targets/aarch64-linux/lib"`，再按需要链接 `-lnvinfer -lnvinfer_plugin -lnvonnxparser -lcudart`。Jetson r36.4 的 TensorRT 10.3 Python 包依赖 Python 3.10，Jazzy Noble 使用 Python 3.12，因此此镜像采用 C++ 绑定。视觉应用和模型另行开发。
+Vision 在 Jetson Orin NX 上运行 ROS 2 Jazzy。Core 持有相机和底盘，Vision 负责 AprilTag 对正停车与 QR 定距跟随。**容器启动后待命，功能需显式启用。** 下文的宿主命令均从同一份完整仓库的根目录执行。
 
-当前依赖按实测的 Jetson Linux 36.4.3 规划。升级 NX 的 JetPack/L4T 时需重新验证库与驱动兼容性。镜像构建可在有 ARM64 构建能力的 Docker 主机上进行。运行时要求 NX 已安装 NVIDIA Container Toolkit，并在 Docker 中注册 `nvidia` runtime。Compose 只为 `vision` 选择该 runtime，容器以 UID/GID `1000:1000` 非特权运行，无 USB 映射。
+## 联合部署
 
-从仓库根目录执行，要求 Docker Engine 和 Compose v2.24.4 或更新版本。
+宿主使用 Jetson Linux R36、Ubuntu 22.04、Docker Engine、Compose v2.24.4 或更新版本、NVIDIA Container Toolkit 和已注册的 `nvidia` runtime。镜像为 `linux/arm64`、Ubuntu 24.04。升级 JetPack/L4T 后需重新核对宿主驱动和容器库。
+
+先核对 [docker/zkxs.env](../zkxs.env) 的车辆身份 `ZKXS_VEHICLE_ID`、网络和以下五个选型字段。Core 与 Vision 使用相同的选型、车辆 ID、ROS 域和工作树。保留现场配置，不要把示例整份覆盖到现场文件。
+
+| 部署字段 | 当前值 | 作用 |
+| --- | --- | --- |
+| `ZKXS_VEHICLE_TYPE` | `track` | 选择 `track_launch`、Track D6 底盘、安装外参与车型视觉许可 |
+| `ZKXS_LIDAR_MODEL` | `rs_airy` | Airy 雷达及点云适配 |
+| `ZKXS_IMU_MODEL` | `rs_airy` | Airy 内置定位 IMU |
+| `ZKXS_CAMERA_MODEL` | `orbbec_gemini_345lg` | Gemini 345Lg 驱动、彩色与深度配置 |
+| `ZKXS_COMPUTE_MODEL` | `orin_nx` | Jetson R36 后端、输入格式、HEVC 与平台视觉许可 |
+
+当前只登记这组组合。旧 Track 配置缺少新增的四个型号字段时沿用上表默认值。显式空值、未知型号和不兼容组合会被拒绝。车型由[车型注册表](../../model/launch/zkxs_vehicle_selection/package.xml)解析，适配和兼容性由[公共硬件表](../../model/common/zkxs_device_launch/config/hardware.yaml)及[选型校验](../../scripts/vehicle_config.py)确定。部署字段不授予控制权，App 按网关实际能力显示功能。
 
 ```bash
-docker compose --project-directory . -f docker/vision/compose.yaml config --quiet
-docker compose --project-directory . -f docker/vision/compose.yaml build
-docker compose --project-directory . -f docker/vision/compose.yaml run --rm vision
+sudo bash scripts/deploy.sh --check
 ```
 
-最后一行在已配置 NVIDIA runtime 的 NX 上运行。默认进入 Jazzy shell，供环境检查。GPU 运行时实测见下文，模型推理性能待验证。若运行用户无法打开 GPU 设备，应先核对宿主设备组，再补充所需数字组 ID。
+预检通过后，在允许更新现场服务的窗口依次执行以下两步。第一步准备部署环境并编译两个角色，第二步通过 `zkxs.service` 启动或核对服务。按需检查日志。
 
-默认使用 `network_mode: host`，共享 NX 的网卡、地址、路由和端口。Compose 无端口发布。若应用启动监听，访问范围由监听地址和 NX 防火墙决定。ROS 2 使用 Fast DDS UDPv4，`ROS_DOMAIN_ID` 默认 `42`。旧命令如另行指定 host 覆盖文件，请移除对应的额外 `-f` 参数。独立开发仍使用基础配置和 `compose.dev.yaml`。
+```bash
+sudo bash scripts/deploy.sh
+sudo bash scripts/start.sh
+sudo systemctl status zkxs.service --no-pager
+sudo docker logs --tail 80 zkxs-vision-1
+```
 
-Fast DDS 从只读挂载的 `config/fastdds/profiles.xml` 在进程启动时加载配置。两个容器从同一工作树启动时共用这份文件。若从不同检出目录启动，用同一个绝对目录设置 `ZKXS_FASTDDS_CONFIG_DIR`，该目录须包含 `profiles.xml`。已有容器首次接入挂载需重建一次。之后在宿主编辑 XML，重启相关 ROS 2 进程即可，无需重建容器或镜像。
+- 容器名示例按默认项目名 `zkxs`。如预检提示镜像输入已变，按提示用 `sudo bash scripts/deploy.sh --build-images vision` 或指定的其他目标替代普通部署步骤。此命令仍执行部署流程。变更选型或部署文件后重新预检并完整部署，`--update` 读取已安装的 ENV。
+- [正式编排](../compose.deploy.yaml)挂载工作树至 `/workspace/zkxs`，使用部署用户的 UID/GID，Vision 只读挂载 `/run/zkxs-camera`，不直接映射相机 USB。[启动脚本](../run-launch.sh)加载 `install/vision/setup.bash`，按车型解析并启动 [vision/vision.launch.py](../../model/launch/track_launch/vision/vision.launch.py)。正式实例已启动时勿重复 launch。仅重载已编译的 Vision 可用 `sudo bash scripts/start.sh --reload vision`，会中断当前功能。
+- 两角色使用宿主网络，默认 `ROS_DOMAIN_ID=42`。正式部署默认 `ZKXS_DDS_MODE=mixed`，叠加 [SHM 配置](../compose.dds-shm.yaml)，使用宿主 IPC、`/dev/shm` 和 `config/fastdds/shm/profiles.xml`。`udp` 模式及单独基础 Compose 使用 `config/fastdds/profiles.xml`。自定义 `ZKXS_FASTDDS_CONFIG_DIR` 时应指向两端可见、具备相应 XML 的目录。DDS 共享内存与相机 DMA-BUF 共享是两套机制。
 
-## Vision 手动构建
+### 相机启动与待命核对
 
-在挂载了工作树的 Vision 开发容器内执行。colcon 模板默认并行构建最多 4 个包，每包最多 4 路编译。使用 `bash scripts/build-workspace.sh vision` 时，可在容器内显式设置 `COLCON_PARALLEL_WORKERS` 覆盖包并发数。
+[Track 启动策略](../../model/launch/track_launch/robot_core/config/startup.yaml)默认 `sensor_kit: auto`、`orbbec: manual`。在默认项目下，确认相机尚未运行且启动策略为手动后，在 Core 中启动相机并保持该终端运行。`auto` 已随 Core 启动，`disabled` 禁止启动。
+
+```bash
+sudo docker exec -it zkxs-robot_core-1 bash -c '
+  cd /workspace/zkxs && source /opt/ros/jazzy/setup.bash &&
+  source install/robot_core/setup.bash && exec ros2 launch track_launch orbbec.launch.py'
+```
+
+在另一终端读取状态。命令只观察端点，不发送启停或速度。
+
+```bash
+sudo docker exec zkxs-vision-1 bash -c '
+  cd /workspace/zkxs && source /opt/ros/jazzy/setup.bash &&
+  source install/vision/setup.bash && ros2 topic echo --once /vision/control/status'
+```
+
+待命时应看到 `STOPPED` 和 `available_vision_ids`。手动相机尚未出图时仍可能列出功能。名单反映配置许可，实际运行还需新鲜图像、内参、TF、有效解算和 Task 授权。
+
+## 功能许可与运动边界
+
+[车型](../../model/launch/track_launch/vision/config/capabilities.yaml)的 `vision.allowed_features` 与[平台](../../model/common/zkxs_device_launch/config/hardware.yaml)的 `compute.orin_nx.allowed_features` 当前均为 `[1, 2]`。入口取两份名单与已实现 ID 的交集，再检查彩色、外参、深度条件和[算法参数](../../model/vision/zkxs_vision_control/config/)。节点按最终有效列表复核启动命令。
+
+| ID | 默认参数与行为 | 启用条件 |
+| --- | --- | --- |
+| 1 | `tag36h11` 黑框外沿边长 0.05 m，不含白边。停车距离 0.60 m。到位且确认停稳后锁存零速，端点保持 `READY`。 | 边长大于 0 且不超过 2 m。可用四角 PnP，对正需可信法向。 |
+| 2 | QR 边长 0 表示未知，跟随距离 0.60 m。到距零速，继续观察原码。 | 边长为 0 时必须配置同格深度。已知边长大于 0 且不超过 2 m 时可用 PnP。 |
+
+- 目标距离范围为 0.25–3.0 m。任一名单为空即禁用全部。车型名单只接受 1–2147483647 的整数，未知 ID 不产生新功能。配置缺失或非法不得回退到全开放。许可和输入为只读启动参数，修改后核对两角色安装配置并重新加载。
+- 禁用相机、关闭彩色、禁用 `sensor_kit` 或关闭相机 `publish_tf` 会使列表为空。仅取消深度配准时，默认列表缩至 `[1]`，节点不订阅或等待未配置的同格深度。运行中 QR 缺少必需深度时可有解码结果，但距离无效、速度为零。
+- [控制节点](../../model/vision/zkxs_vision_control/src/vision_node.cpp)持续上报状态，仅在功能开启时订阅所选彩色输入、彩色内参和按需启用的对齐深度。停止后释放输入。Task 通过 `/vision/control/command` 互斥启停并管理授权。Vision 通过 `/vision/cmd_vel` 发布授权速度，丢标时停车并等待原目标重锁。端点仅有 `STOPPED / READY / FAILED`，不报告独立的到位业务状态。
+
+## 图像输入和预览
+
+[相机配置](../../model/launch/track_launch/robot_core/config/devices/orbbec.yaml)默认使用 YUYV 1280×720、30 Hz，VIC 转换到六槽 NV12 池。`color_input` 可选范围取相机与平台输入的交集，关池后移除 `nv12`。
+
+| 输入 | 数据路径 | 边界 |
+| --- | --- | --- |
+| `nv12` | `/camera/color/nv12/frame` 提供帧描述，`/run/zkxs-camera/nv12.sock` 传递 DMA-BUF | 开池时默认使用。标记检测读 Y 平面，通过 `/vision/results/frame` 发布只读同帧结果。 |
+| `raw` | `/camera/color/image_raw` | 关池后默认使用。 |
+| `mjpg` | `/camera/color/image_raw/compressed` | 可显式选择。与 raw 一样，不发布上述 NV12 同帧结果。 |
+
+深度取 `/camera/depth/image_raw`，内参取 `/camera/color/camera_info`。同格深度要求 Y16、与彩色同帧率、配准、帧同步、深度尺度、`COLOR` 目标和 `full_frame`。默认 HW 对齐由驱动完成网格校正，Vision 不再缩放。回退到 MJPG 采集时同时关闭 `enable_nv12_pool`，对齐改为 `SW`，保留同步和配准。
+
+[Gateway 预览](../../model/connect/zkxs_vehicle_gateway/include/zkxs_vehicle_gateway/media_profiles.hpp)受[媒体总开关](../../model/launch/track_launch/robot_core/config/function/business.yaml)控制。`rgb_hevc` 与 `recognition_hevc` 需要彩色、NV12 和 HEVC 支持。识别预览复用视频并匹配同帧结果，打开预览不启动运动。关池后两个视频档位均停用。深度 `depth_low` 和点云 `cloud_low` 分别取决于相机深度与雷达能力，按网关实际档位订阅。
+
+## 独立开发与编译
+
+[基础 Compose](compose.yaml) 使用 `nvidia` runtime、宿主网络和只读 DDS 配置，镜像默认 UID/GID 为 `1000:1000`。基础服务默认进入 Bash，不挂载源码。[开发覆盖](compose.dev.yaml)将当前仓库挂载到 `/workspace/zkxs` 并以 `sleep infinity` 等待。两者均未提供正式部署的跨容器相机套接字挂载。
+
+在独立开发机或已与正式环境分开的工作树上执行。确保 UID/GID 可写构建目录，避免与正式服务共享构建输出或在同一 ROS 域重复启动节点。脚本预检会检查独立开发实例。以下命令使用 Bash。
+
+```bash
+vision_dev() {
+  docker compose --project-directory "$PWD" --env-file docker/zkxs.env \
+    -p zkxs-dev-vision -f docker/vision/compose.yaml \
+    -f docker/vision/compose.dev.yaml "$@"
+}
+vision_dev config --quiet
+vision_dev build vision
+vision_dev up -d --no-build --pull never vision
+vision_dev exec vision bash scripts/build-workspace.sh vision
+vision_dev exec vision bash
+```
+
+已有匹配镜像时可跳过 `build vision`。镜像构建不编译挂载的 ROS 工作树。[构建脚本](../../scripts/build-workspace.sh)使用 [colcon 模板](colcon-defaults.yaml)，默认并行 4 包、每包 4 路。可用 `vision_dev exec -e COLCON_PARALLEL_WORKERS=1 -e MAKEFLAGS=-j1 -e CMAKE_BUILD_PARALLEL_LEVEL=1 vision bash scripts/build-workspace.sh vision` 降低并发。产物位于 `build/vision`、`install/vision` 和 `log/vision`。
+
+进入开发容器后，在独立 ROS 域手动检查入口。这里选用 raw 避免依赖宿主相机套接字，未提供模拟输入时只检查待命。
 
 ```bash
 cd /workspace/zkxs
 source /opt/ros/jazzy/setup.bash
-export COLCON_DEFAULTS_FILE="$PWD/docker/vision/colcon-defaults.yaml"
-export MAKEFLAGS=-j4 CMAKE_BUILD_PARALLEL_LEVEL=4
-colcon build
+source install/vision/setup.bash
+export ROS_DOMAIN_ID=84 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 launch track_launch vision.launch.py color_input:=raw
 ```
 
-## P2 标记控制
+结束 launch 并退出容器后，在原宿主 Bash 中执行 `vision_dev down`。独立 Compose 使用宿主网络，完整隔离测试请使用下节的断网环境。
 
-- 正式 Vision launch 启动 `zkxs_vision_control`，初始待命。只有选定功能后订阅彩色、对齐深度和同戳彩色内参，停止后释放订阅。Core 的 Task 负责既有启停和速度源授权，Vision 只发布既有端点状态和 `/vision/cmd_vel`。Vision 角色单独生成 `2c44995` 的 `VisionCommand` 与 `VisionEndpoint`，构建范围不包含 Nav2 或 MOLA。
-- 两角色共用车辆 ID 和车型。车型 vision/config/capabilities.yaml 决定允许的功能。通用包 model/vision/zkxs_vision_control/config/ 中的 apriltag.yaml 与 qr.yaml 维护米制边长和距离，空名单不开放功能。
-- AprilTag 到位且确认停稳后锁存零速，既有端点仍报告 `READY`。QR 到距零速并持续观察同一内容。两项均在 Vision 内完成锁定、丢标停车和原目标重锁。跟踪细分状态与识别内容留在 Vision 内。
+### 本地隔离复核
 
-本机隔离验证用 `ros:jazzy-ros-base-noble`。安装 `libopencv-dev libapriltag-dev libzxing-dev ros-jazzy-cv-bridge ros-jazzy-tf2-ros ros-jazzy-ament-cmake-gtest`。源码从同一工作树只读挂载到 `/src`，在空的可写目录执行以下命令。
+Vision 从 [interfaces](interfaces/zkxs_task_executor/CMakeLists.txt)生成与当前 Core 配套的 `VisionCommand` 和 `VisionEndpoint`，不构建完整 Task、Nav2 或 MOLA。保留完整仓库布局，包括 `scripts/vehicle_config.py`、`model/common/zkxs_device_launch` 及其硬件表。不要混用不同版本的接口或在同一终端叠加两个角色的安装环境。
+
+在单独的 Jazzy Noble 容器中运行，禁用外部网络、使用私有 IPC，不接入生产设备或控制域。使用空构建目录的可写源码副本，从仓库根目录执行。除 Jazzy 构建工具、PyYAML 和 [Dockerfile](Dockerfile) 中的 OpenCV、AprilTag、ZXing、cv_bridge、tf2 等依赖外，C++ 测试还需 `ros-jazzy-ament-cmake-gtest`。
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-export COLCON_DEFAULTS_FILE=/src/docker/vision/colcon-defaults.yaml
-export MAKEFLAGS=-j4 CMAKE_BUILD_PARALLEL_LEVEL=4
-colcon build --base-paths /src/model/vision /src/model/launch \
-  /src/model/common/zkxs_nv12_frame /src/model/common/zkxs_device_launch \
-  /src/model/control/zkxs_velocity_arbiter /src/docker/vision/interfaces \
-  --cmake-args -DBUILD_TESTING=ON
+export ZKXS_VEHICLE_TYPE=track ROS_DOMAIN_ID=84 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export COLCON_DEFAULTS_FILE="$PWD/docker/vision/colcon-defaults.yaml"
+export CMAKE_BUILD_PARALLEL_LEVEL=3
+colcon build --parallel-workers 2
+source install/vision/setup.bash
+python3 -B model/vision/zkxs_vision_control/test/vision_capabilities.py
+```
+
+如需另跑 C++ 测试，从同一断网容器的仓库根目录另开 Bash 执行。
+
+```bash
+source /opt/ros/jazzy/setup.bash
+export ZKXS_VEHICLE_TYPE=track ROS_DOMAIN_ID=84 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export COLCON_DEFAULTS_FILE="$PWD/docker/vision/colcon-defaults.yaml" CMAKE_BUILD_PARALLEL_LEVEL=3
+colcon build --parallel-workers 2 --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+source install/vision/setup.bash
 ctest --test-dir build/vision/zkxs_vision_control --output-on-failure
 ```
 
-ROS 隔离脚本接受两个安装环境。Core 对照组在单独前缀编译原 `2c44995` 的 `zkxs_task_executor`、`zkxs_velocity_arbiter` 和构建依赖 `mola_msgs`、`zkxs_mola_grid`。从 Jazzy 软件源安装 `ros-jazzy-nav2-msgs ros-jazzy-map-msgs ros-jazzy-mrpt-msgs ros-jazzy-yaml-cpp-vendor`，另安装 `nlohmann-json3-dev libyaml-cpp-dev libssl-dev`。以这四个源码包为唯一扫描范围，执行 `colcon build --packages-up-to zkxs_task_executor --cmake-args -DBUILD_TESTING=OFF`。
-
-脚本用模拟租约、底盘反馈和合成 RGB-D 驱动实际 Task、仲裁器和正式 Vision 入口。只在专用容器或隔离 ROS 域中运行。两个角色在各自的进程中加载安装环境。
+[ROS 整链夹具](../../model/vision/zkxs_vision_control/test/run_ros_isolation.sh)另需相同版本的完整 Core 安装和运行依赖。仅在独立环境中，从未加载任一角色的新 Bash 传入两个可读安装前缀。默认使用合成 RGB-D 与模拟底盘反馈，不能用于实车控制域。以下假设两个角色均按仓库模板构建。
 
 ```bash
-bash /src/model/vision/zkxs_vision_control/test/run_ros_isolation.sh \
-  "$PWD/install/vision/setup.bash" /path/to/core/install/setup.bash
+bash model/vision/zkxs_vision_control/test/run_ros_isolation.sh \
+  "$PWD/install/vision/setup.bash" "$PWD/install/robot_core/setup.bash"
 ```
 
-## 目标机源检查
+## 运行库与历史验证
 
-联合部署时，`sudo bash scripts/deploy.sh --check` 检查本地基础镜像或远端 ARM64 清单。Docker Hub 不可达时，正式构建会按预检结果使用能访问的 DaoCloud 固定摘要。也可在 `docker/zkxs.env` 指定基础镜像。下列 `export` 用于独立 Compose 构建。
+[镜像](Dockerfile)从 NVIDIA Jetson 仓库按 [SHA-256 清单](jetson-runtime.sha256)下载并校验 CUDA 12.6、TensorRT 10.3、ONNX parser 和 cuDLA 等依赖。C++ 编译按需使用 `-I"$CUDA_HOME/targets/aarch64-linux/include"`、`-L"$CUDA_HOME/targets/aarch64-linux/lib"` 和 `-lnvinfer -lnvinfer_plugin -lnvonnxparser -lcudart`。Jetson R36.4 对应 TensorRT Python 包依赖 Python 3.10，容器内 Noble 使用 Python 3.12，因此采用 C++ 运行库。镜像不含已验证的推理模型。
+
+**P0-16 本地审核（2026-12-20）。** 基于 `future/robot_core@34f92d6` 加本地改动，Vision 构建 7 包，断网容器实际 ROS 节点通过 29 项能力与拒绝路径检查。覆盖平台名单、禁用相机、无同格深度、已知 QR 边长、非法参数及只读限制。原 App 未修改。该轮未部署 NX，未做正式 Gateway、硬件编码、传感器与安装版 App 联验。装车后仍需检查手动相机启动、端点名单、预览订阅与重连快照。
+
+**早期隔离验证。** 历史 Task 对照使用 `2c44995` 和合成输入。该版本号只描述当时的验证环境。
+
+### 历史镜像源检查
+
+[部署脚本](../../scripts/deploy.sh)在需要构建镜像时通过[镜像源解析](../../scripts/resolve_docker_sources.py)检查基础镜像。正式部署按现场预检结果选择镜像源。以下摘要为当时独立构建记录，不能保证当前镜像站可达。
 
 NX 的 Docker Hub 直连失败时，已从 DaoCloud 核对以下两个索引摘要并完整拉取对应的 ARM64 基础镜像。Ubuntu Noble ARM64、ROS Noble 和 Jetson r36.4 软件源可访问。cuBLAS 大包通过 1 MiB HTTP Range 探测。锁定包的版本和 SHA-256 在目标机与 NVIDIA 索引核对，实际构建按清单执行完整下载和校验。
 
@@ -69,32 +168,6 @@ export ROS_BASE_IMAGE=docker.m.daocloud.io/library/ros:jazzy-ros-base-noble@sha2
 export UBUNTU_BASE_IMAGE=docker.m.daocloud.io/library/ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
 ```
 
-## Jetson 开发容器
-
-以下独立等待容器供首次构建使用。联合部署的日常常驻由 [main 的双容器 systemd 单元](https://github.com/Hr-Senerity/zkxs/blob/main/README.md#jetson-双容器部署)统一管理。使用同一工作树切换启动方式时，先停止独立实例。
-
-在 NX 以开发用户将 `dev/vision` 独立检出到 `/home/nvidia/zkxs-dev/vision`。工作树需可由容器的 UID/GID `1000:1000` 写入。开发覆盖保留基础配置的 GPU、DDS 和 host 网络，挂载此工作树到 `/workspace/zkxs`，并以等待进程常驻。以下命令复用已有本地镜像。
-
-```bash
-cd /home/nvidia/zkxs-dev/vision
-docker compose --project-directory "$PWD" -p zkxs-dev-vision \
-  -f docker/vision/compose.yaml -f docker/vision/compose.dev.yaml \
-  up -d --no-build --pull never vision
-```
-
-开发实例为 `zkxs-dev-vision-vision-1`。容器启动目录包含 `model/`，`COLCON_DEFAULTS_FILE` 指向本分支的 `docker/vision/colcon-defaults.yaml`。视觉应用通过 ROS 2 订阅图像，不在此分支引入相机驱动源码。
-
-## 与 robot_core 合用
-
-两个分支的文件都进入同一工作树后，从仓库根目录执行。两个服务均默认使用宿主网络，联调时使用相同的 ROS 域。
-
-```bash
-docker compose --project-directory . -p zkxs \
-  -f docker/robot_core/compose.yaml -f docker/vision/compose.yaml config --quiet
-docker compose --project-directory . -p zkxs \
-  -f docker/robot_core/compose.yaml -f docker/vision/compose.yaml build
-```
-
-## NX 运行验证
+### 历史 NX 运行验证
 
 在 L4T 36.4.3、Docker 27.5.1、Compose 2.32.4、NVIDIA Container Toolkit 1.20.2 的 NX 上原生构建了 `linux/arm64` 镜像，16 个 NVIDIA 软件包均通过完整 SHA-256 校验。容器以非 root 用户运行，ROS 2 Jazzy、`cv_bridge`、`image_transport`、`vision_msgs` 和 Python 3.12 的 `CvBridge` 导入通过。一次性 C++ 检查成功编译链接 CUDA、TensorRT、插件及 ONNX parser，识别 1 个 GPU，完成 CUDA 分配、清零和同步，并创建 TensorRT 10.3.0 Runtime。未加载模型，未测模型推理或相机取流。
