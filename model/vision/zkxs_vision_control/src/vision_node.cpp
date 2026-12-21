@@ -95,7 +95,8 @@ VisionNode::VisionNode(nv::Backend backend)
   if (enabled(Feature::april_tag, tag_side_, tag_distance_) && tag_side_ > 0) {
     ids_.push_back(static_cast<uint32_t>(Feature::april_tag));
   }
-  if (enabled(Feature::qr, qr_side_, qr_distance_)) {
+  const bool aligned = declare_parameter("use_aligned_depth", true, startup_only());
+  if (enabled(Feature::qr, qr_side_, qr_distance_) && (aligned || qr_side_ > 0)) {
     ids_.push_back(static_cast<uint32_t>(Feature::qr));
   }
   const auto reliable = rclcpp::QoS(1).reliable().durability_volatile();
@@ -173,13 +174,15 @@ void VisionNode::start_camera()
         }
       });
   }
-  depth_sub_ = create_subscription<Image>(
-    "/camera/depth/image_raw", sensor_qos, [this](Image::ConstSharedPtr value) {
-      depth_.push_back(std::move(value));
-      if (depth_.size() > 5) {
-        depth_.pop_front();
-      }
-    });
+  if (get_parameter("use_aligned_depth").as_bool()) {
+    depth_sub_ = create_subscription<Image>(
+      "/camera/depth/image_raw", sensor_qos, [this](Image::ConstSharedPtr value) {
+        depth_.push_back(std::move(value));
+        if (depth_.size() > 5) {
+          depth_.pop_front();
+        }
+      });
+  }
   info_sub_ = create_subscription<Info>(
     "/camera/color/camera_info", sensor_qos, [this](Info::ConstSharedPtr value) {
       info_.push_back(std::move(value));
@@ -342,7 +345,7 @@ void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
       matched = candidate;
     }
   }
-  if (minimum != 0 && now_steady - color_received_ < 20ms) {
+  if (depth_sub_ && minimum != 0 && now_steady - color_received_ < 20ms) {
     return;
   }
   geometry_msgs::msg::TransformStamped transform;
