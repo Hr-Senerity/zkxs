@@ -13,7 +13,6 @@ services:
     stop_signal: SIGINT
     stop_grace_period: 25s
     environment:
-      ZKXS_VEHICLE_TYPE: "${ZKXS_VEHICLE_TYPE-track}"
       ZKXS_DDS_MODE: "${ZKXS_DDS_MODE:-mixed}"
       COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/robot_core/colcon-defaults.yaml
       ZKXS_DEPLOY_USER: "${ZKXS_DEPLOY_USER:-nvidia}"
@@ -59,7 +58,6 @@ services:
     stop_signal: SIGINT
     stop_grace_period: 25s
     environment:
-      ZKXS_VEHICLE_TYPE: "${ZKXS_VEHICLE_TYPE-track}"
       ZKXS_DDS_MODE: "${ZKXS_DDS_MODE:-mixed}"
       COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/vision/colcon-defaults.yaml
     volumes:

@@ -1,0 +1,39 @@
+# Only implemented adapters. Model IDs select complete profiles, never executable paths from ENV.
+profiles:
+  track_d6:
+    defaults: {lidar: rs_airy, imu: rs_airy, camera: orbbec_gemini_345lg, compute: orin_nx}
+    drive: {package: track_sdk, launch: track_sdk.launch.py, config: track_sdk.yaml, model_code: 0x5A4B00D6}
+    mounts: {package: track_sensor_kit, launch: track_sensor_kit.launch.py, urdf: track_sensor_kit.urdf}
+    compatible: {lidar: [rs_airy], imu: [rs_airy], camera: [orbbec_gemini_345lg], compute: [orin_nx]}
+lidar:
+  rs_airy:
+    package: rslidar_sdk
+    node: rslidar_sdk
+    plugin: robosense::lidar::RslidarSdkComponent
+    config: airy.yaml
+    network: airy_ipv4
+    diagnostic_id: airy_lidar
+    frame: rslidar
+    raw: /rslidar_points
+    filtered: /rslidar_points_filtered
+imu:
+  rs_airy:
+    integrated_in: rs_airy
+    adapter: airy_imu_adapter_buffered
+    raw: /rslidar_imu_data
+    corrected: /rslidar_imu_data_corrected
+camera:
+  orbbec_gemini_345lg:
+    package: orbbec_drive
+    launch: orbbec_drive.launch.py
+    config: orbbec.yaml
+    node: /camera/camera
+    frame: camera_link
+    formats: [YUYV, MJPG]
+    inputs: [raw, mjpg, nv12]
+compute:
+  orin_nx:
+    backend: jetson_r36
+    inputs: [raw, mjpg, nv12]
+    hevc: true
+    allowed_features: [1, 2]

@@ -14,6 +14,11 @@ services:
     security_opt: [no-new-privileges:true]
     network_mode: host
     environment:
+      ZKXS_VEHICLE_TYPE: "${ZKXS_VEHICLE_TYPE-track}"
+      ZKXS_LIDAR_MODEL: "${ZKXS_LIDAR_MODEL-rs_airy}"
+      ZKXS_IMU_MODEL: "${ZKXS_IMU_MODEL-rs_airy}"
+      ZKXS_CAMERA_MODEL: "${ZKXS_CAMERA_MODEL-orbbec_gemini_345lg}"
+      ZKXS_COMPUTE_MODEL: "${ZKXS_COMPUTE_MODEL-orin_nx}"
       MAKEFLAGS: "-j4"
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
       ZKXS_VEHICLE_ID: "${ZKXS_VEHICLE_ID:-zkxs-001}"

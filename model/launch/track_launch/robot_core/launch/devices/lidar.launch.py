@@ -2,7 +2,7 @@ from ament_index_python.packages import get_package_share_path
 from rclpy.clock import Clock, ClockType
 from rclpy.qos import qos_profile_sensor_data
 from std_msgs.msg import String
-from zkxs_device_launch import enabled, Owner
+from zkxs_device_launch import enabled, Owner, hardware
 from time import monotonic
 
 from composition_interfaces.srv import ListNodes, LoadNode
@@ -26,9 +26,10 @@ def generate_launch_description():
     enabled(core / 'config/startup.yaml', 'lidar')
     config = core / 'config/function/date_adapter.yaml'
     params_file = str(config)
-    driver_config = ParameterValue(str(core / 'config/devices/airy.yaml'), value_type=str)
+    selected = hardware(core.parent)['lidar']
+    driver_config = ParameterValue(str(core / 'config/devices' / selected['config']), value_type=str)
     intra_process = [{'use_intra_process_comms': True}]
-    raw_topic = '/rslidar_points'
+    raw_topic = selected['raw']
 
     owner = None
     loaded = False
@@ -88,9 +89,9 @@ def generate_launch_description():
                 extra_arguments=intra_process,
             ),
             ComposableNode(
-                package='rslidar_sdk',
-                plugin='robosense::lidar::RslidarSdkComponent',
-                name='rslidar_sdk',
+                package=selected['package'],
+                plugin=selected['plugin'],
+                name=selected['node'],
                 parameters=[{
                     'config_path': driver_config,
                     'point_cloud_topic': raw_topic,
@@ -139,7 +140,7 @@ def generate_launch_description():
                     if not result.success:
                         return fail(f'{container_name}: {result.error_message}')
                     index += 1
-                elif {'/pointcloud_filter', '/rslidar_sdk'}.issubset(result.full_node_names):
+                elif {'/pointcloud_filter', '/' + selected['node']}.issubset(result.full_node_names):
                     loaded = True
                     return []
             loading = index < len(components)

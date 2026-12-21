@@ -6,7 +6,7 @@ import sys
 import unittest
 from uuid import uuid4
 
-SUPPORT = Path(__file__).resolve().parents[2] / 'model/drivers/zkxs_device_launch'
+SUPPORT = Path(__file__).resolve().parents[2] / 'model/common/zkxs_device_launch'
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'deployment uses Linux flock and procfs')
