@@ -50,6 +50,17 @@ if [[ "$role" == robot_core ]]; then
         options+=(--cmake-clean-cache)
     fi
 fi
+# A moved source directory leaves the old path in this package's Makefile.
+# Reconfigure only the launch helper, without invalidating the MOLA build.
+launch_build="$PWD/build/$role/zkxs_device_launch"
+cache="$launch_build/CMakeCache.txt"
+if [[ -f "$cache" ]] && grep -Fxq "CMAKE_HOME_DIRECTORY:INTERNAL=$PWD/model/drivers/zkxs_device_launch" "$cache"; then
+    if [[ -L "$cache" || "$(realpath "$launch_build")" != "$launch_build" ]]; then
+        echo "Refusing symlink in launch helper build path: $cache" >&2
+        exit 2
+    fi
+    unlink "$cache"
+fi
 colcon build "${options[@]}"
 if [[ "$role" == robot_core ]]; then
     install="$PWD/install/robot_core"

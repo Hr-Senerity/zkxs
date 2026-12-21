@@ -104,14 +104,41 @@ def main():
             (index / pkg).touch()
             shutil.copytree(Path(get_package_share_directory(pkg)) / folder,
                             root / "share" / pkg / folder)
-        (root / "share/track_launch/robot_core").symlink_to(
-            Path(get_package_share_directory("track_launch")) / "robot_core")
+        track = Path(get_package_share_directory("track_launch"))
+        shadow = root / "share/track_launch"
+        shutil.copytree(track / "robot_core", shadow / "robot_core")
+        for asset in ("package.xml", "vehicle_config.py"):
+            shutil.copyfile(track / asset, shadow / asset)
+        (index / "zkxs_device_launch").touch()
+        device = "zkxs_device_launch"
+        shutil.copytree(Path(get_package_share_directory(device)) / "config", root / "share" / device / "config")
+        table = root / "share" / device / "config/hardware.yaml"
         (root / "lib").symlink_to(Path(get_package_prefix("zkxs_vision_control")) / "lib")
         os.environ["AMENT_PREFIX_PATH"] = tmp + ":" + os.environ["AMENT_PREFIX_PATH"]
         prefix = "vision:\n  allowed_features: "
         both = prefix + "[1, 2]"
         verify(root, "installed", None, [1, 2])
         verify(root, "both", both, [1, 2])
+        catalog = yaml.safe_load(table.read_text())
+        for features in ([1], [2], []):
+            catalog["compute"]["orin_nx"]["allowed_features"] = features
+            table.write_text(yaml.safe_dump(catalog))
+            verify(root, f"compute-{features}", both, features)
+        catalog["compute"]["orin_nx"]["allowed_features"] = [1, 2]
+        table.write_text(yaml.safe_dump(catalog))
+        startup = shadow / "robot_core/config/startup.yaml"
+        original = startup.read_text()
+        devices = yaml.safe_load(original)
+        devices["devices"]["orbbec"]["startup"] = "disabled"
+        startup.write_text(yaml.safe_dump(devices))
+        verify(root, "camera-disabled", both, [])
+        startup.write_text(original)
+        camera = shadow / "robot_core/config/devices/orbbec.yaml"
+        original = camera.read_text()
+        camera.write_text(original.replace("depth_registration: true", "depth_registration: false"))
+        verify(root, "no-registered-depth", both, [1])
+        verify(root, "known-size-qr", both, [1, 2], qr="0.05")
+        camera.write_text(original)
         verify(root, "qr", prefix + "[2]", [2])
         verify(root, "empty", prefix + "[]", [])
         verify(root, "unknown", prefix + "[2, 99]", [2])
