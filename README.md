@@ -1,24 +1,23 @@
 # zkxs
 
-履带机器人 V2 的开发仓库，覆盖 ROS 2 Jazzy 车载软件、STM32 底盘固件和联调配置。
+履带机器人 V2 车端仓库，包含 ROS 2 Jazzy 的 Core、Vision 和 Jetson 部署工具。STM32 固件由底盘团队单独交付，部署前核对串口协议和车型。
 
 ```text
 zkxs/
 ├─ scripts/         Jetson 部署、启停和车辆连接入口
 ├─ docker/          镜像、Compose、systemd 和宿主 USB 配置
 ├─ config/fastdds/  共享 DDS 配置
-├─ docs/            架构、接口与联调记录
 └─ model/
    ├─ drivers/       设备驱动
    ├─ common/        公共类型与工具
    ├─ control/       底盘控制
    ├─ localization/ 定位
-   ├─ perception/   感知
+   ├─ connect/       车端网关、Task 和配对工具
+   ├─ vehicle/       传感器安装外参
+   ├─ utils/         点云和 IMU 处理
+   ├─ vision/        视觉算法与控制
    ├─ planning/      规划
-   ├─ launch/        启动编排
-   ├─ app/           应用入口
-   ├─ version/       版本记录
-   └─ ai-model/      AI 模型及其说明
+   └─ launch/        启动编排
 ```
 
 `main` 为集成和双容器部署分支。单独开发或部署某个角色时，按 [dev/robot_core 的说明](https://github.com/Hr-Senerity/zkxs/blob/dev/robot_core/README.md) 或 [dev/vision 的说明](https://github.com/Hr-Senerity/zkxs/blob/dev/vision/README.md) 操作。
@@ -27,14 +26,14 @@ zkxs/
 
 ## ROS 2 开发构建
 
-每个容器的开发构建模板放在自己的 Docker 配置目录。构建 `robot_core` 前先初始化 [Orbbec 源码子模块](docker/robot_core/README.md)。在各自的开发容器中，从仓库根目录运行相应命令：
+Orbbec 和 MOLA 源码随仓库检出。Core 开发构建前，在宿主机仓库根目录执行 `git submodule update --init --recursive -- model/planning/navigation2`。正式部署脚本自动完成这一步。在各自已挂载源码的开发容器里，从 `/workspace/zkxs` 运行对应的一条命令。
 
 ```bash
-COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build
-COLCON_DEFAULTS_FILE="$PWD/docker/vision/colcon-defaults.yaml" colcon build
+bash scripts/build-workspace.sh robot_core
+bash scripts/build-workspace.sh vision
 ```
 
-两套模板都从 `model/` 发现 ROS 包。`robot_core` 选择 `track_launch`、本车设备包及 Nav2 实车依赖闭包，`vision` 仅选择 `track_launch`。两套构建目录分别位于 `build/`、`install/` 和 `log/` 下。启动资源分别在 `track_launch/robot_core/` 和 `track_launch/vision/`。
+Core 和 Vision 分别使用 `docker/<角色>/colcon-defaults.yaml`，各自写入 `build/<角色>`、`install/<角色>` 和 `log/<角色>`。Core 包含驱动、定位、导航、网关、Task 和仲裁器。Vision 构建视觉节点、共享帧和所需接口。两者通过 `zkxs_vehicle_selection` 选择同一个车型包。
 
 ## Jetson 双容器部署
 
@@ -57,13 +56,24 @@ ip -br -4 addr show up
 sudo ss -ltn
 ```
 
-预检显示配置文件和将采用的用户、车号、网关地址与端口，并检查 Jetson 平台、容器运行时、磁盘、端口和子模块状态。缺失或未对齐的子模块由正式部署准备。R36／Ubuntu 22.04 是已验证的宿主基线。使用自动发现时，宿主需要 Avahi 和 Python D-Bus 模块。
+预检显示配置文件和将采用的用户、车号、网关地址与端口，并检查 Jetson 平台、容器运行时、磁盘、端口和子模块状态。缺失或未对齐的子模块由正式部署准备。R36／Ubuntu 22.04 是已验证的宿主基线。使用自动发现时，宿主需要 Avahi 和 Python D-Bus 模块。 宿主机还需 `python3-yaml`，网关首次编译需能访问 Cargo 锁定的依赖或已配置的离线源。
 
 ### 配置单局域网
 
 Windows App 和 Jetson 接入同一局域网即可。部署脚本将自身所在的 Git 检出根目录设为 `ZKXS_WORKTREE`，Core 和 Vision 共用这份源码，各自使用本角色的 `colcon-defaults.yaml`、`build`、`install` 和 `log` 子目录。
 
 用户可编辑的配置在 [docker/zkxs.env](docker/zkxs.env)。默认用户为 `nvidia`，车号为 `zkxs-001`，网关自动选址，HTTPS 端口为 `8443`。部署用户不同或部署多辆车时，分别填写实际用户和唯一车号。正式部署会生成 `/etc/zkxs/robot-core.env` 供宿主服务读取。
+
+默认车型为 `ZKXS_VEHICLE_TYPE=track`。启动策略、节点参数及许可分开维护，详见 [Track 入口](model/launch/track_launch/README.md)。打开 `docker/zkxs.env` 时，请以所检出的版本为准。
+
+| 配置位置 | 用途 |
+| --- | --- |
+| [startup.yaml](model/launch/track_launch/robot_core/config/startup.yaml) | 默认仅 Sensor Kit 自动启动。底盘、雷达、相机手动启动。 |
+| [devices](model/launch/track_launch/robot_core/config/devices) | 核对串口、Airy 网络、相机序列号和对齐方式。雷达专用网口通过 `ZKXS_AIRY_HOST_INTERFACE` 指定，留空保持现有网络。 |
+| [business.yaml](model/launch/track_launch/robot_core/config/function/business.yaml) | 配置 Gateway、Task、仲裁器及共用开关。 |
+| [capabilities.yaml](model/launch/track_launch/vision/config/capabilities.yaml) | 设置车型允许的视觉 ID。App 以网关实际返回的可用列表为准。 |
+
+若当前检出包含 `model/common/zkxs_device_launch/config/hardware.yaml`，还应核对两个角色的 `ZKXS_LIDAR_MODEL`、`ZKXS_IMU_MODEL`、`ZKXS_CAMERA_MODEL`、`ZKXS_COMPUTE_MODEL`。Track 默认是 `rs_airy`、`rs_airy`、`orbbec_gemini_345lg`、`orin_nx`。这一版同时检查主控视觉许可和相机输入。缺少该硬件表的版本只按自身车型配置部署。
 
 默认 `auto` 同时监听本机回环和符合条件的物理有线／无线接口 IPv4。可用 `ZKXS_GATEWAY_INTERFACES` 限定接口。运行中网关随接口地址变化更新监听，发现服务按实际可用地址公告或撤回。需要固定监听时，可把 `ZKXS_GATEWAY_ADDRESSES` 改成逗号分隔的实际宿主 IPv4。`127.0.0.1` 只用于 Jetson 本机验证。修改配置后，停稳并释放租约，再运行 `deploy.sh` 和 `start.sh` 应用配置。保留原车号和身份目录可沿用原配对。
 
@@ -87,16 +97,16 @@ sudo bash scripts/deploy.sh && sudo bash scripts/start.sh
 
 已有旧 core 镜像需要迁移，或 core 镜像定义有改动时，用 `sudo bash scripts/deploy.sh --build-images robot_core` 替代默认安装命令。只构建 vision 用 `--build-images vision`，两者都构建用 `--build-images all`。
 
-仅更新业务源码时，先更新当前检出，再运行以下命令。`--update` 同步该版本固定的子模块并沿用已安装的配置。
+维护前先停稳车辆、结束任务并释放租约。修改 ENV、Compose、宿主脚本或首次迁移硬件选型时，请完整部署。仅业务源码变化且两个容器均在使用同一检出及对应镜像时，才使用以下命令。`--update` 沿用已安装的环境。
 
 ```bash
-sudo bash scripts/deploy.sh --update
+sudo bash scripts/deploy.sh --update &&
 sudo bash scripts/start.sh --reload all
 ```
 
 部署脚本从 Jetson 宿主机运行，准备阶段保存旧配置和镜像回退标签到 `/var/backups/zkxs/`，由容器构建各自工作区。仅更新复用运行容器。常规 `start.sh` 重复调用保持同一批进程，源码更新后显式 `--reload` 才重启选定服务。运行入口仍由 `zkxs.service` 管理开机自启。回退时按备份的 `images.txt` 恢复旧镜像标签，恢复 `runtime.tar` 中的配置，使用旧源码及对应构建产物再启动。
 
-日常启停用 `sudo systemctl start zkxs.service` 和 `sudo systemctl stop zkxs.service`。单元依赖 Docker 和现有 USB 投影服务，启动先 core 后 vision，停止顺序相反。两个容器各自由前台 `ros2 launch` 保持待命，设备和功能通过独立入口手动启动。Docker 对非零退出最多重启三次。用 `journalctl -b -u zkxs.service`、`docker inspect` 和 `docker logs` 检查单元、容器重启计数和 launch 状态。两服务继续共享宿主网络和 Fast DDS 配置。 [独立启动命令](model/launch/track_launch/README.md)
+日常启停用 `sudo systemctl start zkxs.service` 和 `sudo systemctl stop zkxs.service`。单元依赖 Docker 和现有 USB 投影服务，启动先 core 后 vision，停止顺序相反。正式部署有身份时，Core 启动网关、Task、速度仲裁器和自动设备，Vision 节点常驻待命。手动设备需另起车型入口。MOLA、二维栅格和 Nav2 由 Task 按需启动，不要重复拉起。Docker 对非零退出最多重启三次。用 `journalctl -b -u zkxs.service`、`docker inspect` 和 `docker logs` 检查单元、容器重启计数和 launch 状态。两服务继续共享宿主网络和 Fast DDS 配置。 [独立启动命令](model/launch/track_launch/README.md)
 
 ### 启动后连接 App
 
@@ -113,9 +123,8 @@ sudo bash scripts/start.sh --reload all
 | Orin NX 安装、更新和构建镜像 | 宿主从 core 检出运行 [scripts/deploy.sh](scripts/deploy.sh)。`--check` 调用 [preflight_deploy.py](scripts/preflight_deploy.py) 做共用预检。安装准备运行文件及 systemd 单元，并在对应容器中调用 [build-workspace.sh](scripts/build-workspace.sh) 构建各自安装目录。 |
 | 日常启停与配对 | [scripts/start.sh](scripts/start.sh) 启动 [zkxs.service](docker/zkxs.service) 并对齐 Compose，`--reload` 显式重启选定角色。停机用 `systemctl stop zkxs.service`。桌面「车辆连接管理」或已安装的 [connect.sh](scripts/connect.sh) 访问 [connect_identity.py](scripts/connect_identity.py)，使用部署用户的本车身份与授权库。 |
 | 内部运行链 | `zkxs.service` 调用已安装的 [docker/deploy.sh](docker/deploy.sh)，合并两个角色的 `compose.yaml` 和 [compose.deploy.yaml](docker/compose.deploy.yaml)。容器内 [run-launch.sh](docker/run-launch.sh) 加载 Jazzy 和本角色安装目录，再启动 `track_launch`。发现及 NX 指标分别由 [zkxs-discovery.service](docker/zkxs-discovery.service) 和 [zkxs-nx-resources.service](docker/zkxs-nx-resources.service) 管理。 |
-| 平时开发与原生依赖 | 各角色目录的 `Dockerfile`、`compose.dev.yaml` 和 `colcon-defaults.yaml` 用于构建、开发容器和分角色 colcon。core 部署构建还调用 [build-mola.sh](docker/robot_core/build-mola.sh)，读取同目录的锁文件和补丁。vision Dockerfile 读取 `jetson-runtime.sha256` 校验 NVIDIA 运行库。 [Core 开发](docker/robot_core/README.md#jetson-开发容器) · [Vision 开发](docker/vision/README.md) |
-| 宿主设备设置 | 联合部署安装 USB 投影服务和通用 USB 总线授权规则。需要固定底盘设备路径时填 `ROBOT_STM32_BY_ID`，需要从多台相机中选择一台时填 `ROBOT_ORBBEC_SERIAL`。 [设备范围与权限](docker/robot_core/README.md#usb-设备) |
-| 兼容与历史入口 | `docker/deploy.sh install` 和 `--build` 是旧命令转发。两个 `compose.host.yaml` 保留给旧命令，默认 Compose 已使用 host 网络。旧单容器 `zkxs-robot-core.service` 与联合 `zkxs.service` 互斥。 [旧单容器路径](docker/robot_core/README.md#旧单容器部署参考) |
+| 开发与编译 | 使用各角色的 Dockerfile、Compose 开发覆盖与 colcon 模板。MOLA 随 Core 一次编译。[Core 开发](docker/robot_core/README.md#jetson-开发容器) · [Vision 开发](docker/vision/README.md) |
+| 宿主设备设置 | 联合部署安装 USB 投影服务和设备授权规则。在 `devices/track_sdk.yaml` 设置 `serial_device`，在 `devices/orbbec.yaml` 设置 `serial_number`。[设备范围与权限](docker/robot_core/README.md#usb-设备) |
 
 ## 分支合并
 
