@@ -2,7 +2,9 @@
 #include "zkxs_vehicle_gateway/hevc_preview.hpp"
 #endif
 #include "zkxs_vehicle_gateway/media.hpp"
-#include "zkxs_vehicle_gateway/depth_rvl.hpp"
+#include "zkxs_vehicle_gateway/media_profiles.hpp"
+
+#include <stdexcept>
 
 #include <algorithm>
 #include <array>
@@ -43,8 +45,6 @@ Json header(const Header & value)
   return {{"stamp", {{"sec", value.stamp.sec}, {"nanosec", value.stamp.nanosec}, {"clock", "ros"}}},
     {"frame_id", value.frame_id}};
 }
-
-constexpr std::array<std::size_t,3> bytes{0,depth_rvl_limit,25600};
 
 cv::Mat depth_pixels(const Img & input)
 {
@@ -90,7 +90,7 @@ std::shared_ptr<VehicleMedia::Frame> encode_depth(const Img & input)
   }
   if (!pixels.isContinuous()) {return {};}
   auto encoded = encode_depth_rvl({pixels.ptr<std::uint16_t>(), pixels.total()});
-  if (encoded.empty() || encoded.size() > bytes[1]) {
+  if (encoded.empty() || encoded.size() > depth_rvl_limit) {
     return {};
   }
   auto out = std::make_shared<VehicleMedia::Frame>();
@@ -105,21 +105,29 @@ std::shared_ptr<VehicleMedia::Frame> encode_depth(const Img & input)
 
 struct VehicleMedia::Impl
 {
+#ifdef ZKXS_HEVC
+  static constexpr bool hevc_built = true;
+#else
+  static constexpr bool hevc_built = false;
+#endif
   Impl(RosAdapter & node) : ros(node),
-    enabled(node.declare_parameter("enable_media_preview", false)),
+    profiles(MediaProfiles::from_parameters([&node](const char * key, bool fallback) {
+        return node.declare_parameter(key, fallback);
+      }, hevc_built)),
     depth_name(node.declare_parameter("depth_preview_topic", std::string("/camera/depth/image_raw")))
   {
-    if (!enabled) {
-      return;
-    }
 #ifdef ZKXS_HEVC
-    if (node.declare_parameter("enable_nv12_preview", true)) {
+    if (profiles.video) {
       video = std::make_unique<HevcPreview>(node);
     }
 #endif
-    tf = std::make_shared<tf2_ros::Buffer>(ros.get_clock());
-    listener = std::make_unique<tf2_ros::TransformListener>(*tf, ros.shared_from_this(), false);
-    worker = std::jthread([this](std::stop_token token) {run(token);});
+    if (profiles.cloud) {
+      tf = std::make_shared<tf2_ros::Buffer>(ros.get_clock());
+      listener = std::make_unique<tf2_ros::TransformListener>(*tf, ros.shared_from_this(), false);
+    }
+    if (profiles.depth || profiles.cloud) {
+      worker = std::jthread([this](std::stop_token token) {run(token);});
+    }
   }
 
   ~Impl()
@@ -188,7 +196,7 @@ struct VehicleMedia::Impl
     }
     std::string packed(ZSTD_compressBound(triples.size()),'\0');
     const auto size = ZSTD_compress(packed.data(),packed.size(),triples.data(),triples.size(),1);
-    if (ZSTD_isError(size) || size > bytes[2]) {
+    if (ZSTD_isError(size) || size > cloud_preview_limit) {
       return {};
     }
     packed.resize(size);
@@ -271,7 +279,7 @@ struct VehicleMedia::Impl
   }
 
   RosAdapter & ros;
-  const bool enabled;
+  const MediaProfiles profiles;
   const std::string depth_name;
 #ifdef ZKXS_HEVC
   std::unique_ptr<HevcPreview> video;
@@ -293,34 +301,17 @@ VehicleMedia::VehicleMedia(RosAdapter & ros) : impl_(std::make_unique<Impl>(ros)
 VehicleMedia::~VehicleMedia() = default;
 Json VehicleMedia::profiles() const
 {
-  if (!impl_->enabled) {
-    return Json::array();
-  }
-  // Keep the legacy source ID. Resolve the same remap as retain() without creating a reader.
-  const auto topic = impl_->ros.get_node_topics_interface()->resolve_topic_name("/rslidar_points");
-  const auto kind = topic == "/rslidar_points_filtered" ? "filtered" :
-    topic == "/rslidar_points" ? "raw" : "custom";
-  Json profiles = Json::array({
-    {{"stream_id","front_depth"},{"source","front_camera"},{"stream","depth"},{"encoding","rvl_depth_mm"},
-      {"profile","depth_low"},{"max_fps",10},{"max_width_px",320},{"max_height_px",180},
-      {"max_frame_bytes",bytes[1]}},
-    {{"stream_id","airy_preview"},{"source","airy_raw"},{"stream","cloud"},{"encoding","xyz_i16le_zstd"},
-      {"source_topic",topic},{"source_kind",kind},
-      {"profile","cloud_low"},{"max_fps",10},{"max_points",4096},{"max_frame_bytes",bytes[2]}}
-  });
-#ifdef ZKXS_HEVC
-  if (!impl_->video) {return profiles;}
-  for (const auto * name : {"rgb_hevc","recognition_hevc"}) {
-    profiles.push_back({{"stream_id","front_rgb"},{"source","front_camera"},{"stream","rgb"},
-      {"encoding","hevc_annex_b"},{"profile",name},{"max_fps",30},{"max_width_px",1280},
-      {"max_height_px",720},{"max_frame_bytes",1048576},{"bitrate_bps",4000000},{"idr_interval",30}});
-  }
-#endif
-  return profiles;
+  const auto & profiles = impl_->profiles;
+  // Resolve the same remap as retain() without creating a reader.
+  return profiles.describe(profiles.cloud ?
+    impl_->ros.get_node_topics_interface()->resolve_topic_name("/rslidar_points") : std::string{});
 }
 
 void VehicleMedia::retain(std::size_t stream, [[maybe_unused]] bool recognition)
 {
+  if (!impl_->profiles.permits(stream)) {
+    throw std::invalid_argument("Disabled media stream");
+  }
 #ifdef ZKXS_HEVC
   if (!stream) {return impl_->video->subscribe(recognition);}
 #endif

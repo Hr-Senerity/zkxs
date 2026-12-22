@@ -25,6 +25,20 @@
 
 解除配对和回执同事务提交。回执只存秘密摘要，独立容量 4096 条，满时返回 `429 UNPAIR_QUOTA_EXCEEDED`。已解除终端的 HTTPS 令牌失效，活动 WS 停止发送新保护数据并关闭。本人持租时同步发布失权，其他终端的租约、车码及车辆数据保留。隔离验证使用 `test/live_gateway.py --scenario self_unpair`。
 
+## 部署选型（V1 只读）
+
+经现有认证读取 `GET /api/v1/state` 时，顶层可选对象 `hardware` 包含五个字符串。例如
+
+```json
+{"hardware":{"vehicle_type":"track","lidar_model":"rs_airy","imu_model":"rs_airy","camera_model":"orbbec_gemini_345lg","compute_model":"orin_nx"}}
+```
+
+车型启动入口传入同名的 `hardware.*` 只读 ROS 参数。独立启动时五项均空则省略整个对象，部分缺失或标识格式错误会拒绝启动。网关不推测型号，也不提供修改入口。选型在本进程内不变，WSS 事件按原游标增量更新，无需逐条携带选型。网关重启后旧游标触发 `resync_required`，客户端重新读取完整快照并替换旧状态，包括新快照省略选型的情况。
+
+选型不证明设备在线或可用。运动模式仍查 `capabilities.chassis_type` 和 `capabilities.control_modes`，视觉查 `capabilities.vision_control` 与 `vision.available_vision_ids`，媒体查 `capabilities.media_profiles`。原有身份、权限及租约约束不变。
+
+媒体总开关 `enable_media_preview` 默认关闭。开启时，`enable_depth_preview`、`enable_cloud_preview` 分别控制深度、点云，缺省均为真。只有编入 HEVC 支持且开启 `enable_nv12_preview`（缺省为真）才提供 RGB 和识别档位。车型启动入口按选型和启用策略传入各开关；禁用相机时关闭深度和 NV12，禁用雷达时关闭点云。订阅仅匹配本次进程已声明的档位，档位可用不保证此刻有新鲜帧。
+
 ## 地图、定位和媒体扩展
 
 - `enable_map_management: true` 同时在网关和 `zkxs_task_executor` 中开启地图接口及编排。在同一 ROS 域启动 MOLA、`zkxs_mola_grid` 和 Nav2，将网关、任务执行器与栅格节点的 `map_root` 指向同一目录。任务执行器发布 `/task_executor/readiness` 和 `/task_executor/map_view`，网关通过首帧时间戳和 `map_load_time` 核对绑定。加载标识非零且绑定有效时，后续新图直接来自 `/map`。若加载标识为零，仍要求时间戳匹配。切换或失效发送 `invalidate`，客户端清除旧图。采用 `track_launch` 的全量代价地图发布配置，以便机器人静止时仍能核对两张代价地图的更新时间。载图成功后进入等待初始位姿，收到新扫描、融合位姿和同刻 TF 后才报告定位就绪。

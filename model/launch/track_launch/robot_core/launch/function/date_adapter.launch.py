@@ -1,7 +1,10 @@
+from pathlib import Path
+import runpy
+
 from ament_index_python.packages import get_package_share_path
 from launch.actions import EmitEvent
 from launch.events import Shutdown
-from zkxs_device_launch import Owner
+from zkxs_device_launch import Owner, hardware
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction, RegisterEventHandler, TimerAction
@@ -48,13 +51,17 @@ def start_adapters(context):
     # that group exits so delayed retries reuse the original vehicle settings.
     params = LaunchConfiguration('params_file').perform(context)
     topic = LaunchConfiguration('adapter_failure_topic').perform(context)
+    package = get_package_share_path('track_launch')
+    hw = hardware(package)
+    runpy.run_path(str(package / 'vehicle_config.py'))['check_sources'](
+        package / 'robot_core/config', hw['lidar'], hw['imu'], Path(params))
     owner = getattr(context, '_zkxs_lidar', None)
     if owner is None:
         Owner('lidar')  # Standalone replay excludes the hardware pipeline.
     Owner('airy_imu_adapter')
     if owner or LaunchConfiguration('start_filter').perform(context) == 'true':
         Owner('pointcloud_filter')
-    actions = supervised_adapter('airy_imu_adapter_buffered', 'airy_imu_adapter', params, topic, owner)
+    actions = supervised_adapter(hw['imu']['adapter'], 'airy_imu_adapter', params, topic, owner)
     if LaunchConfiguration('start_filter').perform(context) == 'true':
         actions.extend(supervised_adapter('pointcloud_filter_node', 'pointcloud_filter', params, topic, owner))
     return actions
