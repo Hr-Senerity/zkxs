@@ -10,9 +10,11 @@ from pathlib import Path
 import rclpy
 from action_msgs.msg import GoalStatus, GoalStatusArray
 from ament_index_python.packages import get_package_prefix
+from geometry_msgs.msg import TransformStamped
 from nav2_msgs.action import FollowPath
 from rclpy.action import ActionServer
 from rclpy.qos import QoSProfile, DurabilityPolicy
+from tf2_ros import TransformBroadcaster
 from zkxs_task_executor.msg import ControlLease, GoalPose, MapBinding, Readiness, TaskStatus, TaskView
 from zkxs_task_executor.srv import GetTask, MutateTask, ProgramAction
 from zkxs_task_executor.msg import ProgramState
@@ -79,6 +81,7 @@ def run(root):
     drive = node.create_publisher(DriveSafety, "/control/drive_safety", 10)
     ack = node.create_publisher(ArbiterStatus, "/control/arbiter_status", 10)
     lease = node.create_publisher(ControlLease, "/task_executor/control_lease", 10)
+    pose_tf = TransformBroadcaster(node)
     ready = node.create_publisher(Readiness, "/task_executor/readiness", 10)
     node.create_subscription(SpeedAuthorization, "/control/speed_authorization", grants.append, 10)
     node.create_subscription(TaskView, "/task_executor/view", views.append, 64)
@@ -140,6 +143,13 @@ def run(root):
                                       drive_healthy=not parked, standstill_confirmed=True,
                                       estop_latched=emergency))
         if localization:
+            # Fixed routes verify a recent map pose at the first waypoint before dispatch.
+            pose = TransformStamped()
+            pose.header.stamp = t
+            pose.header.frame_id = "map"
+            pose.child_frame_id = "base_link"
+            pose.transform.rotation.w = 1.0
+            pose_tf.sendTransform(pose)
             ready.publish(Readiness(stamp=t, binding=binding, localization_ready=True, tf_ready=True,
                                     navigation_ready=True, costmap_ready=True))
         lease.publish(ControlLease(stamp=t, revision=1, active=True, **control))
