@@ -171,11 +171,11 @@ workspace_git=(runuser -u "$deploy_user" -- git -C "$root")
 using_defaults=false
 if [[ "$mode" == prepare ]]; then
     airy_config() { /usr/bin/python3 -B "$root/scripts/airy_network.py" "$1" "$config"; }
-    package=$(/usr/bin/python3 -B "$root/scripts/vehicle_config.py" --package "$root" "$(service_value robot_core ZKXS_VEHICLE_TYPE)")
-    airy_file="$root/model/launch/$package/robot_core/config/devices/airy.yaml"
+    airy_file=$(/usr/bin/python3 -B "$root/scripts/vehicle_config.py" --lidar-file < "$config")
     airy_checksum=$(sha256sum -- "$airy_file")
     airy_config check
     report INFO "Checkout: $root"
+    report INFO "LiDAR: $(service_value robot_core ZKXS_LIDAR_MODEL) | IMU: $(service_value robot_core ZKXS_IMU_MODEL) | Camera: $(service_value robot_core ZKXS_CAMERA_MODEL) | Compute: $(service_value robot_core ZKXS_COMPUTE_MODEL)"
     report INFO "Type: $(service_value robot_core ZKXS_VEHICLE_TYPE) | User: $deploy_user | Vehicle: $vehicle | Gateway: $(service_value robot_core ZKXS_GATEWAY_ADDRESSES) | Port: $(service_value robot_core ZKXS_GATEWAY_PORT)"
     usb_gid=$(service_value robot_core usb_access_gid)
     [[ "$usb_gid" =~ ^[1-9][0-9]*$ ]] && getent group "$usb_gid" >/dev/null ||

@@ -17,5 +17,5 @@
   <exec_depend>rclpy</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>ros2launch</exec_depend>
-  <export><build_type>ament_cmake</build_type></export>
+  <export><zkxs_hardware profile="track_d6"/><build_type>ament_cmake</build_type></export>
 </package>

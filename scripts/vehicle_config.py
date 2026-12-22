@@ -35,15 +35,14 @@ def mapping(path):
     return data
 
 
-def vehicle_package(root, kind):
-    launch = root / 'model/launch'
-    registry = launch / 'zkxs_vehicle_selection/package.xml'
+def registered_vehicle(registry, kind):
     table = {}
     default = None
     try:
         for dep in ET.parse(registry).findall('exec_depend'):
+            # A vehicle key may start with digits (e.g. 4wd). ROS packages still start with a letter.
             match = re.fullmatch(
-                r"\$ZKXS_VEHICLE_TYPE == '([a-z][a-z0-9_]*)'( or \$ZKXS_VEHICLE_TYPE == '')?",
+                r"\$ZKXS_VEHICLE_TYPE == '([0-9]*[a-z][a-z0-9_]*)'( or \$ZKXS_VEHICLE_TYPE == '')?",
                 dep.get('condition', ''))
             package = dep.text or ''
             if not match or not re.fullmatch('[a-z][a-z0-9_]*', package):
@@ -59,15 +58,174 @@ def vehicle_package(root, kind):
         selected = table.get(default if kind is None else kind)
         if not selected:
             raise ValueError(f'{registry}: unsupported ZKXS_VEHICLE_TYPE={kind!r}')
-        manifest = launch / selected / 'package.xml'
-        if ET.parse(manifest).findtext('name') != selected:
-            raise ValueError(f'{manifest}: expected package {selected}')
-        return selected
+        return default if kind is None else kind, selected
     except ET.ParseError as exc:
         raise ValueError(f'Invalid vehicle manifest: {exc}') from exc
 
 
-def business_parameters(path):
+def vehicle_package(root, kind):
+    launch = root / 'model/launch'
+    _, selected = registered_vehicle(launch / 'zkxs_vehicle_selection/package.xml', kind)
+    manifest = launch / selected / 'package.xml'
+    try:
+        name = ET.parse(manifest).findtext('name')
+    except ET.ParseError as exc:
+        raise ValueError(f'{manifest}: invalid vehicle manifest') from exc
+    if name != selected:
+        raise ValueError(f'{manifest}: expected package {selected}')
+    return selected
+
+
+def model_ids(table, profile, env):
+    ids = {}
+    for role in ('lidar', 'imu', 'camera', 'compute'):
+        key = 'ZKXS_' + role.upper() + '_MODEL'
+        value = env.get(key, profile['defaults'][role])
+        if not isinstance(value, str) or not re.fullmatch('[a-z][a-z0-9_]*', value) or value not in table[role]:
+            raise ValueError(f'Unsupported {key}={value!r}')
+        ids[role + '_model'] = value
+    if table['imu'][ids['imu_model']]['integrated_in'] != ids['lidar_model']:
+        raise ValueError('ZKXS_IMU_MODEL is incompatible with ZKXS_LIDAR_MODEL')
+    for role in ('lidar', 'imu', 'camera', 'compute'):
+        choices = profile['compatible'][role]
+        if not isinstance(choices, list) or ids[role + '_model'] not in choices:
+            raise ValueError(f'Incompatible {role} for selected chassis and sensor mounts')
+    return ids
+
+
+def check_mounts(urdf, frames):
+    try:
+        model = ET.parse(urdf)
+    except ET.ParseError as exc:
+        raise ValueError(f'{urdf}: invalid sensor mounts') from exc
+    for frame in frames:
+        joints = [joint for joint in model.findall('joint') if joint.find('child') is not None
+                  and joint.find('child').get('link') == frame]
+        if len(joints) != 1 or joints[0].get('type') != 'fixed' or joints[0].find('parent') is None or (
+                joints[0].find('parent').get('link') != 'base_link' or joints[0].find('origin') is None):
+            raise ValueError(f'{urdf}: missing unique fixed base_link mount for {frame}')
+        for key in ('xyz', 'rpy'):
+            numbers = joints[0].find('origin').get(key, '').split()
+            if len(numbers) != 3 or not all(math.isfinite(float(x)) for x in numbers):
+                raise ValueError(f'{urdf}: invalid {frame} {key}')
+
+
+def check_sources(config, lidar, imu, adapter_path=None):
+    path = config / 'devices' / lidar['config']
+    data = mapping(path)
+    head, = data['lidar']
+    driver, ros = head['driver'], head['ros']
+    if (lidar['network'] != 'airy_ipv4' or driver['lidar_type'] != 'RSAIRY'
+            or driver['ts_first_point'] is not True or type(driver['use_lidar_clock']) is not bool
+            or type(data['common']['msg_source']) is not int or data['common']['msg_source'] != 1
+            or data['common']['send_point_cloud_ros'] is not True):
+        raise ValueError(f'{path}: incompatible Airy source or point timestamps')
+    ports = [driver[k] for k in ('msop_port', 'difop_port', 'imu_port')]
+    if any(type(x) is not int or not 1 <= x <= 65535 for x in ports) or len(set(ports)) != 3:
+        raise ValueError(f'{path}: invalid Airy MSOP/DIFOP/IMU ports')
+    pipeline = mapping(adapter_path or config / 'function/date_adapter.yaml')
+    corrected = pipeline['airy_imu_adapter']['ros__parameters']
+    points = pipeline['pointcloud_filter']['ros__parameters']
+    mola = mapping(config / 'function/mola.yaml')['launch_arguments']
+    rotation = corrected['calibration']['rotation_xyzw']
+    if (not isinstance(rotation, list) or len(rotation) != 4
+            or any(type(x) not in (int, float) or not math.isfinite(x) for x in rotation)
+            or not math.isclose(sum(x*x for x in rotation), 1, abs_tol=1e-3)):
+        raise ValueError(f'{config}: invalid IMU calibration quaternion')
+    if (ros['ros_frame_id'] != lidar['frame'] or corrected['frames']['output_imu'] != lidar['frame']
+            or corrected['calibration']['enabled'] is not True or points['deskew']['enabled'] is not False
+            or points['deskew']['frames']['lidar'] != lidar['frame']
+            or ros['ros_send_point_cloud_topic'] != lidar['raw'] or points['topics']['input_cloud'] != lidar['raw']
+            or ros['ros_send_imu_data_topic'] != imu['raw'] or corrected['topics']['input_imu'] != imu['raw']
+            or corrected['topics']['output_imu'] != imu['corrected'] or mola['imu_topic_name'] != imu['corrected']
+            or points['topics']['output_cloud'] != lidar['filtered'] or mola['lidar_topic_name'] != lidar['filtered']):
+        raise ValueError(f'{config}: LiDAR, IMU, date_adapter and MOLA source/frame mismatch')
+
+
+def camera_profile(config, camera, compute, enabled):
+    path = config / 'devices' / camera['config']
+    opts = mapping(path)[camera['node']]['ros__parameters']
+    for key in ('enable_color', 'enable_depth', 'depth_registration', 'enable_frame_sync', 'enable_nv12_pool'):
+        if type(opts.get(key, False)) is not bool:
+            raise ValueError(f'{path}: expected boolean {key}')
+    socket = opts.get('nv12_socket', '/run/zkxs-camera/nv12.sock')
+    if not isinstance(socket, str) or not socket.startswith('/') or len(socket.encode()) >= 108:
+        raise ValueError(f'{path}: invalid nv12_socket')
+    pool = opts.get('enable_nv12_pool', False)
+    fmt = opts['color_format']
+    for supported in (camera['inputs'], compute['inputs']):
+        if not isinstance(supported, list) or any(item not in ('raw', 'mjpg', 'nv12') for item in supported):
+            raise ValueError(f'{path}: invalid camera/compute inputs')
+    inputs = set(camera['inputs']).intersection(compute['inputs'])
+    if not pool:
+        inputs.discard('nv12')
+    if fmt not in camera['formats'] or 'raw' not in inputs or (pool and (
+            fmt != 'YUYV' or 'nv12' not in inputs or not compute['hevc'] or
+            (opts['color_width'], opts['color_height'], opts['color_fps']) != (1280, 720, 30))):
+        raise ValueError(f'{path}: incompatible camera/compute inputs or NV12 profile')
+    color = enabled and opts['enable_color']
+    depth = enabled and opts['enable_depth']
+    aligned = color and depth and opts['depth_registration']
+    if aligned and (opts['depth_format'] != 'Y16' or not opts['enable_frame_sync']
+                    or opts['depth_fps'] != opts['color_fps'] or opts.get('enable_depth_scale') is not True
+                    or opts['align_target_stream'] != 'COLOR' or opts['frame_aggregate_mode'] != 'full_frame'
+                    or opts['align_mode'] not in (('SW',) if fmt == 'MJPG' else ('HW', 'SW'))):
+        raise ValueError(f'{path}: require synchronized COLOR-aligned Y16; MJPG requires SW alignment')
+    camera_tf = opts.get('publish_tf', True)
+    if type(camera_tf) is not bool or opts.get('camera_name', 'camera') + '_link' != camera['frame']:
+        raise ValueError(f'{path}: invalid camera transform or camera mount')
+    return dict(camera_tf=camera_tf, socket=socket, inputs=sorted(inputs), default='nv12' if pool else 'raw',
+                color=color, depth=depth, aligned=aligned, hevc=color and pool and compute['hevc'])
+
+
+def resolve_hardware(package, env, table_path, registry):
+    kind, expected = registered_vehicle(registry, env.get('ZKXS_VEHICLE_TYPE'))
+    if package.name != expected:
+        raise ValueError(f'ZKXS_VEHICLE_TYPE={kind} requires {expected}, got {package.name}')
+    config = package / 'robot_core/config'
+    try:
+        table = mapping(table_path)
+        entry = ET.parse(package / 'package.xml').find('export/zkxs_hardware')
+        if entry is None:
+            raise ValueError(f'{package}: missing zkxs_hardware profile')
+        profile = table['profiles'][entry.attrib['profile']]
+        ids = model_ids(table, profile, env)
+        hw = {role: table[role][ids[role + '_model']] for role in ('lidar', 'imu', 'camera', 'compute')}
+        hw.update(identity=dict(vehicle_type=kind, **ids), drive=profile['drive'], mounts=profile['mounts'])
+        if hw['compute']['backend'] != 'jetson_r36' or type(hw['compute']['hevc']) is not bool:
+            raise ValueError(f'{table_path}: unsupported compute backend')
+        features = hw['compute']['allowed_features']
+        if not isinstance(features, list) or any(type(i) is not int or not 1 <= i <= 2147483647 for i in features):
+            raise ValueError(f'{table_path}: invalid compute.allowed_features')
+        for role in ('lidar', 'drive', 'camera'):
+            if not re.fullmatch(r'[a-zA-Z0-9_-]+\.yaml', hw[role]['config']):
+                raise ValueError(f'{table_path}: invalid {role} configuration file')
+        for role in ('camera', 'drive', 'mounts', 'lidar'):
+            if not re.fullmatch(r'[a-z][a-z0-9_]*', hw[role]['package']):
+                raise ValueError(f'{table_path}: invalid {role} package')
+            if role != 'lidar' and not re.fullmatch(r'[a-zA-Z0-9_-]+\.launch\.py', hw[role]['launch']):
+                raise ValueError(f'{table_path}: invalid {role} launch')
+        if not re.fullmatch(r'[a-zA-Z0-9_-]+\.urdf', hw['mounts']['urdf']):
+            raise ValueError(f'{table_path}: invalid sensor URDF')
+        devices = mapping(config / 'startup.yaml')['devices']
+        if any(devices[name]['startup'] not in ('manual', 'auto', 'disabled')
+               for name in ('lidar', 'orbbec', 'sensor_kit', 'track_drive')):
+            raise ValueError(f'{config}: invalid startup policy')
+        hw['cloud'] = devices['lidar']['startup'] != 'disabled'
+        hw['media'] = camera_profile(config, hw['camera'], hw['compute'], devices['orbbec']['startup'] != 'disabled')
+        hw['vision_mount'] = devices['sensor_kit']['startup'] != 'disabled' and hw['media']['camera_tf']
+        check_sources(config, hw['lidar'], hw['imu'])
+        return hw
+    except (KeyError, TypeError, ET.ParseError) as exc:
+        raise ValueError(f'{package}: incomplete hardware configuration: {exc}') from exc
+
+
+def source_hardware(root, package, env):
+    return resolve_hardware(package, env, root / 'model/common/zkxs_device_launch/config/hardware.yaml',
+                            root / 'model/launch/zkxs_vehicle_selection/package.xml')
+
+
+def business_parameters(path, hardware=None):
     data = mapping(path)
     schema = {
         'shared': {'enable_map_management', 'enable_follow_path', 'enable_fleet_follow'},
@@ -92,16 +250,13 @@ def business_parameters(path):
                 if type(data[section][key]) is not bool:
                     raise ValueError(f'{path}: {section}.{key} expected boolean')
     if data['vehicle_gateway']['enable_media_preview']:
-        camera = path.parent.parent / 'devices/orbbec.yaml'
-        cfg = mapping(camera).get('/camera/camera', {})
-        opts = cfg.get('ros__parameters') if isinstance(cfg, dict) else None
-        if not isinstance(opts, dict):
-            raise ValueError(f'{camera}: missing camera parameters')
-        socket = opts.get('nv12_socket', '/run/zkxs-camera/nv12.sock')
-        enabled = opts.get('enable_nv12_pool', False)
-        if type(enabled) is not bool or not isinstance(socket, str) or not socket.startswith('/'):
-            raise ValueError(f'{camera}: invalid enable_nv12_pool or nv12_socket')
-        data['vehicle_gateway'].update(nv12_socket=socket, enable_nv12_preview=enabled)
+        if hardware is None:
+            package = path.parents[3]
+            root = package.parents[2]
+            hardware = source_hardware(root, package, os.environ)
+        media = hardware['media']
+        data['vehicle_gateway'].update(nv12_socket=media['socket'], enable_nv12_preview=media['hevc'],
+                                       enable_depth_preview=media['depth'], enable_cloud_preview=hardware['cloud'])
     limits = data['velocity_arbiter']
     if not isinstance(limits, dict):
         raise ValueError(f'{path}: velocity_arbiter expected mapping')
@@ -122,8 +277,17 @@ def workspace(service):
                      if v['target'] == '/workspace/zkxs')).resolve(strict=True)
 
 
+def lidar_file(core):
+    root = workspace(core)
+    package = root / 'model/launch' / role_package(core)
+    hw = source_hardware(root, package, core['environment'])
+    if hw['lidar']['network'] != 'airy_ipv4':
+        raise ValueError('ZKXS_AIRY_HOST_INTERFACE requires Airy networking')
+    return package / 'robot_core/config/devices' / hw['lidar']['config']
+
+
 def airy_address(core):
-    path = workspace(core) / 'model/launch' / role_package(core) / 'robot_core/config/devices/airy.yaml'
+    path = lidar_file(core)
     data = mapping(path)
     try:
         cidr = data['host_network']['ipv4_cidr']
@@ -191,18 +355,28 @@ def validate(services, installed=False):
             raise ValueError(f'{path}: invalid devices.{name}.startup')
     capabilities = package / 'vision/config/capabilities.yaml'
     ids = vision_features(capabilities)
+    hw = source_hardware(root, package, services['robot_core']['environment'])
+    other = source_hardware(root, package, services['vision']['environment'])
+    for key, value in hw['identity'].items():
+        if other['identity'][key] != value:
+            raise ValueError(f'ZKXS_{key.upper()} mismatch between roles')
+    kit = hw['mounts']
+    check_mounts(root / 'model/vehicle' / kit['package'] / 'urdf' / kit['urdf'],
+                 (hw['lidar']['frame'], hw['camera']['frame']))
     airy_address(services['robot_core'])
     for name, node, keys in (
-            ('orbbec', '/camera/camera', ('enable_color', 'enable_depth', 'depth_registration')),
-            ('track_sdk', 'track_sdk', ('serial_device', 'baud_rate', 'model_code', 'wheel_radius_m',
+            ('camera', hw['camera']['node'], ('enable_color', 'enable_depth', 'depth_registration')),
+            ('drive', hw['drive']['package'], ('serial_device', 'baud_rate', 'model_code', 'wheel_radius_m',
                                         'wheel_track_m', 'standstill_wheel_rad_s'))):
-        path = config / 'devices' / (name + '.yaml')
+        path = config / 'devices' / hw[name]['config']
         section = mapping(path).get(node)
         params = section.get('ros__parameters') if isinstance(section, dict) else None
         for key in keys:
             if not isinstance(params, dict) or key not in params:
                 raise ValueError(f'{path}: missing {node}.ros__parameters.{key}')
-        if name == 'track_sdk' and params['model_code'] == 0x5A4B00D6:
+        if name == 'drive' and params['model_code'] != hw['drive']['model_code']:
+            raise ValueError(f'{path}: incompatible model_code for selected chassis')
+        if name == 'drive' and params['model_code'] == 0x5A4B00D6:
             modes = params.get('control_modes')
             if (params.get('chassis_type') != 'tracked' or not isinstance(modes, list) or not modes
                     or any(mode not in ('steering', 'pivot') for mode in modes)
@@ -214,7 +388,7 @@ def validate(services, installed=False):
         mapping(config / 'function' / (name + '.yaml'))
     nav2 = config / 'function/nav2.yaml'
     trees = list(behavior_trees(nav2, selected))
-    source_business = business_parameters(config / 'function/business.yaml')
+    source_business = business_parameters(config / 'function/business.yaml', hw)
     for name, distance in (('apriltag', 'stop'), ('qr', 'follow')):
         path = root / 'model/vision/zkxs_vision_control/config' / (name + '.yaml')
         data = mapping(path)
@@ -240,12 +414,31 @@ def validate(services, installed=False):
                     raise ValueError(f'Rebuild before starting: obsolete {old}')
                 print(f'[WARN] Obsolete {old} will be removed at build')
         if installed:
-            assets = [role + '/' + role + '.launch.py']
+            prefix = root / 'install' / role
+            def installed_path(path):
+                if path.is_symlink() and path.readlink().is_relative_to('/workspace/zkxs'):
+                    path = root / path.readlink().relative_to('/workspace/zkxs')
+                if not path.is_file():
+                    raise ValueError(f'Missing installed {path}')
+                return path
+
+            for pkg, asset, source in (
+                    ('zkxs_device_launch', 'config/hardware.yaml', 'common'),
+                    ('zkxs_vehicle_selection', 'package.xml', 'launch')):
+                installed_file = installed_path(prefix / pkg / 'share' / pkg / asset)
+                if installed_file.read_bytes() != (root / 'model' / source / pkg / asset).read_bytes():
+                    raise ValueError(f'{installed_file}: installed hardware selection differs from source')
             if role == 'robot_core':
-                assets += ['vehicle_config.py', 'robot_core/config/startup.yaml', 'robot_core/config/function/nav2.yaml',
-                           'robot_core/config/function/business.yaml',
-                           'robot_core/config/devices/track_sdk.yaml',
-                           'robot_core/config/devices/orbbec.yaml', 'robot_core/config/devices/airy.yaml']
+                mount = Path('urdf') / kit['urdf']
+                path = installed_path(prefix / kit['package'] / 'share' / kit['package'] / mount)
+                if path.read_bytes() != (root / 'model/vehicle' / kit['package'] / mount).read_bytes():
+                    raise ValueError(f'{path}: installed sensor mounts differ from source')
+            assets = [role + '/' + role + '.launch.py', 'vehicle_config.py', 'package.xml',
+                      'robot_core/config/startup.yaml', 'robot_core/config/function/date_adapter.yaml',
+                      'robot_core/config/function/mola.yaml']
+            assets += ['robot_core/config/devices/' + hw[key]['config'] for key in ('drive', 'lidar', 'camera')]
+            if role == 'robot_core':
+                assets += ['robot_core/config/function/business.yaml']
                 assets += [f'robot_core/config/function/{name}.yaml' for name in functions]
                 assets += [f'robot_core/launch/devices/{name}.launch.py' for name in devices]
                 assets += [f'robot_core/launch/function/{name}.launch.py'
@@ -254,24 +447,25 @@ def validate(services, installed=False):
             else:
                 assets.append('vision/config/capabilities.yaml')
             for asset in assets:
-                path = share / asset
-                if path.is_symlink() and path.readlink().is_relative_to('/workspace/zkxs'):
-                    path = root / path.readlink().relative_to('/workspace/zkxs')
-                if not path.is_file():
-                    raise ValueError(f'Missing installed {path}')
+                path = installed_path(share / asset)
+                source = root / 'scripts/vehicle_config.py' if asset == 'vehicle_config.py' else package / asset
+                if asset != 'vision/config/capabilities.yaml' and not asset.endswith('/nav2.yaml') and (
+                        path.read_bytes() != source.read_bytes()):
+                    raise ValueError(f'{path}: installed {asset} differs from source')
                 if asset.endswith('/nav2.yaml') and path.read_bytes() != nav2.read_bytes():
                     raise ValueError(f'{path}: installed Nav2 configuration differs from source')
                 if asset == 'vision/config/capabilities.yaml' and vision_features(path) != ids:
                     raise ValueError(f'{path}: installed vision configuration differs from source')
                 if asset.endswith('/business.yaml'):
-                    if business_parameters(path) != source_business:
+                    if business_parameters(path, hw) != source_business:
                         raise ValueError(f'{path}: installed business parameters differ from source')
     paths = [core / 'robot_core.launch.py', package / 'vision/vision.launch.py',
              root / 'docker/vehicle-package.sh', root / 'docker/run-launch.sh']
-    for driver, entry in (('track_sdk', 'track_sdk.launch.py'), ('rslidar_sdk', 'start.py'),
-                          ('rslidar_sdk', 'lidar_drive.launch.py'), ('orbbec_drive', 'orbbec_drive.launch.py')):
-        paths.append(root / 'model/drivers' / driver / 'launch' / entry)
-    paths.append(root / 'model/drivers/zkxs_device_launch/zkxs_device_launch/__init__.py')
+    for role in ('drive', 'camera'):
+        paths.append(root / 'model/drivers' / hw[role]['package'] / 'launch' / hw[role]['launch'])
+    paths.append(root / 'model/vehicle' / kit['package'] / 'launch' / kit['launch'])
+    paths.append(root / 'model/drivers' / hw['lidar']['package'] / 'package.xml')
+    paths.append(root / 'model/common/zkxs_device_launch/zkxs_device_launch/__init__.py')
     paths.extend(core / 'launch/devices' / (name + '.launch.py') for name in devices)
     paths.extend(core / 'launch/function' / (name + '.launch.py')
                  for name in ('date_adapter', 'navigation', 'mola', 'mola_grid'))
@@ -301,10 +495,15 @@ def retired(environment):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:2] == ['--package']:
+    if sys.argv[1:] == ['--lidar-file']:
+        print(lidar_file(json.load(sys.stdin)['services']['robot_core']))
+    elif sys.argv[1:2] == ['--package']:
         try:
-            print(vehicle_package(Path(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3
-                                  else os.environ.get('ZKXS_VEHICLE_TYPE')))
+            root = Path(sys.argv[2])
+            package = vehicle_package(root, sys.argv[3] if len(sys.argv) > 3 else os.environ.get('ZKXS_VEHICLE_TYPE'))
+            if len(sys.argv) == 3:
+                source_hardware(root, root / 'model/launch' / package, os.environ)
+            print(package)
         except (OSError, ValueError) as error:
             sys.exit(str(error))
     else:

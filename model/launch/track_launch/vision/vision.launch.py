@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from zkxs_device_launch import claim_group
+from zkxs_device_launch import claim_group, hardware
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch.logging import get_logger
@@ -59,19 +59,23 @@ def generate_launch_description():
         params.update(read_config(common / f"{name}.yaml", "/zkxs_vision_control",
                                   "ros__parameters", keys))
     params["vehicle_id"] = ParameterValue(os.getenv("ZKXS_VEHICLE_ID", "zkxs-001"), value_type=str)
-    # Match the selected vehicle's camera pool. A forced raw/mjpg launch remains available.
-    path = vehicle.parents[1] / "robot_core/config/devices/orbbec.yaml"
-    camera = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueLoader)
-    options = camera["/camera/camera"]["ros__parameters"]
-    enabled = options.get("enable_nv12_pool", False)
-    socket = options.get("nv12_socket", "/run/zkxs-camera/nv12.sock")
-    if type(enabled) is not bool or not isinstance(socket, str) or not socket.startswith("/"):
-        raise ValueError(f"{path}: invalid enable_nv12_pool or nv12_socket")
-    params["nv12_socket"] = ParameterValue(socket, value_type=str)
+    hw = hardware(vehicle.parents[1])
+    media = hw["media"]
+    allowed = set(params.pop("vision.allowed_features", [])).intersection(
+        hw["compute"]["allowed_features"], {1, 2})
+    if not media["color"] or not hw["vision_mount"]:
+        allowed.clear()
+    # Known-size targets can use PnP. QR with no metric size needs registered depth.
+    if not media["aligned"] and params.get("qr_side_m", -1) <= 0:
+        allowed.discard(2)
+    if allowed:
+        params["vision.allowed_features"] = sorted(allowed)
+    params["use_aligned_depth"] = media["aligned"]
+    params["nv12_socket"] = ParameterValue(media["socket"], value_type=str)
     params["color_input"] = ParameterValue(LaunchConfiguration("color_input"), value_type=str)
     return LaunchDescription([
-        DeclareLaunchArgument("color_input", default_value="nv12" if enabled else "raw",
-                              choices=["nv12", "raw", "mjpg"]),
+        DeclareLaunchArgument("color_input", default_value=media["default"],
+                              choices=media["inputs"]),
         OpaqueFunction(function=claim_group, args=['vision']),
         Node(package="zkxs_vision_control", executable="vision_control_node",
              name="zkxs_vision_control", parameters=[params], output="screen"),

@@ -1,8 +1,32 @@
 # track_launch
 
-Set `ZKXS_VEHICLE_TYPE=track` in [docker/zkxs.env](../../../docker/zkxs.env).
-Run `scripts/deploy.sh --check` before deployment. The host requires `python3-yaml`.
-After deployment `scripts/start.sh` starts both roles. Each container sources
+Select the vehicle and equipment in [docker/zkxs.env](../../../docker/zkxs.env).
+The current production registry contains one combination.
+
+```ini
+ZKXS_VEHICLE_TYPE=track
+ZKXS_LIDAR_MODEL=rs_airy
+ZKXS_IMU_MODEL=rs_airy
+ZKXS_CAMERA_MODEL=orbbec_gemini_345lg
+ZKXS_COMPUTE_MODEL=orin_nx
+```
+
+Keep `ZKXS_VEHICLE_ID` unique per vehicle. The [registry](../zkxs_vehicle_selection/package.xml)
+selects the package. Its [manifest](package.xml) binds the `track_d6` profile in the
+[hardware table](../../common/zkxs_device_launch/config/hardware.yaml).
+An older Track environment can omit the four hardware keys. Explicit empty
+or unknown values fail preflight. Select device start policies separately.
+The Airy IMU supplies localization through the existing adapter. The chassis
+IMU continues to publish. The same [resolver](../../../scripts/vehicle_config.py)
+checks source and installed selections for both roles. The gateway reports the
+selection in a read-only `hardware` object. Check diagnostics for actual data
+and the SDK capability fields for motion modes.
+
+Run `sudo bash scripts/deploy.sh --check` before deployment. The host requires `python3-yaml`.
+After a successful check run `sudo bash scripts/deploy.sh` and then
+`sudo bash scripts/start.sh` for a fresh installation. Use
+`sudo bash scripts/start.sh --reload all` to refresh existing processes
+after rebuilding. Each container sources
 its own install and runs only its own entry, `robot_core/robot_core.launch.py`
 or `vision/vision.launch.py`. Without a configured identity Core waits in standby.
 Otherwise it supervises the gateway, Task and velocity arbiter.
@@ -54,6 +78,7 @@ source /workspace/zkxs/install/robot_core/setup.bash
 ros2 launch track_launch lidar.launch.py
 ros2 launch track_launch track_drive.launch.py
 ros2 launch track_launch orbbec.launch.py
+# Only when sensor_kit was changed to manual
 ros2 launch track_launch sensor_kit.launch.py
 ```
 
@@ -68,10 +93,15 @@ Keep replay isolated from live raw publishers.
 
 The navigation entry uses Nav2 packages, including `nav2_common`, from the core overlay. It consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (default `/map`). Choose one publisher for that topic. Use `mola_grid.launch.py` with the default empty `map_file`, or choose the optional Nav2 map server with `map_file:=/absolute/path/to/map.yaml` inside the core container. Supply `map → odom → base_link`, sensor transforms and `/odom`. The local costmap consumes `/lidar_odometry/deskewed_scan_points` and uses `rslidar` as the clearing ray origin. The default `GridBased` planner is CostAwareSmac2D. Pass `planner:=smac_2d` to use the official SmacPlanner2D under the same ID. [Cost-checked smoothing](../../planning/zkxs_cost_aware_smac/README.md)
 
-DWB publishes velocity commands on `/navigation/cmd_vel`. The official PoseProgressChecker counts translation over 0.10 m or heading change over 0.5 rad as progress within the 25 s window. Its timer is independent of the task executor's three-second emergency-stop window. The sample footprint and speed limits require hardware validation.
+`zkxs_dwb_hot::HotDwbLocalPlanner` publishes velocity commands on `/navigation/cmd_vel`. The configured `HotProgressChecker` counts translation over 0.10 m or heading change over 0.5 rad as progress within the 25 s window. Its timer is independent of the task executor's three-second emergency-stop window. The sample footprint and speed limits require hardware validation.
 
-Vision stays resident. Its [vehicle whitelist](vision/config/capabilities.yaml)
-limits positive int32 IDs. An empty list permits none. Algorithm parameters
+Vision stays resident. The launch intersects the [vehicle whitelist](vision/config/capabilities.yaml)
+with the compute profile's allowed IDs, implemented features and configured
+inputs. Manual camera startup retains the configured eligibility. Disabling
+the camera, color or the required mount transform removes both features.
+A known-size AprilTag supports PnP without aligned depth. The default QR
+side length is zero and requires registered depth. An empty whitelist
+permits no features. Use positive int32 IDs. Algorithm parameters
 belong in [zkxs_vision_control/config](../../vision/zkxs_vision_control/config).
 Use Task to request activation.
 
@@ -122,7 +152,14 @@ For batch weight changes, call the controller node's standard `set_parameters_at
 
 ## Orbbec camera
 
-Set devices.orbbec.startup to auto for startup or manual for individual testing.
+Set `devices.orbbec.startup` to `auto` for automatic startup or `manual` for individual testing.
+The default YUYV profile uses the Jetson NV12 pool. Keep depth registered to
+the color grid. The driver resamples once. Consumers use the aligned pixels
+directly. For [MJPG fallback](../../drivers/orbbec_drive/README.md), turn off
+the pool, use SW alignment with COLOR, full_frame and frame sync, and
+redeploy both roles. Vision then defaults to raw. HEVC previews are unavailable.
+The depth and LiDAR profiles have independent availability under the media
+master switch.
 Choose serial_number in robot_core/config/devices/orbbec.yaml. The default empty
 string allows single-camera discovery. The wrapper keeps the V4L2 backend and
 /camera/camera node, with two retries two seconds apart.

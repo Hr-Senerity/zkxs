@@ -1,6 +1,20 @@
 # robot_core 容器环境
 
-目标为 Jetson Orin NX，容器使用 ARM64 Ubuntu 24.04 和 ROS 2 Jazzy。镜像提供系统库、`robot_localization`、Fast DDS、Python 串口库及 `v4l-utils`。Compose 默认运行等待进程，可用 `exec robot_core bash` 进入容器。
+目标为 Jetson Orin NX，容器使用 ARM64 Ubuntu 24.04 和 ROS 2 Jazzy。镜像提供系统库、`robot_localization`、Fast DDS、Python 串口库及 `v4l-utils`。独立开发 Compose 默认运行等待进程，可用 `exec robot_core bash` 进入容器。
+
+## 部署选型与启动
+
+联合部署先核对 [docker/zkxs.env](../zkxs.env)。Core 与 Vision 必须使用同一检出、车号和五项选型。[公共硬件表](../../model/common/zkxs_device_launch/config/hardware.yaml) 由宿主预检和两端启动入口共同读取。旧 Track 配置缺少新增字段时使用下列默认值。显式空值、未登记型号或不兼容组合会阻止部署。
+
+```ini
+ZKXS_VEHICLE_TYPE=track
+ZKXS_LIDAR_MODEL=rs_airy
+ZKXS_IMU_MODEL=rs_airy
+ZKXS_CAMERA_MODEL=orbbec_gemini_345lg
+ZKXS_COMPUTE_MODEL=orin_nx
+```
+
+Airy 内置主 IMU 复用雷达驱动，底盘 IMU 仍独立发布。设备停用在 [startup.yaml](../../model/launch/track_launch/robot_core/config/startup.yaml) 设为 `disabled`。网关的 `hardware` 只反映部署选型，运行状态看设备诊断，运动模式看 SDK 反馈。相机禁用时仍可提供雷达点云，雷达禁用时仍可提供相机深度。Vision 的功能列表受车型与主控许可、外参和可用输入共同约束。详见 [Track 启动入口](../../model/launch/track_launch/README.md)。
 
 ## Jetson 开发容器
 
@@ -23,7 +37,7 @@ sudo systemd-run --unit=zkxs-dev-robot-core-usb --property=StartLimitIntervalSec
   --setenv=ROBOT_USB_DEV_DIR="$ROBOT_USB_DEV_DIR" \
   /bin/bash /run/zkxs-dev-robot-core/project-usb-devices.sh
 source docker/deploy-compose.sh
-camera_overlay | docker compose --project-directory "$PWD" -p zkxs-dev-robot-core \
+camera_overlay | docker compose --project-directory "$PWD" --env-file docker/zkxs.env -p zkxs-dev-robot-core \
   -f docker/robot_core/compose.yaml -f docker/robot_core/compose.dev.yaml \
   -f - up -d --no-build --pull never robot_core
 ```
@@ -33,6 +47,8 @@ camera_overlay | docker compose --project-directory "$PWD" -p zkxs-dev-robot-cor
 ### Core 一次构建
 
 OrbbecSDK_ROS2（导入基线 ffba347）和 [MOLA](#mola-运行与隔离验收) 直接随 zkxs 检出。厂商 SDK、模型和符号链接必须完整保留。Nav2 仍是固定提交的官方子模块，在宿主检出后执行 `git submodule update --init --recursive -- model/planning/navigation2`。
+
+从旧版升级或常规构建，优先在开发容器里执行 `cd /workspace/zkxs && bash scripts/build-workspace.sh robot_core`。公共启动包已由 `model/drivers/zkxs_device_launch` 移至 `model/common/zkxs_device_launch`，脚本会识别旧 CMake 路径并处理该包缓存。Vision 也要使用自己的构建入口重新构建。下列裸 colcon 示例仅用于已确认缓存路径正确的新环境。
 
 在 Core 容器的新 shell 里使用以下入口。不要预先加载旧工作区。手动和部署共用 [包选择](colcon-defaults.yaml) 与 [分包参数](core-package-options.cmake)，同一输出目录一次只运行一个构建。
 
@@ -86,7 +102,7 @@ ros2 launch track_launch mola_grid.launch.py params_file:=/tmp/isolated-grid.yam
 
 ## 网络
 
-`robot_core` 默认使用 `network_mode: host`。旧命令如另行指定 host 覆盖文件，请删除对应的额外 `-f` 参数，保留角色基础配置和需要的开发或部署覆盖。应用直接通过 NX 的接口、地址和路由通信。网关由应用选择监听地址和端口，端口与宿主进程共用。LAN 访问范围由应用监听配置和 NX 防火墙决定。ROS 默认使用域 `42` 和 Fast DDS UDPv4。开发电脑上的 RViz2 使用相同域，并需要局域网允许 DDS 发现和流量。
+`robot_core` 默认使用 `network_mode: host`。旧命令如另行指定 host 覆盖文件，请删除对应的额外 `-f` 参数，保留角色基础配置和需要的开发或部署覆盖。应用直接通过 NX 的接口、地址和路由通信。网关由应用选择监听地址和端口，端口与宿主进程共用。LAN 访问范围由应用监听配置和 NX 防火墙决定。独立开发容器默认使用域 `42` 和 Fast DDS UDPv4。正式双容器默认使用 mixed。开发电脑上的 RViz2 使用相同域，并需要局域网允许 DDS 发现和流量。
 
 ## Orbbec 设备权限与恢复
 
@@ -109,7 +125,7 @@ Fast DDS 在进程启动时从只读挂载的 `config/fastdds` 加载配置。�
 
 可选的 `ROBOT_STM32_BY_ID=/dev/serial/by-id/<设备链接>` 为有固定路径需求的调用提供 `/dev/robot-base`。也接受宿主创建的 `/dev/serial/by-path/...`。其他设备自动出现，无需逐台配置。Linux 缺少设备驱动或者 udev 没有生成某种链接时，容器也没有对应节点或链接。
 
-专用目录 `/dev/zkxs-robot-core-dev` 在宿主 devtmpfs 上硬链接设备，保留其所有者、模式和 ACL。容器把该目录只读挂到 `/dev`，使用 UID/GID `1000:1000`，并补充 NX 的 `dialout`、`video`、`plugdev` 组。设备 cgroup 允许 USB 串口、V4L2 和 USB 总线的动态次设备号读写。能否打开节点仍受宿主设备权限限制。需要 USB 控制或写访问时，按设备用途在宿主配置 udev 权限，并核对 UID/GID 或 ACL。改变同一设备节点的权限会反映到容器。变更容器补充组需一次重建。
+专用目录 `/dev/zkxs-robot-core-dev` 在宿主 devtmpfs 上硬链接设备，保留其所有者、模式和 ACL。容器把该目录只读挂到 `/dev`，独立开发使用 UID/GID `1000:1000`，联合部署使用部署用户的 UID/GID，并补充 NX 的 `dialout`、`video`、`plugdev` 组。设备 cgroup 允许 USB 串口、V4L2 和 USB 总线的动态次设备号读写。能否打开节点仍受宿主设备权限限制。需要 USB 控制或写访问时，按设备用途在宿主配置 udev 权限，并核对 UID/GID 或 ACL。改变同一设备节点的权限会反映到容器。变更容器补充组需一次重建。
 
 容器维持非特权、无附加 capabilities 和 `no-new-privileges`。投影除 USB 与基础节点外，只增列已有的 `nvmap`、`host1x-fence`、`dri/renderD128`、`nvgpu/igpu0/ctrl`、`v4l2-nvenc` 字符设备。Orin NX 上 VIC 转换需要读写 `/dev/nvgpu/igpu0/ctrl`，新增设备规则后需重新部署并重建 Core 容器。宿主磁盘、板载串口和 CSI 节点不在其中。每个独立部署使用自己的目录及 PTY 实例，`/dev/shm` 由容器使用专用 tmpfs。交互终端使用 `docker compose exec`，启动一次性任务时用 `run -T`。
 
@@ -131,12 +147,14 @@ export ROS_BASE_IMAGE=docker.m.daocloud.io/library/ros:jazzy-ros-base-noble@sha2
 
 ## 与 vision 联调
 
-两个目录位于同一工作树且相关镜像准备好后，使用两个默认的 host 配置。两个容器使用相同的 `ROS_DOMAIN_ID` 和 Fast DDS UDPv4，通过 NX 网络命名空间发现 ROS 2 节点。
+整车联调使用上面的联合部署入口，两个角色共用部署用户、摄像头套接字目录和 DDS 配置。仅叠加两份基础 Compose 会启动等待进程，缺少源码和相机共享目录，不能用于验收。以下命令在 NX 宿主机检查默认项目下的两个运行容器。自定义项目名时替换容器名称。
 
 ```bash
-docker compose --project-directory . -p zkxs \
-  -f docker/robot_core/compose.yaml \
-  -f docker/vision/compose.yaml up -d
+for c in zkxs-robot_core-1 zkxs-vision-1; do
+  sudo docker exec "$c" printenv ZKXS_VEHICLE_ID ZKXS_VEHICLE_TYPE \
+    ZKXS_LIDAR_MODEL ZKXS_IMU_MODEL ZKXS_CAMERA_MODEL ZKXS_COMPUTE_MODEL \
+    ROS_DOMAIN_ID ZKXS_DDS_MODE FASTRTPS_DEFAULT_PROFILES_FILE
+done
 ```
 
 ## 部署时选择 Fast DDS 传输

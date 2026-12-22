@@ -26,6 +26,16 @@ class StrictLoader(yaml.SafeLoader):
         return result
 
 
+def hardware(package):
+    """Resolve the same data as host preflight, from this ROS overlay only."""
+    import runpy
+    from ament_index_python.packages import get_package_share_path
+    config = runpy.run_path(str(package / 'vehicle_config.py'))
+    return config['resolve_hardware'](
+        package, os.environ, get_package_share_path('zkxs_device_launch') / 'config/hardware.yaml',
+        get_package_share_path('zkxs_vehicle_selection') / 'package.xml')
+
+
 def policies(path):
     with open(path, encoding='utf-8') as stream:
         data = yaml.load(stream, Loader=StrictLoader)
