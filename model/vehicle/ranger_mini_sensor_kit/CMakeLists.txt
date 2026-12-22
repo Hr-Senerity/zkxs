@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(ranger_mini_sensor_kit)
+find_package(ament_cmake REQUIRED)
+install(DIRECTORY urdf launch DESTINATION share/${PROJECT_NAME})
+ament_package()

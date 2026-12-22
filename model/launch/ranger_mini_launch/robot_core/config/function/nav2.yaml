@@ -1,0 +1,204 @@
+# RM3 OFFLINE PROFILE. No physical calibration. Generate vehicle values before deployment.
+planner_server:
+  ros__parameters:
+    expected_planner_frequency: 2.0
+    planner_plugins: [GridBased]
+    GridBased:
+      plugin: zkxs_cost_aware_smac::CostAwareSmacLattice
+      tolerance: 0.10
+      allow_unknown: true
+      # Two searches (including clearance passes) and a 0.65 s wait must
+      # leave time for a guarded recovery before the first-command timeout.
+      max_planning_time: 1.35
+      terminal_checking_interval: 256
+      lattice_filepath: "$(find-pkg-share nav2_smac_planner)/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
+      allow_reverse_expansion: false
+      lookup_table_size: 5.0
+      smooth_path: false
+
+controller_server:
+  ros__parameters:
+    controller_frequency: 25.0
+    # Publish zero speed while waiting briefly for a legal control trajectory.
+    failure_tolerance: 1.30
+    odom_topic: /odom
+    enable_stamped_cmd_vel: true
+    controller_plugins: [FollowPath]
+    progress_checker_plugins: [progress_checker]
+    goal_checker_plugins: [goal_checker]
+    progress_checker:
+      plugin: zkxs_dwb_hot::HotProgressChecker
+      required_movement_radius: 0.10
+      required_movement_angle: 0.5
+      movement_time_allowance: 25.0
+    goal_checker:
+      plugin: zkxs_dwb_hot::HotGoalChecker
+      xy_goal_tolerance: 0.15
+      yaw_goal_tolerance: 0.20
+    FollowPath:
+      plugin: zkxs_dwb_hot::HotDwbLocalPlanner
+      obstacle_resume_scan_topic: /rslidar_points_filtered
+      trajectory_generator_name: zkxs_dwb_hot::TranslationFirstTrajectoryGenerator
+      rm3:
+        enabled: true
+        min_turn_radius_m: 0.5
+        front_axle_offset_m: 0.247
+        wheel_track_m: 0.37
+        max_inner_rad: 0.68
+        wheel_radius_m: 0.1
+        max_wheel_rpm: 45.0
+        cmd_linear_on_mps: 0.005
+        cmd_yaw_on_rad_s: 0.015
+        max_forward_mps: 0.3
+        max_reverse_mps: 0.15
+        max_yaw_rad_s: 0.5
+      min_vel_x: 0.0
+      max_vel_x: 0.25
+      min_vel_y: 0.0
+      max_vel_y: 0.0
+      max_vel_theta: 0.45
+      max_vel_theta_moving: 0.35
+      min_speed_xy: 0.0
+      max_speed_xy: 0.25
+      min_speed_theta: 0.0
+      acc_lim_x: 0.30
+      acc_lim_y: 0.0
+      acc_lim_theta: 0.60
+      decel_lim_x: -0.30
+      decel_lim_y: 0.0
+      decel_lim_theta: -0.60
+      vx_samples: 20
+      vy_samples: 1
+      vtheta_samples: 61
+      sim_time: 1.7
+      linear_granularity: 0.05
+      angular_granularity: 0.025
+      prune_distance: 1.0
+      forward_prune_distance: 1.0
+      transform_tolerance: 0.2
+      xy_goal_tolerance: 0.15
+      trans_stopped_velocity: 0.01
+      short_circuit_trajectory_evaluation: true
+      critics: [RotateToGoal, Oscillation, BaseObstacle, PathDist, GoalDist, PathAlign, GoalAlign, ObstacleFootprint]
+      BaseObstacle.scale: 0.02
+      # BaseObstacle checks the trajectory center. Reject a collision at the
+      # edge of the synthetic test footprint before the vehicle gets there.
+      ObstacleFootprint.scale: 0.02
+      PathAlign.scale: 6.0
+      PathAlign.forward_point_distance: 0.1
+      GoalAlign.scale: 8.0
+      GoalAlign.forward_point_distance: 0.1
+      PathDist.scale: 6.0
+      GoalDist.scale: 20.0
+      RotateToGoal.scale: 24.0
+      RotateToGoal.slowing_factor: 5.0
+      RotateToGoal.lookahead_time: -1.0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      global_frame: map
+      robot_base_frame: base_link
+      rolling_window: true
+      width: 5
+      height: 5
+      resolution: 0.05
+      footprint: "[[0.400,0.320],[0.400,-0.320],[-0.400,-0.320],[-0.400,0.320]]"
+      footprint_padding: 0.050
+      update_frequency: 5.0
+      publish_frequency: 2.0
+      # Gateway readiness needs stamped publications even when a stationary grid is unchanged.
+      always_send_full_costmap: true
+      plugins: [obstacle_layer, inflation_layer]
+      obstacle_layer:
+        plugin: nav2_costmap_2d::ObstacleLayer
+        observation_sources: airy
+        airy:
+          # Use the self-filtered Airy scan before the localization pipeline.
+          topic: /rslidar_points_filtered
+          sensor_frame: rslidar
+          data_type: PointCloud2
+          expected_update_rate: 0.45
+          marking: true
+          clearing: true
+          obstacle_max_range: 6.0
+          raytrace_max_range: 8.0
+          min_obstacle_height: 0.05
+          max_obstacle_height: 1.50  # Offline wall replay only. Low targets unverified.
+      inflation_layer:
+        plugin: nav2_costmap_2d::InflationLayer
+        inflation_radius: 0.65  # padded circumscribed radius 0.583 m + at least one cell
+        cost_scaling_factor: 3.0
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      global_frame: map
+      robot_base_frame: base_link
+      # 固定规划栅格分辨率，兼容 10 cm 的旧地图和 5 cm 的差速原语。
+      rolling_window: true
+      width: 20
+      height: 20
+      resolution: 0.05
+      track_unknown_space: true
+      footprint: "[[0.400,0.320],[0.400,-0.320],[-0.400,-0.320],[-0.400,0.320]]"
+      footprint_padding: 0.050
+      update_frequency: 4.0
+      publish_frequency: 1.0
+      always_send_full_costmap: true
+      plugins: [static_layer, obstacle_layer, inflation_layer]
+      static_layer:
+        plugin: nav2_costmap_2d::StaticLayer
+        map_topic: /map
+        map_subscribe_transient_local: true
+      obstacle_layer:
+        plugin: nav2_costmap_2d::ObstacleLayer
+        # 实时障碍覆盖已观测的未知格，静态占据格仍保留。
+        combination_method: 1
+        observation_sources: airy
+        airy:
+          topic: /lidar_odometry/deskewed_scan_points
+          sensor_frame: rslidar
+          data_type: PointCloud2
+          expected_update_rate: 0.45
+          marking: true
+          clearing: true
+          obstacle_max_range: 6.0
+          raytrace_max_range: 8.0
+          min_obstacle_height: 0.05
+          max_obstacle_height: 1.50  # Offline wall replay only. Low targets unverified.
+      inflation_layer:
+        plugin: nav2_costmap_2d::InflationLayer
+        inflation_radius: 0.65  # padded circumscribed radius 0.583 m + at least one cell
+        cost_scaling_factor: 3.0
+
+behavior_server:
+  ros__parameters:
+    global_frame: map
+    local_frame: map
+    robot_base_frame: base_link
+    enable_stamped_cmd_vel: true
+    cycle_frequency: 25.0
+    behavior_plugins: [backup, wait]
+    backup:
+      plugin: zkxs_dwb_hot::GuardedBackUp
+    wait:
+      plugin: nav2_behaviors::Wait
+
+bt_navigator:
+  ros__parameters:
+    default_nav_to_pose_bt_xml: "$(find-pkg-share ranger_mini_launch)/robot_core/config/function/ranger_mini_navigate_to_pose.xml"
+    default_nav_through_poses_bt_xml: "$(find-pkg-share ranger_mini_launch)/robot_core/config/function/ranger_mini_navigate_through_poses.xml"
+    error_code_names: [follow_path_error_code, compute_path_error_code, backup_error_code]
+    default_server_timeout: 100
+    # Wait for a canceled FollowPath result across two 40 ms cycles.
+    # No change to velocity validity, watchdogs, or when cancellation starts.
+    default_cancel_timeout: 100
+    global_frame: map
+    robot_base_frame: base_link
+    odom_topic: /odom
+    navigators: [navigate_to_pose, navigate_through_poses]
+    navigate_to_pose:
+      plugin: nav2_bt_navigator::NavigateToPoseNavigator
+    navigate_through_poses:
+      plugin: nav2_bt_navigator::NavigateThroughPosesNavigator

@@ -1,0 +1,25 @@
+# RM3 OFFLINE PROFILE. No physical calibration. Generate vehicle values before deployment.
+zkxs_mola_grid:
+  ros__parameters:
+    scan_topic: /lidar_odometry/deskewed_scan_points
+    map_topic: /map
+    map_frame: map
+    sensor_frame: rslidar
+    map_root: /workspace/zkxs/maps/mola_grid
+    mola_save_service: /map_save
+    mola_load_service: /map_load
+
+    # Height in the map frame, distances in the horizontal plane.
+    min_height: 0.05
+    max_height: 1.50  # Offline wall replay only. Low targets unverified.
+    min_range: 0.25
+    marking_range: 6.0
+    clearing_range: 8.0
+
+    max_points_per_scan: 30000
+    max_rays_per_scan: 2048
+    max_cloud_bytes: 33554432
+    scan_processing_hz: 20.0
+    publish_hz: 2.0
+    tf_wait_s: 0.20
+    mola_timeout_s: 30.0

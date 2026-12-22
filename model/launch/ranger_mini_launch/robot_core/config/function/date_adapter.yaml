@@ -1,0 +1,58 @@
+# RANGER MINI 3.0 Airy static replay only. No steering sweep or low obstacle acceptance.
+airy_imu_adapter:
+  ros__parameters:
+    topics:
+      input_imu: /rslidar_imu_data
+      output_imu: /rslidar_imu_data_corrected
+    frames:
+      output_imu: rslidar
+    calibration:
+      enabled: true
+      rotation_xyzw:
+      - -0.7092829200947135
+      - 0.7049234364653993
+      - -4.5281935833548284e-05
+      - 0.0008282108877144895
+      linear_acceleration_scale: 9.80665
+      angular_velocity_bias_rad_s:
+      - 0.0
+      - 0.0
+      - 0.0
+    timestamp_checks:
+      drop_non_increasing: false
+pointcloud_filter:
+  ros__parameters:
+    topics:
+      input_cloud: /rslidar_points
+      input_depth: 2
+      output_cloud: /rslidar_points_filtered
+    deskew:
+      enabled: false
+      topics:
+        input_imu: /rslidar_imu_data_corrected
+        input_odometry: /lidar_odometry/pose
+        output_status: /navigation/deskew_status
+      frames:
+        map: map
+        base: base_link
+        lidar: rslidar
+      motion:
+        source: imu
+        tf_wait_timeout_sec: 0.3
+        imu_wait_timeout_sec: 0.5
+      timestamp_checks:
+        max_scan_duration_sec: 0.2
+        max_cloud_age_sec: 0.5
+        drop_non_increasing: true
+    box_filter:
+      enabled: true
+      mode: exclude_inside
+      min_x_m: -0.674
+      max_x_m: 0.048
+      min_y_m: -0.264
+      max_y_m: 0.25
+      min_z_m: -0.636
+      max_z_m: 0.007
+    voxel_filter:
+      enabled: true
+      leaf_size_m: 0.05

@@ -1,0 +1,13 @@
+zkxs_velocity_arbiter:
+  ros__parameters:
+    base_frame: base_link
+    publish_hz: 100
+    authorization_timeout_ms: 250
+    health_timeout_ms: 85
+    command_timeout_ms: 100
+    navigation_first_command_timeout_ms: 5000
+    vision_first_command_timeout_ms: 5000
+    max_future_ms: 0
+    stop_dwell_ms: 150
+    rm3_body_only: true
+    rm3_source_guard: true
