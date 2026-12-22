@@ -1,5 +1,8 @@
 #include "zkxs_vehicle_gateway/chassis.hpp"
 #include "zkxs_vehicle_gateway/api.hpp"
+#include "zkxs_vehicle_gateway/hardware.hpp"
+
+#include <rcl_interfaces/msg/parameter_descriptor.hpp>
 
 #include <zkxs_mola_grid/map_bundle.hpp>
 
@@ -406,6 +409,11 @@ Api::Api(RosAdapter & ros, const std::filesystem::path & directory,
       {"media_profiles", media_.profiles()}}},
     {"alerts", Json::array()}, {"active_task", nullptr}, {"control", control()}, {"vision", vision_json(nullptr)}};
   state_["capabilities"]["parameters"] = true;
+  rcl_interfaces::msg::ParameterDescriptor descriptor;
+  descriptor.read_only = true;
+  add_hardware(state_, [&](const std::string & name) {
+      return ros.declare_parameter<std::string>(name, "", descriptor);
+    });
   parameters_ = std::make_unique<VehicleParameters>(ros_, media_);
   tick();
 }
@@ -2339,7 +2347,7 @@ Json Api::media_command(Stream & stream, const Json & object)
     if (type == "subscribe") {
       const auto name = string(object,"stream_id");
       const auto level = string(object,"profile");
-      const auto profiles = media_.profiles();
+      const auto & profiles = state_.at("capabilities").at("media_profiles");
       for (std::size_t i=0; i<profiles.size(); ++i) {
         const auto & profile = profiles[i];
         if (profile["stream_id"] == name && profile["profile"] == level) {
