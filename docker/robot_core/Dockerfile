@@ -31,7 +31,7 @@ RUN apt-get update \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        libeigen3-dev libgflags-dev libgl-dev libgoogle-glog-dev libopencv-dev \
+        libxtensor-dev libxsimd-dev libeigen3-dev libgflags-dev libgl-dev libgoogle-glog-dev libopencv-dev \
         libssl-dev libsqlite3-dev libyaml-cpp-dev libzstd-dev nlohmann-json3-dev pkg-config \
         python3-psutil python3-tabulate \
         ros-jazzy-ament-cmake-gtest ros-jazzy-ament-lint-auto ros-jazzy-ament-lint-common \

@@ -52,3 +52,21 @@ ros2 launch zkxs_task_executor task_executor.launch.py
 | Vision → 仲裁器 | `/vision/cmd_vel` · `AuthorizedTwist` | 由可核实正在运行的实例发布。只有匹配 Task 命令中的非零 `authorization_epoch` 和现有 `SpeedAuthorization` 才能发速。每新授权首条 `seq=1`，同授权递增，使用原采集时间，丢弃旧运行实例结果。 |
 
 切换、等待停止或等待 READY 超过 5 秒会报告失败。停止未确认时 Task 继续发停机和 NONE，其他运动入口保持互斥。对端回归并回报当前停止代后，仍要重新确认锁零和底盘停稳，随后才释放互斥；原目标不会续跑。Task 重启看到对端残留运行或仲裁仍报 VISION 时发新的停机代，新的 Vision 功能仍由终端显式请求。
+
+## Fixed route connection and recovery
+
+Track uses the original map binding and operator lease across all legs.
+A start more than 0.12 m from the confirmed route cursor needs a separate
+GridBased plan. Entry distances above 2 m are rejected. Each connector runs
+as a separate FollowPath goal. The next leg requires the previous result,
+revoked motion authority, a new standstill sample and a fresh map pose
+within 0.17 m of the checkpoint. The outer task deadline still applies.
+
+After FollowPath errors 104 or 106, one bypass per attempt can rejoin
+1.60 m ahead on a nearly straight span, leaving at least 0.35 m to the end.
+The connector must remain inside the bounded corridor checked in route.cpp.
+Corners, lack of a valid plan and repeated blocks leave the route blocked.
+There is no direct reverse command. After an emergency stop the operator
+must explicitly resume. Connector feedback cannot consume original path
+progress. During tracking, fresh TF motion bounds forward progress to a
+short ordered arc so vertices missed at bends do not freeze the cursor.

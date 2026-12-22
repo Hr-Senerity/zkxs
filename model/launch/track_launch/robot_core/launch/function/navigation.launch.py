@@ -42,6 +42,7 @@ def start_navigation(context):
         Node(package=package, executable=executable, name=name, output='screen',
              parameters=[params], remappings=[
                  ('cmd_vel', '/navigation/recovery_cmd_vel' if name == 'behavior_server'
+                  else '/navigation/guarded_cmd_vel' if name == 'controller_server'
                   else '/navigation/cmd_vel'),
              ])
         for package, executable, name in servers

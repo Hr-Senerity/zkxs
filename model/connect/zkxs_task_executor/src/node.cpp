@@ -340,38 +340,55 @@ void TaskExecutor::configure_follow_path()
     path_tf_listener_ = std::make_unique<tf2_ros::TransformListener>(
       *path_tf_, shared_from_this(), false);
     follow_ = rclcpp_action::create_client<Follow>(this, "/follow_path");
+    route_planner_ = rclcpp_action::create_client<Plan>(this, "/compute_path_to_pose");
   }
 }
 
 void TaskExecutor::confirm_path_progress()
 {
-  auto & route = task();
-  try {
-    const auto pose = path_tf_->lookupTransform("map", "base_link", tf2::TimePointZero);
-    const auto age = now().nanoseconds() - stamp_ns(pose.header.stamp);
-    if (age < 0 || age > 500000000) {
-      return;
+  double x, y;
+  if (!route_position(x, y)) {return;}
+  auto & line = task();
+  auto & progress = attempt_->route;
+  if (!progress.anchored) {
+    progress.anchor_x = x;
+    progress.anchor_y = y;
+    progress.anchored = true;
+  }
+  const double move = std::hypot(x - progress.anchor_x, y - progress.anchor_y);
+  if (move >= 0.005) {
+    progress.credit = std::min(0.20, progress.credit + 1.6 * move);
+    progress.anchor_x = x;
+    progress.anchor_y = y;
+  }
+  // A tight turn may miss an individual sampled vertex. Project onto the
+  // next short arc only; nearest-point search over a loop would skip legs.
+  const auto first = line.path_segment;
+  const double initial = line.path_fraction;
+  double arc = 0., used = 0., best = 0.20;
+  for (std::size_t i = first; i + 1 < line.path.size() && arc < progress.credit; ++i) {
+    const auto & a = line.path[i];
+    const auto & b = line.path[i + 1];
+    const double dx = b.x_m - a.x_m, dy = b.y_m - a.y_m;
+    const double length = std::hypot(dx, dy);
+    const double from = i == first ? initial : 0.;
+    const double until = std::min(1., from + (progress.credit - arc) / length);
+    const double fraction = std::clamp(((x - a.x_m) * dx + (y - a.y_m) * dy) /
+      (length * length), from, until);
+    const double error = std::hypot(x - std::lerp(a.x_m, b.x_m, fraction),
+      y - std::lerp(a.y_m, b.y_m, fraction));
+    if (error < best) {
+      best = error;
+      used = arc + length * (fraction - from);
+      line.path_segment = static_cast<uint16_t>(i);
+      line.path_fraction = fraction;
     }
-    const auto & position = pose.transform.translation;
-    const auto & start = route.path[route.path_segment];
-    const auto & end = route.path[route.path_segment + 1];
-    const auto dx = end.x_m - start.x_m, dy = end.y_m - start.y_m;
-    const auto fraction = std::clamp(((position.x - start.x_m) * dx +
-      (position.y - start.y_m) * dy) / (dx * dx + dy * dy), 0., 1.);
-    const auto deviation = std::hypot(position.x - std::lerp(start.x_m, end.x_m, fraction),
-      position.y - std::lerp(start.y_m, end.y_m, fraction));
-    if (deviation > 0.35 || !std::isfinite(deviation)) {
-      return;
-    }
-    route.path_fraction = std::max(route.path_fraction, fraction);
-    if (static_cast<std::size_t>(route.path_segment) + 2 < route.path.size() &&
-      fraction >= 0.95 && std::hypot(position.x - end.x_m, position.y - end.y_m) <= 0.15)
-    {
-      ++route.path_segment;
-      route.path_fraction = 0;
-    }
-  } catch (const tf2::TransformException &) {
-    // Progress cannot advance without a fresh transform.
+    arc += length * (1. - from);
+  }
+  progress.credit = std::max(0., progress.credit - used);
+  if (line.path_fraction >= 1. && static_cast<std::size_t>(line.path_segment) + 2 < line.path.size()) {
+    ++line.path_segment;
+    line.path_fraction = 0.;
   }
 }
 
@@ -402,14 +419,21 @@ void TaskExecutor::dispatch(Attempt & execution)
       result.pose.orientation.w = std::cos(yaw / 2);
       return result;
     };
-  execution.sent = true;
-  execution.sent_at = Clock::now();
   try {
+    if (!task().path.empty() && !prepare_route(execution)) {return;}
+    execution.sent = true;
+    execution.sent_at = Clock::now();
     if (!task().path.empty()) {
       Follow::Goal goal;
       goal.controller_id = "FollowPath";
       goal.goal_checker_id = "goal_checker";
       goal.progress_checker_id = "progress_checker";
+      if (execution.route.leg != RouteLeg::Original) {
+        goal.path = execution.route.connector;
+        goal.path.header.stamp = stamp;
+        send_goal(*follow_, goal);
+        return;
+      }
       goal.path.header.stamp = stamp;
       goal.path.header.frame_id = "map";
       const auto & a = task().path[task().path_segment];
@@ -451,18 +475,22 @@ void TaskExecutor::send_goal(rclcpp_action::Client<Action> & client, const typen
   using Handle = rclcpp_action::ClientGoalHandle<Action>;
   const auto id = task().task_id;
   const auto generation = task().execution_epoch;
+  const auto serial = ++attempt_->action_serial;
   typename rclcpp_action::Client<Action>::SendGoalOptions options;
   options.goal_response_callback =
-    [this, id, generation](typename Handle::SharedPtr accepted) {
+    [this, id, generation, serial](typename Handle::SharedPtr accepted) {
+      if (!matches(id, generation) || attempt_->action_serial != serial) {return;}
       goal_reply(id, generation, accepted ? ActiveGoal(std::move(accepted)) : ActiveGoal{});
     };
   options.feedback_callback =
-    [this, id, generation](typename Handle::SharedPtr,
+    [this, id, generation, serial](typename Handle::SharedPtr,
       std::shared_ptr<const typename Action::Feedback> data) {
+      if (!matches(id, generation) || attempt_->action_serial != serial) {return;}
       feedback(id, generation, *data);
     };
   options.result_callback =
-    [this, id, generation](const typename Handle::WrappedResult & value) {
+    [this, id, generation, serial](const typename Handle::WrappedResult & value) {
+      if (!matches(id, generation) || attempt_->action_serial != serial) {return;}
       result(id, generation, value.code, bool(value.result),
         value.result ? value.result->error_code : 0,
         value.result ? value.result->error_msg : std::string{});
@@ -488,8 +516,12 @@ void TaskExecutor::goal_reply(const std::string & id, uint64_t generation, Activ
     advance_stop();
   } else if (estop()) {
     start_stop(Task::WAIT_ESTOP, "ESTOP_ACTIVE");
+  } else if (!task().path.empty() && !route_authorized()) {
+    start_stop(Task::FAILED, "LEASE_EXPIRED");
   } else if (const auto guard = follow_guard_error()) {
     start_stop(Task::BLOCKED, guard);
+  } else if (execution.goal_rechecks && !same_goal_owner()) {
+    start_stop(Task::FAILED, "LEASE_EXPIRED");
   } else if (const auto error = start_error(task().binding, !task().goals.empty(), !task().path.empty())) {
     start_stop(Task::FAILED, error);
   } else {
@@ -500,10 +532,18 @@ void TaskExecutor::goal_reply(const std::string & id, uint64_t generation, Activ
     }
     highest_epoch_ = execution.grant;
     execution.granted_at = Clock::now();
-    transition(Task::RUNNING, "NAV2_GOAL_ACCEPTED");
+    const auto leg = execution.route.leg;
+    if (leg == RouteLeg::Bypass) {
+      task().nav2_error_code = 0;
+      task().nav2_error_message.clear();
+    }
+    transition(Task::RUNNING, leg == RouteLeg::Entry ? "ROUTE_APPROACH" :
+      leg == RouteLeg::Bypass ? "ROUTE_BYPASS" : "NAV2_GOAL_ACCEPTED");
     // Journal fsync may outlive a short reference. Recheck before issuing motion authority.
     if (const auto guard = follow_guard_error()) {
       start_stop(Task::BLOCKED, guard);
+    } else if (execution.goal_rechecks && !same_goal_owner()) {
+      start_stop(Task::FAILED, "LEASE_EXPIRED");
     } else if (!storage_failed_) {
       authorize(execution.grant, Authorization::NAVIGATION);
     }
@@ -533,7 +573,7 @@ void TaskExecutor::feedback(const std::string & id, uint64_t generation, const F
   if constexpr (std::is_same_v<Feedback, Follow::Feedback>) {
     task().distance_remaining_m = std::isfinite(fb.distance_to_goal) ? fb.distance_to_goal : 0.;
     task().controller_speed_mps = std::isfinite(fb.speed) ? fb.speed : 0.;
-    confirm_path_progress();
+    if (attempt_->route.leg == RouteLeg::Original) {confirm_path_progress();}
   } else {
     task().distance_remaining_m = fb.distance_remaining;
     task().eta_s = rclcpp::Duration(fb.estimated_time_remaining).seconds();
@@ -570,11 +610,43 @@ void TaskExecutor::result(
     task().nav2_error_code = error;
     task().nav2_error_message = message.substr(0, 1024);
   }
+  // GOAL_OCCUPIED is a terminal Nav2 result, not a motion command.
+  // Allow three bounded planning windows for the SAME single-point task.
+  // Between windows relinquish authorization and complete a fresh stop
+  // handshake. Never lengthen the first-command or stopped-motion watchdog.
+  if (has_result && code == rclcpp_action::ResultCode::ABORTED && error == 206 &&
+    task().status == Task::RUNNING && task().goals.empty() && task().path.empty() &&
+    !task().continuous_follow && execution.goal_rechecks < 2 && same_goal_owner() &&
+    !estop() && !storage_failed_ && Clock::now() - execution.started < task_timeout_)
+  {
+    ++execution.goal_rechecks;
+    start_stop(Task::RUNNING, "WAITING_FOR_GOAL_CLEARANCE");
+    return;
+  }
   const bool success = code == rclcpp_action::ResultCode::SUCCEEDED && has_result && error == 0;
   const bool blocked = !task().path.empty() && has_result &&
     code == rclcpp_action::ResultCode::ABORTED &&
     (error == Follow::Result::PATIENCE_EXCEEDED || error == Follow::Result::FAILED_TO_MAKE_PROGRESS ||
     error == Follow::Result::NO_VALID_CONTROL || error == Follow::Result::CONTROLLER_TIMED_OUT);
+  if (!task().path.empty()) {
+    auto & route = execution.route;
+    if (success && route.leg == RouteLeg::Original) {
+      task().path_segment = static_cast<uint16_t>(task().path.size() - 2);
+      task().path_fraction = 1.;
+    }
+    if (success && route.leg != RouteLeg::Original) {
+      start_stop(Task::RUNNING, "ROUTE_JOIN_STOP");
+      return;
+    }
+    if (blocked && route.leg == RouteLeg::Original && !route.bypass_used &&
+      (error == Follow::Result::PATIENCE_EXCEEDED || error == Follow::Result::NO_VALID_CONTROL) &&
+      route_authorized() && select_rejoin(route))
+    {
+      route.bypass_used = true;
+      start_stop(Task::RUNNING, "ROUTE_BYPASS_STOP");
+      return;
+    }
+  }
   start_stop(success ? Task::SUCCEEDED : blocked ? Task::BLOCKED : Task::FAILED,
     success ? "NAV2_SUCCEEDED" : blocked ? "PATH_BLOCKED" : "UPSTREAM_FAILED");
 }
@@ -722,6 +794,45 @@ bool TaskExecutor::accepted_arbiter(uint64_t epoch) const
          arbiter_->message.state == Arbiter::LOCKED && arbiter_->message.source == Authorization::NONE;
 }
 
+bool TaskExecutor::same_goal_owner() const
+{
+  const auto & owner = attempt_->goal_owner;
+  return fresh(lease_, lease_timeout_) && lease_->message.active &&
+    owner.principal == lease_->message.principal &&
+    owner.lease_id == lease_->message.lease_id && owner.lease_epoch == lease_->message.lease_epoch;
+}
+
+void TaskExecutor::recheck_occupied_goal(Attempt & execution)
+{
+  // Called only after the previous Nav2 action has settled and the arbiter
+  // has acknowledged NONE with a newer stationary chassis sample.
+  if (estop()) {
+    start_stop(Task::WAIT_ESTOP, "ESTOP_ACTIVE");
+    return;
+  }
+  if (!same_goal_owner() || storage_failed_ ||
+      Clock::now() - execution.stopped_at >= stop_timeout_ ||
+      Clock::now() - execution.started >= task_timeout_) {
+    start_stop(Task::FAILED, !same_goal_owner() ? "LEASE_EXPIRED" :
+      storage_failed_ ? "STORAGE_FAILED" : "TIMEOUT");
+    return;
+  }
+  if (const auto error = start_error(task().binding, false, false)) {
+    start_stop(Task::FAILED, error);
+    return;
+  }
+  Attempt next;
+  next.started = execution.started;
+  next.action_serial = execution.action_serial;
+  next.goal_owner = execution.goal_owner;
+  next.goal_rechecks = execution.goal_rechecks;
+  execution = std::move(next);
+  task().nav2_error_code = 0;
+  task().nav2_error_message.clear();
+  task().has_feedback = false;
+  transition(Task::RUNNING, "RECHECKING_GOAL");
+}
+
 void TaskExecutor::advance_stop()
 {
   auto & execution = *attempt_;
@@ -762,6 +873,16 @@ void TaskExecutor::advance_stop()
     if (Clock::now() - execution.stopped_at >= stop_timeout_) {
       transition(task().status, "STOP_UNCONFIRMED");
     }
+    return;
+  }
+  if (execution.stop_result == Task::RUNNING && execution.goal_rechecks > 0) {
+    if (arbiter_->message.standstill_confirmed) {
+      recheck_occupied_goal(execution);
+    }
+    return;
+  }
+  if (execution.stop_result == Task::RUNNING) {
+    switch_route_leg(execution);
     return;
   }
   if (execution.stop_result == Task::WAIT_ESTOP) {
@@ -808,6 +929,18 @@ void TaskExecutor::tick()
     return;
   }
   auto & execution = *attempt_;
+  if (execution.stop_result == Task::RUNNING && execution.goal_rechecks > 0) {
+    if (estop()) {
+      start_stop(Task::WAIT_ESTOP, "ESTOP_ACTIVE");
+    } else if (!same_goal_owner() || storage_failed_ ||
+      Clock::now() - execution.started >= task_timeout_ ||
+      Clock::now() - execution.stopped_at >= stop_timeout_) {
+      start_stop(Task::FAILED, !same_goal_owner() ? "LEASE_EXPIRED" :
+        storage_failed_ ? "STORAGE_FAILED" : "TIMEOUT");
+    } else if (const auto error = readiness_error(task().binding, false, false)) {
+      start_stop(Task::FAILED, error);
+    }
+  }
   if (execution.stop_result) {
     if ((execution.stop_result == Task::WAIT_ESTOP || execution.stop_result == Task::BLOCKED) &&
       fresh(readiness_, readiness_timeout_) &&
@@ -822,6 +955,11 @@ void TaskExecutor::tick()
   const auto since = Clock::now();
   if (estop()) {
     start_stop(Task::WAIT_ESTOP, "ESTOP_ACTIVE");
+  } else if (execution.goal_rechecks && !same_goal_owner()) {
+    start_stop(Task::FAILED, "LEASE_EXPIRED");
+  } else if (!task().path.empty() && !route_authorized())
+  {
+    start_stop(Task::FAILED, "LEASE_EXPIRED");
   } else if (const auto guard = follow_guard_error()) {
     start_stop(Task::BLOCKED, guard);
   } else if (storage_failed_ || !fresh(drive_, drive_timeout_) || !drive_->message.healthy ||
@@ -1228,6 +1366,8 @@ void TaskExecutor::mutate(
     journal_.latest_id = next.task_id;
     journal_.tasks.emplace(next.task_id, next);
     attempt_.emplace();
+    attempt_->goal_owner = lease_->message;
+    if (follow) {attempt_->route.owner = lease_->message;}
     out.task = next;
   } else {
     const auto found = journal_.tasks.find(req.task_id);
@@ -1294,6 +1434,8 @@ void TaskExecutor::mutate(
       }
       attempt_.emplace();
       record_navigation_owner();
+      attempt_->goal_owner = lease_->message;
+      if (!selected.path.empty()) {attempt_->route.owner = lease_->message;}
       ++selected.execution_epoch;
       ++selected.revision;
       selected.status = Task::ACCEPTED;

@@ -9,3 +9,4 @@ zkxs_velocity_arbiter:
     vision_first_command_timeout_ms: 5000
     max_future_ms: 25
     stop_dwell_ms: 150
+    planned_reverse_speed_mps: 0.60

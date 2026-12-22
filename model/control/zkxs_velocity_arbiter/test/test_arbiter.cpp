@@ -600,6 +600,30 @@ TEST_F(ArbiterTest, GuardedReverseIsBoundedAndStillHonorsEstop)
   zero();
 }
 
+TEST_F(ArbiterTest, StraightRecoverySharesTheNavigationCeilingAndRejectsTurning)
+{
+  arbiter = Arbiter{{250 * ms, 250 * ms, 200 * ms, 25 * ms, 150 * ms,
+    5000 * ms, 5000 * ms,
+    0.60, 1.0}};
+  const auto apply = [&](double speed, double yaw) {
+      advance(20);
+      health();
+      auto reverse = cmd();
+      reverse.twist = {speed, 0, 0, 0, 0, yaw};
+      arbiter.command(time, Source::navigation, reverse, NavigationCommand::recovery);
+    };
+  arm(Source::navigation, 1);
+  apply(-0.60, 0.0);
+  EXPECT_DOUBLE_EQ(out().velocity.forward, -0.60);
+  apply(-0.601, 0.0);
+  EXPECT_STREQ(out().reason, "INVALID_NAVIGATION_RETREAT");
+  zero();
+  arm(Source::navigation, 2);
+  apply(-0.10, 0.01);
+  EXPECT_STREQ(out().reason, "INVALID_NAVIGATION_RETREAT");
+  zero();
+}
+
 TEST_F(ArbiterTest, ConfiguredNavigationSpeedPreservesTheGuardedReverseBoundary)
 {
   arbiter = Arbiter{{250 * ms, 250 * ms, 200 * ms, 25 * ms, 150 * ms,

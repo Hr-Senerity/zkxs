@@ -11,7 +11,6 @@ namespace
 {
 constexpr Nanoseconds navigation_pause_limit = 6000000000LL;
 constexpr Nanoseconds retreat_limit = 5500000000LL;
-constexpr double retreat_speed_limit = 0.06;
 }
 
 void Limits::validate() const
@@ -281,7 +280,7 @@ void Arbiter::command(Time now, Source source, const Command & input, Navigation
       return;
     }
     if (recovery && !zero) {
-      if (input.twist[0] >= 0.0 || input.twist[0] < -retreat_speed_limit ||
+      if (input.twist[0] >= 0.0 || input.twist[0] < -limits_.planned_reverse_speed ||
         input.twist[1] != 0.0 || input.twist[5] != 0.0)
       {
         revoke("INVALID_NAVIGATION_RETREAT");

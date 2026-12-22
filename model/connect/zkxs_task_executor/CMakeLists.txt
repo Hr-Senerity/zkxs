@@ -20,7 +20,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/ProgramAction.srv" "srv/SetVision.srv" DEPENDENCIES builtin_interfaces)
 ament_export_dependencies(rosidl_default_runtime)
 rosidl_get_typesupport_target(typesupport ${PROJECT_NAME} rosidl_typesupport_cpp)
-add_executable(task_executor_node src/main.cpp src/node.cpp src/restart.cpp src/journal.cpp src/map_coordinator.cpp
+add_executable(task_executor_node src/main.cpp src/node.cpp src/restart.cpp src/route.cpp src/journal.cpp src/map_coordinator.cpp
   src/teleop.cpp src/vision.cpp src/fleet_follow.cpp src/program_manager.cpp src/business_processes.cpp)
 target_compile_features(task_executor_node PRIVATE cxx_std_20)
 target_include_directories(task_executor_node PRIVATE include)

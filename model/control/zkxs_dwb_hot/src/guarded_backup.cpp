@@ -1,3 +1,6 @@
+#include "zkxs_dwb_hot/track_body.hpp"
+#include "zkxs_dwb_hot/retreat_limits.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -36,12 +39,8 @@ using Odometry = nav_msgs::msg::Odometry;
 using Pose = geometry_msgs::msg::Pose2D;
 
 constexpr double max_distance = 0.18;
-constexpr double max_speed = 0.06;
 constexpr double rear_buffer = 0.04;
 constexpr double observation_cell = 0.05;
-// Track footprint (540 x 370 mm) with the configured 50 mm footprint padding.
-constexpr double half_length = 0.320;
-constexpr double half_width = 0.235;
 constexpr double min_height = 0.05;
 constexpr double max_height = 0.50;
 constexpr double split_height = 0.22;
@@ -104,7 +103,7 @@ bool sweptFootprintFree(const Grid & grid, const Pose & pose, double reach)
 
   const double x = (pose.x - origin.position.x) / info.resolution;
   const double y = (pose.y - origin.position.y) / info.resolution;
-  const double radius = std::ceil(std::hypot(half_length + reach, half_width) / info.resolution) + 1.0;
+  const double radius = std::ceil(std::hypot(body::rear + reach, std::max(body::left, body::right)) / info.resolution) + 1.0;
   if (x - radius < 0.0 || y - radius < 0.0 || x + radius >= info.width || y + radius >= info.height) {
     return false;
   }
@@ -114,8 +113,8 @@ bool sweptFootprintFree(const Grid & grid, const Pose & pose, double reach)
     for (int column = static_cast<int>(x - radius); column <= x + radius; ++column) {
       const auto [px, py] = bodyCoordinates(pose, origin.position.x + (column + 0.5) * info.resolution,
           origin.position.y + (row + 0.5) * info.resolution);
-      if (px < -half_length - reach - margin || px > half_length + margin ||
-        std::abs(py) > half_width + margin)
+      if (px < -body::rear - reach - margin || px > body::front + margin ||
+        py < -body::right - margin || py > body::left + margin)
       {
         continue;
       }
@@ -148,7 +147,8 @@ double coordinate(const std::uint8_t * point, std::size_t offset)
   return value;
 }
 
-bool rearObservedFree(const Cloud & scan, const tf2::Transform & sensor_to_body, double reach)
+bool rearObservedFree(const Cloud & scan, const tf2::Transform & sensor_to_body,
+  const tf2::Transform & mount, double reach)
 {
   if (!scan.width || !scan.height || scan.is_bigendian || scan.point_step < 3 * sizeof(float) ||
     scan.row_step != static_cast<std::size_t>(scan.width) * scan.point_step ||
@@ -164,44 +164,45 @@ bool rearObservedFree(const Cloud & scan, const tf2::Transform & sensor_to_body,
   }
 
   const auto origin = sensor_to_body.getOrigin();
-  // The raw scan spans approximately 100 ms. Include deskew and stop distance in rear_buffer.
+  // The raw scan spans approximately 100 ms. Keep rear_buffer beyond the full braking reach.
   const auto columns = static_cast<std::size_t>(std::ceil(reach / observation_cell));
-  const auto rows = static_cast<std::size_t>(std::ceil(2.0 * half_width / observation_cell));
-  const double dx = reach / columns, dy = 2.0 * half_width / rows;
+  const auto rows = static_cast<std::size_t>(std::ceil((body::left + body::right) / observation_cell));
+  const double dx = reach / columns, dy = (body::left + body::right) / rows;
   std::vector<std::uint8_t> seen(columns * rows, 0);
   for (std::size_t i = 0; i < scan.data.size(); i += scan.point_step) {
     const auto * sample = scan.data.data() + i;
     const tf2::Vector3 raw(coordinate(sample, *x_field), coordinate(sample, *y_field),
       coordinate(sample, *z_field));
     const double range_squared = raw.length2();
-    if (!std::isfinite(range_squared) || range_squared < 0.04 || range_squared > 64.0) {
+    if (!body::usableReturn(range_squared)) {
       continue;
     }
+    const auto sampled = mount * raw;
+    if (sampled.z() >= min_height && sampled.z() <= max_height &&
+      body::intrudes(sampled.x(), sampled.y())) {return false;}
     const auto point = sensor_to_body * raw;
-    if (point.x() >= origin.x() || point.x() > -half_length + 0.015) {
-      continue;
-    }
-
-    // Do not wait for the next costmap publication before vetoing a newly seen hit.
-    if (point.x() >= -half_length - reach && std::abs(point.y()) <= half_width &&
+    // Check every side in the raw scan, including returns inside the old self mask.
+    if (body::intrudes(point.x(), point.y(), reach) &&
       point.z() >= min_height && point.z() <= max_height)
     {
       return false;
     }
-
+    if (range_squared < .04 || point.x() >= origin.x() || point.x() > -body::rear + .015) {
+      continue;
+    }
     const double range = std::sqrt(range_squared);
     for (std::size_t column = 0; column < columns; ++column) {
-      const double x = -half_length - (column + 0.5) * dx;
+      const double x = -body::rear - (column + 0.5) * dx;
       const double t = (x - origin.x()) / (point.x() - origin.x());
       if (t <= 0.0 || t >= 1.0 || (1.0 - t) * range < 0.04) {
         continue;
       }
       const double y = origin.y() + t * (point.y() - origin.y());
       const double z = origin.z() + t * (point.z() - origin.z());
-      if (y < -half_width || y >= half_width || z < min_height || z > max_height) {
+      if (y < -body::right || y >= body::left || z < min_height || z > max_height) {
         continue;
       }
-      const auto row = static_cast<std::size_t>((y + half_width) / dy);
+      const auto row = static_cast<std::size_t>((y + body::right) / dy);
       if (row < rows) {
         seen[column * rows + row] |= z < split_height ? 1 : 2;
       }
@@ -223,7 +224,7 @@ public:
     speed_ = std::abs(goal->speed);
     const auto allowance = rclcpp::Duration(goal->time_allowance);
     if (!std::isfinite(distance_) || distance_ <= 0.0 || distance_ > max_distance + 1e-6 ||
-      !std::isfinite(speed_) || speed_ <= 0.0 || speed_ > max_speed + 1e-6 ||
+      !std::isfinite(speed_) || speed_ <= 0.0 || speed_ > retreat::ceiling + 1e-6 ||
       goal->target.y != 0.0 || goal->target.z != 0.0 ||
       allowance.seconds() <= 0.0 || allowance.seconds() > 6.0)
     {
@@ -232,7 +233,7 @@ public:
     }
 
     distance_ = std::min(distance_, max_distance);
-    speed_ = std::min(speed_, max_speed);
+    speed_ = std::min(speed_, retreat::ceiling);
     const auto node = node_.lock();
     if (!node) {
       return blocked("behavior server unavailable");
@@ -314,7 +315,8 @@ public:
         std::abs(std::remainder(wheel_pose->theta - start_->wheel.theta, turn)) > 0.12 ||
         !std::isfinite(velocity.linear.x) || !std::isfinite(velocity.linear.y) ||
         !std::isfinite(velocity.angular.z) || std::abs(velocity.linear.y) > 0.015 ||
-        std::abs(velocity.angular.z) > 0.12 || velocity.linear.x > 0.02 || velocity.linear.x < -0.085)
+        std::abs(velocity.angular.z) > 0.12 || velocity.linear.x > 0.02 ||
+        velocity.linear.x < -retreat::speedLimit(distance_) - 0.025)
       {
         return blocked("motion outside the straight retreat");
       }
@@ -331,7 +333,16 @@ public:
       }
 
       const double remaining = std::clamp(distance_ + std::max(along, wheel_along), 0.0, max_distance);
-      const double reach = remaining + rear_buffer;
+      // Use the greater traveled distance for braking, but check the longer
+      // remaining path and both measured and commanded stopping distances.
+      const double measured = std::max(0.0, -velocity.linear.x);
+      const double speed = std::min(speed_, retreat::commandLimit(
+          distance_ - traveled, measured, 1.0 / cycle_frequency_));
+      if (speed <= 0.0) {
+        return blocked("invalid reverse speed budget");
+      }
+      const double reach = std::max(remaining,
+          retreat::stopDistance(std::max(measured, speed))) + rear_buffer;
       if (!fresh(inputs.grid, 0.75) || inputs.grid.data->header.frame_id != local_frame_ ||
         !sweptFootprintFree(*inputs.grid.data, *map_pose, reach))
       {
@@ -342,10 +353,16 @@ public:
       }
       const auto lidar = tf_->lookupTransform(odom.header.frame_id, lidar_frame_,
           rclcpp::Time(inputs.scan.data->header.stamp)).transform;
-      if (!finiteTransform(lidar)) {
+      const auto mount_tf = tf_->lookupTransform(robot_base_frame_, lidar_frame_,
+          rclcpp::Time(inputs.scan.data->header.stamp)).transform;
+      if (!finiteTransform(lidar) || !finiteTransform(mount_tf)) {
         return blocked("invalid lidar transform");
       }
 
+      const auto & a = mount_tf.rotation;
+      const auto & b = mount_tf.translation;
+      const tf2::Transform mount(tf2::Quaternion(a.x, a.y, a.z, a.w),
+          tf2::Vector3(b.x, b.y, b.z));
       const auto & q = lidar.rotation;
       const auto & t = lidar.translation;
       const tf2::Transform lidar_to_odom(tf2::Quaternion(q.x, q.y, q.z, q.w),
@@ -354,7 +371,7 @@ public:
       rotation.setRPY(0.0, 0.0, wheel_pose->theta);
       const tf2::Transform body_to_odom(rotation,
           tf2::Vector3(wheel_pose->x, wheel_pose->y, 0.0));
-      if (!rearObservedFree(*inputs.scan.data, body_to_odom.inverseTimes(lidar_to_odom), reach) ||
+      if (!rearObservedFree(*inputs.scan.data, body_to_odom.inverseTimes(lidar_to_odom), mount, reach) ||
         !fresh(inputs.scan, scan_age) || !fresh(inputs.odom, odom_age))
       {
         return blocked("rear Airy coverage incomplete or obstructed");
@@ -363,7 +380,7 @@ public:
       auto command = std::make_unique<geometry_msgs::msg::TwistStamped>();
       command->header.stamp = clock_->now();
       command->header.frame_id = robot_base_frame_;
-      command->twist.linear.x = -speed_;
+      command->twist.linear.x = -speed;
       vel_pub_->publish(std::move(command));
       return {Status::RUNNING};
     } catch (const tf2::TransformException &) {

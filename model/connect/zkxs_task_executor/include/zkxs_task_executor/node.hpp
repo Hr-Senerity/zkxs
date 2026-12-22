@@ -10,6 +10,7 @@
 #include "nav2_msgs/action/navigate_to_pose.hpp"
 #include "nav2_msgs/action/navigate_through_poses.hpp"
 #include "nav2_msgs/action/follow_path.hpp"
+#include "nav2_msgs/action/compute_path_to_pose.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "tf2_ros/buffer.hpp"
@@ -56,6 +57,7 @@ private:
   using GoalHandle = rclcpp_action::ClientGoalHandle<Nav>;
   using Through = nav2_msgs::action::NavigateThroughPoses;
   using ThroughHandle = rclcpp_action::ClientGoalHandle<Through>;
+  using Plan = nav2_msgs::action::ComputePathToPose;
   using Follow = nav2_msgs::action::FollowPath;
   using FollowHandle = rclcpp_action::ClientGoalHandle<Follow>;
   using ActiveGoal = std::variant<std::monostate, GoalHandle::SharedPtr, ThroughHandle::SharedPtr,
@@ -78,16 +80,36 @@ private:
     Clock::time_point received;
   };
 
+  enum class RouteLeg {CheckStart, Entry, Original, Bypass};
+  struct RouteState
+  {
+    RouteLeg leg{RouteLeg::CheckStart};
+    msg::ControlLease owner;
+    bool planning{}, bypass_used{};
+    uint16_t segment{};
+    double fraction{};
+    // Remaining arc-length credit for the original route, never the connector.
+    double credit{0.04}, anchor_x{}, anchor_y{};
+    bool anchored{};
+    geometry_msgs::msg::PoseStamped target;
+    nav_msgs::msg::Path connector;
+    Clock::time_point requested{};
+  };
+
   struct Attempt
   {
     Clock::time_point started{Clock::now()}, sent_at{}, granted_at{}, stopped_at{}, cancel_at{};
     int64_t last_feedback_ns{-1}, zero_confirm_ns{0};
     ActiveGoal goal;
+    RouteState route;
+    uint64_t action_serial{};
     std::size_t first_goal{};
     uint64_t grant{0}, revoke{0};
     uint64_t continue_generation{0};
     uint64_t soft_generation{};
     msg::ControlLease stopped_lease;
+    msg::ControlLease goal_owner;
+    unsigned goal_rechecks{0};
     Clock::time_point soft_until{};
     bool short_stop{false};
     bool sent{false}, settled{false};
@@ -116,6 +138,12 @@ private:
   void publish_follow_goal();
   void get(const Get::Request & req, Get::Response & out) const;
   void dispatch(Attempt & execution);
+  bool route_authorized() const;
+  bool prepare_route(Attempt & execution);
+  bool route_position(double & x, double & y) const;
+  bool select_rejoin(RouteState & route);
+  void plan_connector(RouteState & route);
+  void switch_route_leg(Attempt & execution);
   template<class Action>
   void send_goal(rclcpp_action::Client<Action> & client, const typename Action::Goal & goal);
   void goal_reply(const std::string & id, uint64_t generation, ActiveGoal goal);
@@ -131,6 +159,8 @@ private:
   uint64_t last_eligible_{};
   const char * continue_error(const Task & selected) const;
   void advance_stop();
+  bool same_goal_owner() const;
+  void recheck_occupied_goal(Attempt & execution);
   void authorize(uint64_t epoch, uint8_t source, uint64_t continue_generation = 0);
   uint64_t allocate_epoch() const;
   bool accepted_arbiter(uint64_t epoch) const;
@@ -222,6 +252,7 @@ private:
   rclcpp_action::Client<Nav>::SharedPtr nav_;
   rclcpp_action::Client<Through>::SharedPtr through_;
   rclcpp_action::Client<Follow>::SharedPtr follow_;
+  rclcpp_action::Client<Plan>::SharedPtr route_planner_;
   rclcpp::Publisher<Authorization>::SharedPtr authorization_;
   rclcpp::Publisher<Task>::SharedPtr status_;
   rclcpp::Publisher<msg::TaskView>::SharedPtr view_;

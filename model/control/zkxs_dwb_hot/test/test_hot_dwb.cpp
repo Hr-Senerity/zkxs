@@ -217,7 +217,7 @@ nav_2d_msgs::msg::Path2D pivotPlan(const std::vector<double> & headings)
   return plan;
 }
 
-nav_2d_msgs::msg::Path2D twoLegManeuver()
+nav_2d_msgs::msg::Path2D twoLegManeuver(int first = 30, int second = 12)
 {
   nav_2d_msgs::msg::Path2D plan;
   plan.header.frame_id = "map";
@@ -240,11 +240,19 @@ nav_2d_msgs::msg::Path2D twoLegManeuver()
       }
     };
   pivot(0.0);
-  forward(30);
+  forward(first);
   pivot(-1.0);
-  forward(12);  // 途径点在原终点容差 15 cm 内。
+  forward(second);  // 途径点在原终点容差 15 cm 内。
   pivot(0.0);
   return plan;
+}
+
+TEST(HotDwb, RecognizesExtendedEscapeButRejectsOversizedRoutes)
+{
+  EXPECT_FALSE(PlannerFixture::maneuverPhases(twoLegManeuver(80, 40)).empty());
+  EXPECT_FALSE(PlannerFixture::maneuverPhases(twoLegManeuver(95, 120)).empty());
+  EXPECT_TRUE(PlannerFixture::maneuverPhases(twoLegManeuver(195, 40)).empty());
+  EXPECT_TRUE(PlannerFixture::maneuverPhases(twoLegManeuver(130, 125)).empty());
 }
 
 TEST(HotDwb, ShortManeuverRetainsOrderedStopsAndProgressOnPathResend)
@@ -610,6 +618,37 @@ TEST(HotDwb, LatticeReversalWaitsAcrossIrregularReplans)
     EXPECT_LT(command(right, 4951).theta, 0.0);
     EXPECT_LT(command(right, 5000).theta, 0.0);
     EXPECT_GT(command(left, 5600).theta, 0.0);
+  }
+  rclcpp::shutdown();
+}
+
+TEST(HotDwb, ReversalSurvivesOneNeutralFrameAndLatticeStartJitter)
+{
+  rclcpp::init(0, nullptr);
+  {
+    auto node = std::make_shared<nav2_util::LifecycleNode>("dwb_pivot_jitter_test");
+    PlannerFixture planner;
+    planner.startRollout(node);
+    auto left = pivotPlan({0., 0.5});
+    auto right = pivotPlan({0., -0.5});
+    for (auto & point : left.poses) {point.x += 0.05;}
+    for (auto & point : right.poses) {point.x -= 0.05;}
+    const auto cmd = [&](const auto & path, int ms) {
+        return planner.rollout(path, geometry_msgs::msg::Pose2D{},
+          nav_2d_msgs::msg::Twist2D{}, PlannerFixture::PivotClock::time_point{} +
+          std::chrono::milliseconds(ms)).velocity.theta;
+      };
+    EXPECT_GT(cmd(left, 0), 0.);
+    EXPECT_DOUBLE_EQ(cmd(right, 67), 0.);
+    cmd(pivotPlan({0., 0.}), 134);
+    EXPECT_DOUBLE_EQ(cmd(right, 201), 0.);
+    EXPECT_GT(cmd(left, 268), 0.);
+    for (int ms = 335; ms < 1835; ms += 67) {
+      EXPECT_DOUBLE_EQ(cmd(right, ms), 0.);
+    }
+    EXPECT_LT(cmd(right, 1836), 0.);
+    planner.reset();
+    EXPECT_GT(cmd(left, 1900), 0.);
   }
   rclcpp::shutdown();
 }
