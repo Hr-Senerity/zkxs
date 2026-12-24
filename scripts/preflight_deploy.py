@@ -1,4 +1,5 @@
-"""Read-only Jetson deployment checks for the resolved Compose model."""
+"""Read-only deployment checks for the resolved Compose model."""
+import hashlib
 import ipaddress
 import json
 import os
@@ -77,6 +78,29 @@ def check_port(port, addresses, running):
         report('PASS', f'Gateway TCP {port} has no conflicting listener.')
 
 
+def check_foxglove_sources(root):
+    bridge = root / 'model/utils/foxglove_bridge'
+    for item in ('package.xml', 'CMakeLists.txt', 'manifest.cmake', 'LICENSE', 'src/main.cpp',
+                 'src/bridge.cpp', 'src/message_definition_cache.cpp', 'vendor/SHA256SUMS'):
+        if not (bridge / item).is_file():
+            raise ValueError(f'Missing Foxglove source input: {bridge / item}')
+    vendor = bridge / 'vendor'
+    entries = re.findall(r'^([0-9a-f]{64})  (foxglove-[\w.-]+-aarch64-unknown-linux-gnu\.zip)$',
+                         (vendor / 'SHA256SUMS').read_text(), re.MULTILINE)
+    if len(entries) != 1:
+        raise ValueError('Expected one ARM64 Foxglove SDK checksum in vendor/SHA256SUMS.')
+    expected, name = entries[0]
+    archive = vendor / name
+    if archive.is_symlink() or not archive.is_file():
+        raise ValueError(f'Missing local ARM64 Foxglove SDK archive: {archive}')
+    digest = hashlib.sha256()
+    with archive.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    if digest.hexdigest() != expected:
+        raise ValueError(f'ARM64 Foxglove SDK checksum mismatch: {archive}')
+
+
 def check_core_sources(root):
     """Inspect source inputs only. Nav2 may still need initialization after --check."""
     camera = Path('model/drivers/OrbbecSDK_ROS2')
@@ -108,12 +132,13 @@ def check_core_sources(root):
     ):
         if not (root / path).is_file():
             raise ValueError(f'Missing Core source input: {path}')
+    check_foxglove_sources(root)
     sdk = root / camera / 'orbbec_camera/SDK/arm64/lib'
     for name in ('libOrbbecSDK.so', 'libOrbbecSDK.so.2', 'extensions/depthengine/libdepthengine.so'):
         link = sdk / name
         if not link.is_symlink() or not link.is_file() or not link.resolve().is_relative_to(sdk):
             raise ValueError(f'Restore the original SDK symlink and its target: {link}')
-    report('PASS', 'Core source layout and ARM64 Orbbec SDK symlinks present.')
+    report('PASS', 'Core sources, ARM64 Foxglove SDK checksum and Orbbec SDK symlinks verified.')
 
 
 def check_worktree(role, service, user):
@@ -280,7 +305,7 @@ def check_preview_topic(environment):
     topic = environment.get('ZKXS_POINTCLOUD_PREVIEW_TOPIC')
     if topic and not re.fullmatch(r'(?:~/|/)?[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*', topic):
         raise ValueError('Invalid ZKXS_POINTCLOUD_PREVIEW_TOPIC. Use a literal ROS topic '
-                         'such as /rslidar_points_filtered or unset the override.')
+                         'such as /lidar/points_filtered or unset the override.')
 
 
 def check_configuration(services, running, build_images, dds_mode, project=None):
@@ -300,6 +325,9 @@ def check_configuration(services, running, build_images, dds_mode, project=None)
     account = pwd.getpwnam(user)
     if not account.pw_uid or not re.fullmatch(r'/[A-Za-z0-9_./-]+', account.pw_dir):
         raise ValueError('Deployment requires a non-root user with an absolute home path.')
+    from vehicle_identity import check_identity
+    check_identity(core, account.pw_dir)
+    report('PASS', f'Vehicle {vehicle}: no conflict with deployed identity or task journal.')
     value = environment.get('ZKXS_NAVIGATION_MAP_FILE')
     if value and not Path(value).is_absolute():
         raise ValueError('ZKXS_NAVIGATION_MAP_FILE must be an absolute container path.')
@@ -312,10 +340,10 @@ def check_configuration(services, running, build_images, dds_mode, project=None)
     roles = ('robot_core', 'vision')
     worktrees = {role: check_worktree(role, services[role], user) for role in roles}
     info = json.loads(command('docker', 'info', '--format', '{{json .}}'))
-    if not info.get('Runtimes', {}).get('nvidia'):
-        report('BLOCK', 'Docker has no NVIDIA runtime. Install/configure NVIDIA Container Toolkit.')
-    else:
-        report('PASS', 'Docker NVIDIA runtime registered.')
+    from compute_backend import resolve
+    hw, backend = resolve(services)
+    report('INFO', f"Compute {hw['identity']['compute_model']}: {hw['compute']['backend']}")
+    backend.check_host(info, report)
     locations = [(worktrees['robot_core'], 12), (worktrees['vision'], 6)]
     if build_images != 'none' or any(
         subprocess.run(['docker', 'image', 'inspect', services[role]['image']],
@@ -362,7 +390,9 @@ def main():
         if sys.argv[1:2] == ['--runtime']:
             from vehicle_config import validate
             model = json.load(sys.stdin)
-            validate(model['services'], installed=True)
+            from compute_backend import resolve
+            resolve(model['services'])
+            validate(model['services'], installed=True, check_host=True)
             if sys.argv[2] == 'mixed':
                 check_dds_shm(model['services'], model.get('name'))
             else:
@@ -376,7 +406,7 @@ def main():
         with open(config) as stream:
             model = json.load(stream)
         from vehicle_config import validate
-        validate(model['services'])
+        validate(model['services'], check_host=True)
         check_configuration(model['services'], running, build_images, dds_mode, model.get('name'))
     except (OSError, KeyError, ValueError, OverflowError, TypeError, StopIteration, subprocess.SubprocessError) as error:
         report('BLOCK', f'Could not validate deployment configuration: {error}')

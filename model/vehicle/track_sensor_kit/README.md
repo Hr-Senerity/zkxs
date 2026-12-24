@@ -1,24 +1,38 @@
 # track_sensor_kit
 
-传感器相对 `base_link` 的安装外参统一维护在 [track_sensor_kit.urdf](urdf/track_sensor_kit.urdf)。启动时，`robot_state_publisher` 读取这份 URDF，并将固定关节的变换发布到 `/tf_static`。
+传感器相对 `base_link` 的安装外参只维护在 [track_sensor_kit.urdf.xacro](urdf/track_sensor_kit.urdf.xacro)。启动时按型号展开为内存中的 URDF，交给唯一的 `robot_state_publisher`，由它发布 `robot_description` 和 `/tf_static`。不写出生成文件，不需要每种组合一份 URDF。
 
 | 传感器 | 子坐标系 |
 | --- | --- |
-| RoboSense Airy | `rslidar` |
+| RoboSense Airy 或 Livox MID-360S | `rslidar` |
 | C 板 IMU | `imu_link` |
 | Orbbec Gemini | `camera_link` |
 
-当前三组外参沿用 OmniFleet 提交 `e0ee21a` 的参考值。相机在参考车上挂在雷达下，本包将两段变换合成为 `base_link → camera_link`。[上游 URDF](https://github.com/TerryHank/omnifleet-Robot/blob/e0ee21a3f83f0c4e725f857c0456ffd10fae6fbc/src/vehicle/omnifleet_description/urdf/omnifleet_t2.urdf)
+整车启动通过 [车型入口](../../launch/track_launch/robot_core/launch/devices/sensor_kit.launch.py) 传入已校验的 `lidar_model` 和 `camera_model`。独立启动优先使用同名 launch 参数，其次读取 `ZKXS_LIDAR_MODEL` 和 `ZKXS_CAMERA_MODEL`，缺省值来自 [hardware.yaml](../../common/zkxs_device_launch/config/hardware.yaml) 的 `profiles.track.defaults`。仅允许该车型登记的型号。整车还要让 `ZKXS_IMU_MODEL` 与雷达配套。C 板的 `imu_link` 不随雷达切换。
+
+| ENV 选型 | 对应外参宏 | 说明 |
+| --- | --- | --- |
+| `rs_airy` | `lidar_rs_airy` | `rpy="0 0 3.14159265359"`，雷达 +X 朝车尾 |
+| `livox_mid360s` | `lidar_livox_mid360s` | `rpy="0 0 0"`，雷达 +X 朝车头 |
+| `orbbec_gemini_345lg` | `camera_orbbec_gemini_345lg` | 相机独立连接 `base_link` |
+
+两款雷达的平移参考值均为 `xyz="-0.005 0 0.330"`。MID-360S 按正装配置零旋转，安装位置和朝向待实车复核。换装及回切时检查 `base_link → rslidar` 的静态 TF、点云方向、雷达坐标系中的车身 Box 和定位结果。标定时只改对应型号的宏。设备 YAML 不保存安装外参。
+
+原有三组外参沿用 OmniFleet 提交 `e0ee21a` 的参考值。相机在参考车上挂在雷达下，本包将两段变换合成为 `base_link → camera_link`。[上游 URDF](https://github.com/TerryHank/omnifleet-Robot/blob/e0ee21a3f83f0c4e725f857c0456ffd10fae6fbc/src/vehicle/omnifleet_description/urdf/omnifleet_t2.urdf)
 
 Airy 内置 IMU 经 `date_adapter` 校正后使用 `rslidar`。C 板 IMU 的驱动使用 `imu_link`。Orbbec 驱动发布 `camera_link` 下的光学和流坐标系。更改 Orbbec 的 `camera_name` 时，把 URDF 中相机的 link 名称及对应关节的 child 同步改为新名称加 `_link`。
 
-标定后，直接修改对应固定关节的 `<origin xyz="..." rpy="..."/>`。`xyz` 表示传感器原点在 `base_link` 中的位置，单位为米，正方向依次为车体前、左、上。`rpy` 依次表示绕固定 X、Y、Z 轴的滚转、俯仰和偏航角，单位为弧度。
+标定后，直接修改对应型号宏或 C 板固定关节的 `<origin xyz="..." rpy="..."/>`。`xyz` 表示传感器原点在 `base_link` 中的位置，单位为米，正方向依次为车体前、左、上。`rpy` 依次表示绕固定 X、Y、Z 轴的滚转、俯仰和偏航角，单位为弧度。
 
 ```bash
 COLCON_DEFAULTS_FILE="$PWD/docker/robot_core/colcon-defaults.yaml" colcon build --packages-up-to track_sensor_kit
 source install/robot_core/setup.bash
 ros2 launch track_sensor_kit track_sensor_kit.launch.py
+# 单独调试另一种安装组合时，先停止现有 Sensor Kit，再执行
+ros2 launch track_sensor_kit track_sensor_kit.launch.py lidar_model:=livox_mid360s camera_model:=orbbec_gemini_345lg
 ```
+
+修改外参后重新构建并重启 Sensor Kit。整车切换型号须按部署流程更新容器环境、驱动及专口配置。新增型号时在硬件表登记，在对应 `joint` 之前按 `lidar_<型号>` 或 `camera_<型号>` 添加单个含有 `origin` 的宏，保持输出帧名不变。
 
 ## TODO
 

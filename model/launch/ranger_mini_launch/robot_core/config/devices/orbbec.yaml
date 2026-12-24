@@ -1,0 +1,8 @@
+# No verified camera mount on this vehicle. Do not start a camera with this profile.
+/camera/camera:
+  ros__parameters:
+    enable_color: false
+    enable_depth: false
+    depth_registration: false
+    color_format: YUYV
+    publish_tf: false

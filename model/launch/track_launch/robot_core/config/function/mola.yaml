@@ -1,9 +1,9 @@
 # Arguments for the installed MOLA LiDAR Odometry ROS launch.
 launch_arguments:
-  lidar_topic_name: /rslidar_points_filtered
+  lidar_topic_name: /lidar/points_filtered
   lidar_qos_reliability: best_effort
   lidar_qos_depth: 2
-  imu_topic_name: /rslidar_imu_data_corrected
+  imu_topic_name: /lidar/imu
   odom_topic_name: /odom
   odom_sensor_label: odom_wheels
   use_state_estimator: true

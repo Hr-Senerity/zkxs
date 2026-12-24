@@ -1,0 +1,46 @@
+# Unverified engineering profile. No CAN output. Units SI unless noted.
+ranger_mini_sdk:
+  ros__parameters:
+    enable_tx: false
+    vehicle_verified: false
+    safety_verified: false
+    calibration_verified: false
+    # Hardware inventory confirmed on this RM3. No claim about live signal validity.
+    body_estop_configured: 1
+    remote_estop_button_configured: 0  # no dedicated button, diagnostic only
+    chassis_type: 4WD
+    control_modes: [steering, pivot]
+    can_interface: can1
+    body_estop_only: true
+    mode_dlc: 1  # manual, firmware verification required (vendor codec uses 8)
+    # RM3 manual pp.19-21: wire FR, RR, RL, FL -> logical FL, FR, RL, RR.
+    # Signed 1-based indices. Verify positions, signs and zeros on this vehicle.
+    speed_channels: [4, 1, 3, 2]
+    angle_channels: [4, 1, 3, 2]
+    angle_zero_rad: [0.0, 0.0, 0.0, 0.0]
+    wheel_track_m: 0.370
+    front_axle_offset_m: 0.247
+    rear_axle_offset_m: 0.247
+    wheel_radius_m: 0.10   # test value, replace after measurement
+    max_forward_mps: 0.30
+    max_reverse_mps: 0.15
+    max_yaw_rad_s: 0.50
+    max_wheel_rpm: 45.0
+    min_turn_radius_m: 0.50
+    max_inner_rad: 0.68
+    max_steer_rate_rad_s: 0.60
+    steer_tolerance_rad: 0.06
+    max_residual_mps: 0.08
+    # Provisional command hysteresis. Not measured standstill thresholds.
+    cmd_linear_off_mps: 0.002
+    cmd_linear_on_mps: 0.005
+    cmd_yaw_off_rad_s: 0.005
+    cmd_yaw_on_rad_s: 0.015
+    standstill_wheel_rad_s: 0.05
+    switch_wheel_tolerance_mps: 0.030  # in-flight mode change only
+    nav_track_small_corrections: false
+    odom_wheel_deadband_mps: 0.002
+    odom_frame: odom
+    base_frame: base_link
+    # P08 uses fresh 0x361 SOC. Optional battery_curve_mv and battery_curve_pct
+    # arrays are for diagnostics only and never supply the displayed percentage.

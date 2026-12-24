@@ -37,4 +37,6 @@ if(BUILD_TESTING)
   endif()
 endif()
 
+install(FILES include/zkxs_cost_aware_smac/retreat_window.hpp DESTINATION include/zkxs_cost_aware_smac)
+ament_export_include_directories(include)
 ament_package()

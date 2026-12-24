@@ -132,13 +132,29 @@ void HevcPreview::run(std::stop_token stop)
         }
         if (want_results && !results) {
           status = ros_.create_subscription<Endpoint>("/vision/control/status", rclcpp::QoS(1),
-            [input](Endpoint::ConstSharedPtr e) {
+            [input, clock = ros_.get_clock()](Endpoint::ConstSharedPtr e) {
+              if (e->stamp.sec < 0 || e->stamp.nanosec >= 1000000000U) {return;}
+              const rclcpp::Time stamp(e->stamp);
+              const auto age = clock->now().nanoseconds() - stamp.nanoseconds();
+              if (age < -25000000 || age > 500000000) {return;}
               std::lock_guard guard(input->mutex);
+              const auto & old = input->endpoint;
+              if (old && (stamp <= rclcpp::Time(old->stamp) ||
+                (old->endpoint_id == e->endpoint_id && old->controller_id == e->controller_id &&
+                old->generation > e->generation))) {return;}
+              if (e->input_locked || e->status != Endpoint::READY ||
+                (old && (old->endpoint_id != e->endpoint_id || old->controller_id != e->controller_id ||
+                old->generation != e->generation || old->vision_id != e->vision_id)))
+              {
+                input->results.clear();
+              }
               input->endpoint = std::move(e);
             });
           results = ros_.create_subscription<Result>("/vision/results/frame", qos,
             [input](Result::ConstSharedPtr r) {
               std::lock_guard guard(input->mutex);
+              const auto & e = input->endpoint;
+              if (e && (e->input_locked || e->status != Endpoint::READY)) {return;}
               input->results.push_back(std::move(r));
               if (input->results.size() > 16) {input->results.pop_front();}
             });
@@ -218,7 +234,7 @@ Json HevcPreview::recognition(const Json & h, const std::string & vehicle) const
   {
     std::lock_guard guard(input->mutex);
     e = input->endpoint;
-    if (!e || e->status != Endpoint::READY || e->vehicle_id != vehicle) {return nullptr;}
+    if (!e || e->input_locked || e->status != Endpoint::READY || e->vehicle_id != vehicle) {return nullptr;}
     if (input->results.empty()) {return nullptr;}
     const auto seq = std::stoull(h.at("seq").get_ref<const std::string &>());
     for (const auto & r : input->results) {

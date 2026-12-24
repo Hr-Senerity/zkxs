@@ -14,7 +14,17 @@ ZKXS_CAMERA_MODEL=orbbec_gemini_345lg
 ZKXS_COMPUTE_MODEL=orin_nx
 ```
 
-Airy 内置主 IMU 复用雷达驱动，底盘 IMU 仍独立发布。设备停用在 [startup.yaml](../../model/launch/track_launch/robot_core/config/startup.yaml) 设为 `disabled`。网关的 `hardware` 只反映部署选型，运行状态看设备诊断，运动模式看 SDK 反馈。相机禁用时仍可提供雷达点云，雷达禁用时仍可提供相机深度。Vision 的功能列表受车型与主控许可、外参和可用输入共同约束。详见 [Track 启动入口](../../model/launch/track_launch/README.md)。
+正式部署前为两款雷达手填 `ZKXS_LIDAR_HOST_INTERFACE`，仅旧 `ZKXS_AIRY_HOST_INTERFACE` 不再生效。定位 IMU 与所选雷达使用同一驱动。默认两项均为 `rs_airy`，换装须同时选 `livox_mid360s`，按 [Track 说明](../../model/launch/track_launch/README.md) 指定独立有线专口并完整部署。底盘 IMU 仍独立发布。设备停用在 [startup.yaml](../../model/launch/track_launch/robot_core/config/startup.yaml) 设为 `disabled`。网关的 `hardware` 只反映部署选型，运行状态看设备诊断，运动模式看 SDK 反馈。相机禁用时仍可提供雷达点云，雷达禁用时仍可提供相机深度。Vision 的功能列表受车型与主控许可、外参和可用输入共同约束。详见 [Track 启动入口](../../model/launch/track_launch/README.md)。
+
+[RANGER MINI 3.0](../../model/launch/ranger_mini_launch/README.md) 使用 `ZKXS_VEHICLE_TYPE=ranger_mini`，与上表相同的 Airy 和内置 IMU。仅登记 Orin NX，未配置相机安装外参，相机停用。松灵底盘入口为 `ranger_mini.launch.py`，按硬件表加载 `ranger_mini_sdk`。默认只读，检查 `can1` 和 gs_usb，七项业务配置与 Track 对齐。CAN 只读期间 Nav2 及整组业务无法启动，点云预览独立可用。Track 的串口检查和 MID-360S 换装步骤不适用于 MINI。
+
+### 相机部署预检与 VIC
+
+完整部署读取 Compose 解析后的 `ZKXS_COMPUTE_MODEL=orin_nx` 和车型配置。仅在 Jetson R36 后端、Orbbec 启动策略为 `manual` 或 `auto`、`enable_nv12_pool=true` 时需要 VIC。初始关闭彩色流仍会触发驱动的编译检查。禁用相机、关闭池或选择其他主控均不会触发补装。其他主控能否部署仍由硬件表决定。
+
+- `sudo bash scripts/deploy.sh --check` 检查 NV12 6/8 槽、全尺寸 YUYV、启用对齐时的 HW D2C、共享目录及两端用户。检查 Jetson 头文件和 NvBuf 库，缺开发包时从本地 APT 索引查找与已装 `nvidia-l4t-multimedia` 完整版本相同的开发包并模拟安装。该命令不刷新索引、不安装软件。
+- 完整部署时若缺头文件，脚本按需刷新 APT 索引。模拟事务通过后补装同版 `nvidia-l4t-jetson-multimedia-api`。无匹配版本、缺运行库、需删除或替换现有包时中止。增量 `--update` 不补装。
+- 补装后重新解析挂载。旧 Core 缺少开发挂载时使用临时构建容器，构建检查 `zkxs_nv12_frame` 与 `orbbec_camera` 均为 `USE_NV_VIC=ON`。按完整部署流程重建服务后再核对相机与 Vision 实际收帧。
 
 ## Jetson 开发容器
 
@@ -129,7 +139,7 @@ Fast DDS 在进程启动时从只读挂载的 `config/fastdds` 加载配置。�
 
 容器维持非特权、无附加 capabilities 和 `no-new-privileges`。投影除 USB 与基础节点外，只增列已有的 `nvmap`、`host1x-fence`、`dri/renderD128`、`nvgpu/igpu0/ctrl`、`v4l2-nvenc` 字符设备。Orin NX 上 VIC 转换需要读写 `/dev/nvgpu/igpu0/ctrl`，新增设备规则后需重新部署并重建 Core 容器。宿主磁盘、板载串口和 CSI 节点不在其中。每个独立部署使用自己的目录及 PTY 实例，`/dev/shm` 由容器使用专用 tmpfs。交互终端使用 `docker compose exec`，启动一次性任务时用 `run -T`。
 
-联合部署及其 systemd 启动均使用 `docker/deploy-compose.sh` 的 `camera_overlay`。按当前设备主次号逐个放行 rw，追加 render 节点的非零组号，避免在只读 /dev 下创建节点。宿主存在相应目录时，将 `/usr/src/jetson_multimedia_api/include`、`/usr/lib/aarch64-linux-gnu/nvidia` 和 `/usr/lib/aarch64-linux-gnu/libv4l/plugins/nv` 分别只读挂到原路径，以保留插件相对链接。NVIDIA 库再只读挂至 `/opt/zkxs-jetson`，由网关目标的 DT_RPATH 解析间接依赖，不覆盖容器全局 LD_LIBRARY_PATH。变更宿主开发包、设备号或组后需重新解析配置并重建容器。须另行实测 NVENC 和 VIC。Track 的媒体开关见 `robot_core/config/function/business.yaml`，彩色池开关和套接字见车型 `robot_core/config/devices/orbbec.yaml`。默认使用 1280×720、30 fps YUYV，经 VIC 写入 6 槽 NV12 共享池。
+联合部署及其 systemd 启动使用 `docker/deploy-compose.sh` 的 `deployment_overlay`，独立开发使用 `camera_overlay`。按当前设备主次号逐个放行 rw，追加 render 节点的非零组号，避免在只读 /dev 下创建节点。宿主存在相应目录时，将 `/usr/src/jetson_multimedia_api/include`、`/usr/lib/aarch64-linux-gnu/nvidia` 和 `/usr/lib/aarch64-linux-gnu/libv4l/plugins/nv` 分别只读挂到原路径，以保留插件相对链接。NVIDIA 库再只读挂至 `/opt/zkxs-jetson`，由网关目标的 DT_RPATH 解析间接依赖，不覆盖容器全局 LD_LIBRARY_PATH。变更挂载、设备存在性、权限或组后需重新核验并完整部署。须另行实测 NVENC 和 VIC。Track 的媒体开关见 `robot_core/config/function/business.yaml`，彩色池开关和套接字见车型 `robot_core/config/devices/orbbec.yaml`。默认使用 1280×720、30 fps YUYV，经 VIC 写入 6 槽 NV12 共享池。
 
 Gemini 345Lg 手动回退时，在车型配置中同时设置 `color_format: "MJPG"`、`enable_nv12_pool: false` 和 `align_mode: "SW"`。保持 `align_target_stream: "COLOR"`、`frame_aggregate_mode: "full_frame"`、`enable_frame_sync: true` 和 `depth_registration: true`。此档依靠 SDK 软件对齐，沿用硬件对齐会导致同像素取深度错误。确保两端已加载同一份车型配置，再重启相机、Vision 和网关。Vision 默认读 raw，可显式指定 `color_input:=mjpg`。网关不再提供 HEVC 或同帧识别预览，也不自动切换为 JPEG。详见[相机回退步骤](../../model/drivers/orbbec_drive/README.md)。
 
@@ -137,7 +147,11 @@ Gemini 345Lg 手动回退时，在车型配置中同时设置 `color_format: "MJ
 
 ## 联合开机与独立调试
 
-在本分支仓库根目录先执行 [`sudo bash scripts/deploy.sh`](../../scripts/deploy.sh) 完成构建并安装 `zkxs.service`、USB 投影服务与定时器。部署成功后执行 [`sudo bash scripts/start.sh`](../../scripts/start.sh) 启动双容器。旧主机上已安装的单 Core 自启单元不会自动卸载。若存在冲突，请在维护窗口停用旧自启并核对原实例退出，再切换联合服务。独立开发继续使用本目录的 `compose.yaml` 与 `compose.dev.yaml`。隔离验证须使用独立的 Compose 项目、设备投影目录、域和端口，不与在线服务争用设备。
+在本分支仓库根目录先执行 [`sudo bash scripts/deploy.sh`](../../scripts/deploy.sh) 完成构建并安装 `zkxs.service`、USB 投影服务与定时器。旧部署首次切换运行入口须完整部署，`--update` 会检查已安装的脚本和服务单元。部署成功后执行 [`sudo bash scripts/start.sh`](../../scripts/start.sh) 启动双容器。systemd 直接调用安装到 `/opt/zkxs/scripts/start.sh` 的内部运行入口。
+
+首次切换设备核验规则需完整部署一次，旧收据不能直接用于启动或增量更新。此后若重启只改变 Jetson 字符设备的主次号，无参数启动会按固定路径、内核 `DEVNAME` 和只读投影硬链接复核，重新生成精确的读写规则。仅 `/dev/v4l2-nvenc` 接受 `1:3` 且 `DEVNAME=null` 的固定占位。USB 规则保持原样。已停止且设备规则过时的容器会单独重建，沿用已有镜像和编译产物。若受影响的容器正在运行，启动会拒绝中断它。请先安全停稳、结束任务并释放控制权，再用 `--stop` 停机后无参数启动。`--reload` 不替换容器，无法修复过时的设备规则。
+
+日常重载用 `sudo bash scripts/start.sh --reload robot_core|vision|all`（末尾三选一）。此操作只重启指定的现有容器。部署或 `--update` 成功后执行无参数 `start.sh`。切换车型、专口或部署设置须完整部署，失败后修复并重跑完整部署。停稳、结束任务并释放控制权后执行 `sudo bash scripts/start.sh --stop`，先停 Vision 再停 Core，保留开机自启。旧主机上已安装的单 Core 自启单元不会自动卸载。若存在冲突，请在维护窗口停用旧自启并核对原实例退出，再切换联合服务。独立开发继续使用本目录的 `compose.yaml` 与 `compose.dev.yaml`。隔离验证须使用独立的 Compose 项目、设备投影目录、域和端口，不与在线服务争用设备。
 
 如 NX 无法直达 Docker Hub，可在构建前设置已经验证的 Jazzy ARM64 基础镜像来源。Ubuntu Noble ARM64 和 ROS Noble 官方 apt 源已在该 NX 验证。
 
@@ -165,7 +179,9 @@ Jetson 正式部署默认使用 `ZKXS_DDS_MODE=mixed`，让 `robot_core` 与 `vi
 
 ## Foxglove 只读调试
 
-Bridge 随 Core 镜像安装，默认关闭。整车启动、Task、车型配置和容器重启均不会拉起它。先按部署流程更新镜像，旧镜像缺少专用组件时，在维护窗口用 `sudo bash scripts/deploy.sh --build-images robot_core` 重建并重新启动 Core。只在可信 NX 上使用，宿主及共享 host 网络的本地进程也能连接回环端口。
+Core 工作区通过 colcon 构建[仓库维护的只读 Bridge](../../model/utils/foxglove_bridge/README.md)。默认关闭，整车启动、Task、车型配置和容器重启均不会拉起它。只在可信 NX 上使用，宿主及共享 host 网络的本地进程也能连接回环端口。
+
+从旧镜像迁移时，`sudo bash scripts/deploy.sh --check` 会提示缺少 `org.zkxs.foxglove.source=colcon-v1`。在维护窗口按提示执行 `sudo bash scripts/deploy.sh --build-images robot_core`，完成后执行 `sudo bash scripts/start.sh`。仅修改 Bridge 源码或配套 SDK 时，停止调试进程，再按常规流程更新 Core 工作区即可。请保留完整的 `vendor/` 目录，预检会核对 ARM64 归档的 SHA-256。
 
 在 NX 的部署检出目录手动执行。脚本只操作已部署且运行中的单个 Core，不会拉起容器。在独立开发容器内也可直接执行 `bash /workspace/zkxs/scripts/foxglove.sh start`。
 
@@ -174,7 +190,7 @@ sudo bash scripts/foxglove.sh status
 sudo bash scripts/foxglove.sh start
 ```
 
-在 Windows 另开一个终端，替换用户名和 NX 主机名后建立隧道。Foxglove 客户端选择 Foxglove WebSocket 连接 `ws://127.0.0.1:18765`。NX 仅监听 `127.0.0.1:8765`，无需开通局域网端口。
+在 Windows 另开一个终端，替换用户名和 NX 主机名后建立隧道。Foxglove 客户端选择 Foxglove WebSocket 连接 `ws://127.0.0.1:18765`。客户端需支持 `foxglove.sdk.v1` 子协议，仅提供 `foxglove.websocket.v1` 时握手会返回 HTTP 400。NX 仅监听 `127.0.0.1:8765`，无需开通局域网端口。
 
 ```powershell
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18765:127.0.0.1:8765 nvidia@NX
@@ -185,11 +201,11 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18765:127.0.0.1:8765 nvidia@NX
 复用 Core 的 ROS 域、Fast DDS 配置和已构建消息。仅允许按需订阅下列完整名称及查看相应连接图。禁用客户端发布、服务、参数读写及订阅、资产访问、远程访问、系统信息、转码和额外点云压缩通道。
 
 - 相机仅 `/camera/color/image_raw/compressed`，由相机驱动提供。无 RGB 原图、深度、相机点云或原始雷达。
-- 雷达和定位包括 `/rslidar_points_filtered`、`/lidar_odometry/deskewed_scan_points`、`/rslidar_imu_data_corrected`、`/state_estimation/pose`。
+- 雷达和定位包括 `/lidar/points_filtered`、`/lidar_odometry/deskewed_scan_points`、`/lidar/imu`、`/state_estimation/pose`。
 - 里程计、地图和诊断包括 `/odom`、`/track_sdk/imu`、`/map`、`/tf`、`/tf_static`、`/diagnostics`。
 - Nav2 仅 `/plan`、`/local_plan`、`/global_costmap/costmap`、`/local_costmap/costmap`。
 
-Jazzy 3.6.3 原包的正则忽略大小写。镜像保留官方 APT 包及 SDK 动态库，从 ROS `deb-src` 取同版源码，校验 SHA-256 后仅为调试入口编译区分大小写的独立组件，并在删除订阅时唤醒执行器释放静默 DDS 读端。构建还需通过 HTTPS 获取上游 CMake 按架构锁定哈希的 [SDK 0.30.2](https://github.com/foxglove/foxglove-sdk/releases/tag/sdk%2Fv0.30.2) 归档。上游换版时需同步复核源码、[参数和协议](https://github.com/foxglove/foxglove-sdk/blob/main/ros/src/foxglove_bridge/README.md)、名单大小写、断开释放和拒写行为。不得直接以默认参数启动原包。SHM 只描述车内 DDS 传输，调试读取仍有序列化与网络开销。
+镜像提供通用编译和 ROS 依赖。Bridge 使用仓库内的消息定义解析器、只读实现和配套 SDK，编译时无需在线获取 Foxglove 软件包、源码或 SDK。启动脚本核对构建标识、程序及两份私有动态库的摘要和实际加载路径。缺件或不一致时请重建工作区。话题全名区分大小写，客户端断开后无需等待新数据即可释放订阅。SHM 只描述车内 DDS 传输，调试读取仍有序列化与网络开销。
 
 ## NX 实测
 

@@ -18,7 +18,7 @@ public:
   ~BusinessProcesses();
   ProgramResult start();
   ProgramResult stop();
-  std::string observe();
+  ProgramObservation observe();
   // Only read on the executor thread when the program manager is idle.
   pid_t navigation_group() const {return processes_.back().group;}
 

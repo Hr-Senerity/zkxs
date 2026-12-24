@@ -1,20 +1,15 @@
-# STM32 D6 实车参数。更换车辆时核对串口与独立车身急停配置。
+# STM32 track 实车参数。更换车辆时核对串口与独立车身急停配置。
 track_sdk:
   ros__parameters:
     serial_device: "/dev/ttyACM0"
     baud_rate: 115200
-    model_code: 1514864854  # D6 心跳上报的 0x5A4B00D6。
-    # D6 只支持 steering 与 pivot，可按需缩减。
-    # chassis_type 按实际底盘结构单选，独立于 STM32 的 model_code。
-    #   tracked             履带底盘（本车 D6）
-    #   differential_drive  差速轮底盘，含两轮差速、四轮差速
-    #   ackermann           阿克曼转向底盘
-    #   four_wheel_steering 自研四驱四转底盘
-    #   omnidirectional     全向底盘，含全向轮、麦克纳姆轮
-    # control_modes 仅列出本车已支持的模式，混编时取成员交集。
-    #   steering 常规行驶（vx、ωz），crab 蟹行（vx、vy），pivot 原地旋转（仅 ωz）
-    chassis_type: "tracked"
-    control_modes: ["steering", "pivot"]
+    model_code: 1514864641  # 0x5A4B0001，须与 STM32 TRACK 插件的心跳一致。
+    # chassis_type 类型区分大小写，换底盘需配套 SDK，不能只改编号。
+    # diff_t 两轮差速/履带，diff_f 四轮纯差速，ACK 阿克曼，4WD 四驱四转，omni 全向/麦轮。
+    # steering 常规转向（vx、ωz），差速允许零线速原地转向，ACK 不允许。
+    # crab 蟹行（vx、vy），pivot 独立自旋（仅 ωz，仅为 4WD 预留）。
+    chassis_type: "diff_t"
+    control_modes: ["steering"]
     # 主动轮名义直径 44 mm。
     wheel_radius_m: 0.022
     wheel_track_m: 0.403  # 等效轮距，供里程计和两侧履带速度校验使用。

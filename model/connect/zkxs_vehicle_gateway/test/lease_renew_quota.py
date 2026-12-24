@@ -50,7 +50,8 @@ def exercise(client, identity, args, sim, gateway):
     denied(renew, 409, 'LEASE_EXPIRED', first, other)
     denied(renew, 409, 'LEASE_EXPIRED', dict(first, lease_epoch='0'))
     denied(renew, 409, 'STALE_REVISION', dict(first, expected_revision='0'))
-    for invalid in ('0', '01', '-1', 1, '18446744073709551616'):
+    denied(renew, 422, 'INVALID_ARGUMENT', body(revision, **fields))
+    for invalid in (None, '', '0', '01', '-1', 1, '18446744073709551616'):
         denied(renew, 422, 'INVALID_ARGUMENT', dict(first, renew_seq=invalid))
     receipt = write(renew, 200, first)
     assert receipt['renew_seq'] == '1' and write(renew, 200, first) == receipt
@@ -62,20 +63,6 @@ def exercise(client, identity, args, sim, gateway):
     time.sleep(1.65)
     denied(renew, 409, 'LEASE_EXPIRED', first)
     print('PASS sequence validation, auth, scope, duplicate without TTL extension, expiration', flush=True)
-
-    legacy_base, revision, fields = take()
-    legacy = legacy_base + '/renew'
-    old_first = body(revision, **fields)
-    old_receipt = write(legacy, 200, old_first)
-    assert 'renew_seq' not in old_receipt
-    write(legacy, 200, body(revision, **fields))
-    assert write(legacy, 200, old_first) == old_receipt
-    denied(legacy, 409, 'ID_CONFLICT', dict(old_first, extra='changed'))
-    time.sleep(1.65)
-    assert write(legacy, 200, old_first) == old_receipt
-    time.sleep(1.65)
-    denied(legacy, 409, 'LEASE_EXPIRED', old_first)
-    print('PASS old client compatibility, interleaved bounded replay and expiration', flush=True)
 
     base, revision, fields = take()
     renew = base + '/renew'

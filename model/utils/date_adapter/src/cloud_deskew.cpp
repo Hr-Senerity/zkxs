@@ -96,7 +96,7 @@ CloudDeskew::CloudDeskew(rclcpp::Node & node, std::function<bool(PointCloud2::Un
   }
 
   const auto imu = node.declare_parameter<std::string>(
-    "deskew.topics.input_imu", "/rslidar_imu_data_corrected", startup_only);
+    "deskew.topics.input_imu", "/lidar/imu", startup_only);
   const auto odometry = node.declare_parameter<std::string>(
     "deskew.topics.input_odometry", "/lidar_odometry/pose", startup_only);
   const auto status = node.declare_parameter<std::string>(

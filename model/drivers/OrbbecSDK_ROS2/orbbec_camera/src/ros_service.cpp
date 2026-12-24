@@ -22,6 +22,8 @@
 #include <tuple>
 #include <rclcpp/rclcpp.hpp>
 #include <nlohmann/json.hpp>
+#include <zkxs_camera_interfaces/srv/get_rgb_state.hpp>
+#include <zkxs_camera_interfaces/srv/apply_rgb.hpp>
 #include <thread>
 
 #include "orbbec_camera/utils.h"
@@ -125,15 +127,18 @@ std::string OBSyncModeToString(const OBMultiDeviceSyncMode& mode) {
 }  // namespace
 
 void OBCameraNode::setupP1RgbServices() {
+  using zkxs_camera_interfaces::srv::GetRgbState;
+  using zkxs_camera_interfaces::srv::ApplyRgb;
   using Json = nlohmann::json;
   const auto can_access = [this](OBPropertyID property) {
     return device_->isPropertySupported(property, OB_PERMISSION_READ_WRITE);
   };
-  p1_rgb_state_ = node_->create_service<GetString>("p1_rgb_state",
-      [this, can_access](GetString::Request::SharedPtr, GetString::Response::SharedPtr response) {
+  p1_rgb_state_ = node_->create_service<GetRgbState>("p1_rgb_state",
+      [this, can_access](GetRgbState::Request::SharedPtr, GetRgbState::Response::SharedPtr response) {
         std::lock_guard<decltype(device_lock_)> lock(device_lock_);
         try {
           if (!is_camera_node_initialized_ || !device_ || is_playback_device_) {
+            response->message = "Camera unavailable";
             return;
           }
           const bool enabled = enable_stream_[COLOR];
@@ -142,6 +147,7 @@ void OBCameraNode::setupP1RgbServices() {
           Json data = {{"values", {{"enabled", enabled}, {"exposure", nullptr}, {"gain", nullptr}}},
                        {"stream_active", nullptr}, {"preview_only", nullptr}, {"auto_exposure", nullptr}};
           data["p1_applied_token"] = p1_applied_token_;
+          data["nv12_readers"] = 0;
           if (pipeline_started_) {
             data["stream_active"] = enabled && stamp > 0 && current - stamp <= 750000;
           }
@@ -170,14 +176,33 @@ void OBCameraNode::setupP1RgbServices() {
             const auto bounds = device_->getIntPropertyRange(OB_PROP_COLOR_GAIN_INT);
             data["gain_bounds"] = {bounds.min, bounds.max};
           }
+          // Optional controls stay outside the three V1 values used for equality/readback.
+          data["white_balance"] = nullptr;
+          data["white_balance_bounds"] = nullptr;
+          data["auto_white_balance"] = nullptr;
+          try {
+            if (device_->isPropertySupported(OB_PROP_COLOR_AUTO_WHITE_BALANCE_BOOL, OB_PERMISSION_READ)) {
+              data["auto_white_balance"] = device_->getBoolProperty(OB_PROP_COLOR_AUTO_WHITE_BALANCE_BOOL);
+            }
+            if (can_access(OB_PROP_COLOR_WHITE_BALANCE_INT)) {
+              const auto bounds = device_->getIntPropertyRange(OB_PROP_COLOR_WHITE_BALANCE_INT);
+              data["white_balance"] = device_->getIntProperty(OB_PROP_COLOR_WHITE_BALANCE_INT);
+              data["white_balance_bounds"] = {bounds.min, bounds.max};
+            }
+          } catch (const ob::Error&) {
+            // Some firmware advertises optional properties but rejects the actual query.
+            data["white_balance"] = nullptr;
+            data["white_balance_bounds"] = nullptr;
+            data["auto_white_balance"] = nullptr;
+          }
           response->data = data.dump();
           response->success = true;
         } catch (const std::exception& e) {
           response->message = e.what();
         }
       });
-  p1_rgb_apply_ = node_->create_service<SetString>("p1_rgb_apply",
-      [this, can_access](SetString::Request::SharedPtr request, SetString::Response::SharedPtr response) {
+  p1_rgb_apply_ = node_->create_service<ApplyRgb>("p1_rgb_apply",
+      [this, can_access](ApplyRgb::Request::SharedPtr request, ApplyRgb::Response::SharedPtr response) {
         std::lock_guard<decltype(device_lock_)> lock(device_lock_);
         try {
           if (!is_camera_node_initialized_ || !device_ || !pipeline_started_ || is_playback_device_) {
@@ -185,30 +210,52 @@ void OBCameraNode::setupP1RgbServices() {
             return;
           }
           const auto values = Json::parse(request->data);
-          const auto token = values.at("p1_token").get<std::string>();
-          const bool previous = enable_stream_[COLOR];
-          const bool next = values.at("enabled").get<bool>();
-#ifdef USE_NV_VIC
-          if (!next && previous && nv12_publisher_ &&
-              (depth_registration_ || nv12_publisher_->readers())) {
-            response->message = "RGB required by D2C or NV12 consumers";
+          // V1 always supplies four fields. Only white_balance may extend that set.
+          const auto field_count = values.contains("white_balance") ? 5u : 4u;
+          if (!values.is_object() || values.size() != field_count || !values.contains("p1_token") ||
+              !values.contains("enabled") || !values.contains("exposure") || !values.contains("gain")) {
+            response->message = "Unsupported RGB control or incomplete request";
             return;
           }
+          const auto token = values.at("p1_token").get<std::string>();
+          if (token.empty()) {
+            response->message = "Missing RGB apply token";
+            return;
+          }
+          const bool previous = enable_stream_[COLOR];
+          const bool next = values.at("enabled").get<bool>();
+          if (!next && previous) {
+            if (depth_registration_ || node_->get_parameter("depth_registration").as_bool() ||
+                enable_colored_point_cloud_ || enable_d2c_viewer_) {
+              response->message = "RGB required by camera processing";
+              return;
+            }
+#ifdef USE_NV_VIC
+            if (nv12_publisher_ && nv12_publisher_->readers()) {
+              response->message = "RGB required by NV12 consumers";
+              return;
+            }
 #endif
+          }
           std::vector<std::tuple<OBPropertyID, int, int>> changes;
-          for (const auto& [name, property] : {
-              std::pair{"exposure", OB_PROP_COLOR_EXPOSURE_INT},
-              std::pair{"gain", OB_PROP_COLOR_GAIN_INT}}) {
-            const auto& value = values.at(name);
-            if (value.is_null()) {
+          for (const auto& [name, property, automatic] : {
+              std::tuple{"exposure", OB_PROP_COLOR_EXPOSURE_INT, OB_PROP_COLOR_AUTO_EXPOSURE_BOOL},
+              std::tuple{"gain", OB_PROP_COLOR_GAIN_INT, OB_PROP_COLOR_AUTO_EXPOSURE_BOOL},
+              std::tuple{"white_balance", OB_PROP_COLOR_WHITE_BALANCE_INT,
+                         OB_PROP_COLOR_AUTO_WHITE_BALANCE_BOOL}}) {
+            if (!values.contains(name) || values.at(name).is_null()) {
               continue;
             }
+            const auto& value = values.at(name);
             if (!can_access(property) || !value.is_number_integer() || !next ||
-                !device_->isPropertySupported(OB_PROP_COLOR_AUTO_EXPOSURE_BOOL, OB_PERMISSION_READ) ||
-                device_->getBoolProperty(OB_PROP_COLOR_AUTO_EXPOSURE_BOOL)) {
+                !device_->isPropertySupported(automatic, OB_PERMISSION_READ) ||
+                device_->getBoolProperty(automatic)) {
               throw std::invalid_argument("Manual RGB property unavailable");
             }
             const auto bounds = device_->getIntPropertyRange(property);
+            if (value.is_number_unsigned() && value.get<uint64_t>() > INT32_MAX) {
+              throw std::invalid_argument("RGB property outside device range");
+            }
             const auto requested = value.get<int64_t>();
             if (requested < bounds.min || requested > bounds.max) {
               throw std::invalid_argument("RGB property outside device range");

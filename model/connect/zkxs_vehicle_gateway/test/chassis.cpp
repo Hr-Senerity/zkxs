@@ -1,6 +1,5 @@
 #include "zkxs_vehicle_gateway/chassis.hpp"
 
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -15,35 +14,46 @@ int main()
   CHECK(chassis::mode_id("pivot") == 2);
   CHECK(!chassis::bit(chassis::mode_id("unknown")));
   using Modes = std::vector<std::string>;
-  for (const auto kind : {"tracked", "differential_drive", "omnidirectional", "ackermann"}) {
-    const auto modes = chassis::supported(kind, Modes{"steering"});
-    CHECK(!chassis::valid(chassis::steering, 0., 0., 1., modes));
-    CHECK(!chassis::valid(chassis::pivot, 0., 0., 1., modes));
-    CHECK(chassis::valid(chassis::steering, 0., 0., 0., modes));
-    CHECK(chassis::valid(chassis::steering, .1, 0., 1., modes));
-  }
-  const auto d6 = chassis::supported("tracked", Modes{"steering", "pivot"});
-  CHECK(chassis::valid(chassis::steering, 0., 0., 1., d6));
-  CHECK(!chassis::valid(chassis::steering, .1, .1, 0., d6));
-  CHECK(!chassis::valid(chassis::pivot, .1, 0., .1, d6));
-  CHECK(!chassis::valid(chassis::crab, 0., .1, 0., d6));
-  CHECK(!chassis::supported("tracked", Modes{"steering", "crab"}));
-  CHECK(!chassis::supported("tracked", Modes{"pivot", "pivot"}));
-  CHECK(!chassis::supported("four_wheel_steering", Modes{"steering"}));
-  CHECK(!chassis::supported("unknown", Modes{"steering"}));
-  CHECK(!chassis::valid(chassis::crab, .1, .1, 1., 7));
-  CHECK(!chassis::valid(chassis::crab, .1, std::numeric_limits<double>::infinity(), 0., 7));
-  CHECK(chassis::valid(chassis::crab, .1, -.2, 0., 7));
-  CHECK(chassis::valid(chassis::pivot, 0., 0., .1, d6));
+  const auto mini = chassis::bit(chassis::steering) | chassis::bit(chassis::pivot);
+  CHECK(chassis::supported(Modes{"pivot", "steering"}) == mini);
+  CHECK(chassis::supported(Modes{"crab"}) == chassis::bit(chassis::crab));
+  CHECK(!chassis::supported(Modes{}));
+  CHECK(!chassis::supported(Modes{"steering", "unknown"}));
+  CHECK(!chassis::supported(Modes{"crab", "crab"}));
   struct Feedback
   {
     uint64_t driver_instance{1};
     bool board_feedback{true}, board_online{true}, state_fresh{true};
-    std::string chassis_type{"tracked"};
-    Modes control_modes{"steering", "pivot"};
+    std::string chassis_type{"diff_t"};
+    Modes control_modes{"steering"};
   } drive;
-  CHECK(chassis::available(drive) == d6);
+  CHECK(chassis::available(drive) == chassis::bit(chassis::steering));
+  drive.board_feedback = false;
+  CHECK(!chassis::identified(drive));
+  CHECK(!chassis::available(drive));
+  drive.board_feedback = true;
+  drive.chassis_type = "new_platform";
+  drive.control_modes = {"crab"};
+  CHECK(chassis::available(drive) == chassis::bit(chassis::crab));
+  drive.chassis_type = " ";
+  CHECK(!chassis::available(drive));
+  drive.chassis_type = "4WD";
+  drive.control_modes = {"steering"};
+  CHECK(chassis::available(drive) == chassis::bit(chassis::steering));
+  drive.control_modes = {"steering", "pivot"};
+  CHECK(chassis::available(drive) == mini);
+  drive.board_feedback = false;
+  CHECK(!chassis::available(drive));
+  drive.board_feedback = true;
+  drive.board_online = false;
+  CHECK(!chassis::available(drive));
+  drive.board_online = true;
   drive.state_fresh = false;
+  CHECK(!chassis::available(drive));
+  drive.control_modes = {"steering"};
+  drive.chassis_type = "diff_t";
+  drive.state_fresh = false;
+  CHECK(!chassis::identified(drive));
   CHECK(!chassis::available(drive));
   drive.state_fresh = true;
   drive.driver_instance = 0;

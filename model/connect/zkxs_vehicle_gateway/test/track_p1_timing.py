@@ -1,5 +1,6 @@
 """Measure short-stop boundaries using Jetson-local monotonic time."""
 
+import itertools
 import time
 import uuid
 
@@ -31,11 +32,12 @@ def exercise_timing(client, root, args, fixture):
     eventually(ready)
     acquired = send('/control/leases', 201, body(state()['control']['revision']))
     lease = {key: acquired[key] for key in ('lease_id', 'lease_epoch')}
+    renewals = itertools.count(1)
     renewal = '/control/leases/' + lease['lease_id'] + '/renew'
 
     def keep_until(at_ms):
         while fixture.elapsed_ms() < at_ms:
-            send(renewal, 200, body(state()['control']['revision'], **lease))
+            send(renewal, 200, body(state()['control']['revision'], renew_seq=str(next(renewals)), **lease))
             time.sleep(min(1., max(0., (at_ms - fixture.elapsed_ms()) / 1000.)))
 
     def active_task():
@@ -45,7 +47,7 @@ def exercise_timing(client, root, args, fixture):
         return send(path + '/' + command, status, body(active_task()['revision'], **lease))
 
     def start(points):
-        send(renewal, 200, body(state()['control']['revision'], **lease))
+        send(renewal, 200, body(state()['control']['revision'], renew_seq=str(next(renewals)), **lease))
         current = state()
         goals = [{'x_m': x, 'y_m': 0., 'yaw_rad': 0.} for x in points]
         target = {'type': 'navigate_to_pose', 'goal': goals[0]} if len(goals) == 1 else {
@@ -73,7 +75,7 @@ def exercise_timing(client, root, args, fixture):
                     if e.get('reason') == reason and e.get('task_id') == task_id)
 
     def short_stop():
-        send(renewal, 200, body(state()['control']['revision'], **lease))
+        send(renewal, 200, body(state()['control']['revision'], renew_seq=str(next(renewals)), **lease))
         # The ROS action can appear before the gateway has its RUNNING view.
         eventually(lambda: (task := state().get('active_task')) and
                    task['task_id'] == path.split('/')[-1] and task['status'] == 'RUNNING')
@@ -90,11 +92,11 @@ def exercise_timing(client, root, args, fixture):
                                        task_revision=task['revision']))
 
     def reset():
-        send(renewal, 200, body(state()['control']['revision'], **lease))
+        send(renewal, 200, body(state()['control']['revision'], renew_seq=str(next(renewals)), **lease))
         assert send('/safety/estop/reset', 200, reset_body())['reset_outcome'] == 'RESET_ONLY'
 
     def cancel():
-        send(renewal, 200, body(state()['control']['revision'], **lease))
+        send(renewal, 200, body(state()['control']['revision'], renew_seq=str(next(renewals)), **lease))
         operation('cancel')
         eventually(lambda: active_task()['status'] == 'CANCELED')
 

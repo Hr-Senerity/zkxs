@@ -1,9 +1,5 @@
 name: "${ROBOT_COMPOSE_PROJECT:-zkxs}"
 
-# Host deployment settings, resolved by Compose without exposing them to the containers.
-x-zkxs-airy:
-  interface: "${ZKXS_AIRY_HOST_INTERFACE:-}"
-
 services:
   robot_core:
     command: [bash, /workspace/zkxs/docker/run-launch.sh, robot_core]
@@ -19,7 +15,7 @@ services:
       ZKXS_VEHICLE_ID: "${ZKXS_VEHICLE_ID:-zkxs-001}"
       ZKXS_GATEWAY_NAME: "${ZKXS_GATEWAY_NAME:-ZKXS}"
       ZKXS_GATEWAY_PORT: "${ZKXS_GATEWAY_PORT:-8443}"
-      ZKXS_POINTCLOUD_PREVIEW_TOPIC: "${ZKXS_POINTCLOUD_PREVIEW_TOPIC:-/rslidar_points_filtered}"
+      ZKXS_POINTCLOUD_PREVIEW_TOPIC: "${ZKXS_POINTCLOUD_PREVIEW_TOPIC:-/lidar/points_filtered}"
       ZKXS_GATEWAY_ADDRESSES: "${ZKXS_GATEWAY_ADDRESSES:-auto}"
       ZKXS_GATEWAY_INTERFACES: "${ZKXS_GATEWAY_INTERFACES:-}"
       ZKXS_GATEWAY_IDENTITY: /var/lib/zkxs/gateway

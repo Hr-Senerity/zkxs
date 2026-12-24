@@ -3,7 +3,7 @@ bool healthy
 bool emergency_stop
 # Derived from fresh wheel feedback for both tracks, never from a zero command.
 bool standstill
-# True for the board driver. Legacy synthetic publishers retain their prior semantics.
+# Required for board feedback. Missing or false cannot establish readiness or standstill.
 bool board_feedback
 bool board_online
 bool state_fresh

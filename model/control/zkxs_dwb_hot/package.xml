@@ -6,9 +6,12 @@
   <maintainer email="dev@zkxs.local">zkxs developers</maintainer>
   <license>LicenseRef-zkxs</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>action_msgs</depend>
+  <depend>zkxs_velocity_arbiter</depend>
   <depend>dwb_core</depend>
   <depend>dwb_plugins</depend>
   <depend>nav2_core</depend>
+  <depend>nav_2d_msgs</depend>
   <depend>nav2_controller</depend>
   <depend>nav2_behaviors</depend>
   <depend>nav2_msgs</depend>
@@ -18,6 +21,9 @@
   <depend>rclcpp_lifecycle</depend>
   <depend>rcl_interfaces</depend>
   <test_depend>ament_cmake_gtest</test_depend>
-  <test_depend>nav2_util</test_depend>
+  <depend>nav2_util</depend>
+  <depend>behaviortree_cpp</depend>
+  <depend>geometry_msgs</depend>
+  <depend>tf2</depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>

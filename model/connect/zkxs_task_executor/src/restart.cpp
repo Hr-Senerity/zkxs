@@ -183,8 +183,8 @@ void TaskExecutor::recover_interrupted()
   restart_wait_ = "WAITING_FOR_DRIVE_FEEDBACK";
   if (!fresh(drive_, drive_timeout_) || !drive_->message.healthy) {return;}
   const auto & d = drive_->message;
-  if (d.board_feedback && (!d.board_online || !d.state_fresh || !d.standstill_valid ||
-    !d.mode_valid || d.chassis_fault || d.automatic_mode == d.parking_mode)) {return;}
+  if (!d.board_feedback || !d.board_online || !d.state_fresh || !d.standstill_valid ||
+    !d.mode_valid || d.chassis_fault || d.automatic_mode == d.parking_mode) {return;}
   restart_wait_ = "ESTOP_ACTIVE";
   if (estop() || a.estop_active) {return;}
   restart_wait_ = "WAITING_FOR_STANDSTILL";

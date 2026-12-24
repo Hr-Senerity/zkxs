@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!-- RM3_UNMEASURED. Topology fixture only. Generate a measured URDF before use. -->
+<robot name="ranger_mini_sensor_kit">
+  <link name="base_link"/>
+  <link name="rslidar"/>
+  <joint name="rslidar_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="rslidar"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="camera_link"/>
+  <joint name="camera_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+</robot>

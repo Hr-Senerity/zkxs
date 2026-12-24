@@ -14,9 +14,10 @@ def generate_launch_description():
     selected = hw['mounts']
     share = get_package_share_path(selected['package'])
     runpy.run_path(str(config.parents[1] / 'vehicle_config.py'))['check_mounts'](
-        share / 'urdf' / selected['urdf'], (hw['lidar']['frame'], hw['camera']['frame']))
+        share / 'urdf' / selected['urdf'], hw)
     driver = share / 'launch' / selected['launch']
     return LaunchDescription([
         IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(str(driver))),
+            PythonLaunchDescriptionSource(str(driver)),
+            launch_arguments={key: hw['identity'][key] for key in ('lidar_model', 'camera_model')}.items()),
     ])

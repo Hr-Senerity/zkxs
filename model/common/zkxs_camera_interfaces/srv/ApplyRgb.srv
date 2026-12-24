@@ -1,0 +1,7 @@
+# JSON: enabled, exposure, gain, p1_token. Optional white_balance.
+# Null numeric controls mean unchanged.
+string data
+---
+# The gateway must still verify the token, effective values and stream state.
+bool success
+string message

@@ -16,7 +16,8 @@ def exercise(client, identity, args, sim, fixture_session):
 
     def pair(terminal, role, reset=False):
         reply = fixture_session(identity, client, terminal, role, reset)
-        assert ('estop:reset' in reply['permissions']) == (role == 'operator')
+        assert 'estop:reset' not in reply['permissions']
+        assert ('task:write' in reply['permissions']) == (role == 'operator')
         refreshed = client.request('POST', '/session/refresh', 200, {
             'vehicle_id': vehicle, 'refresh_token': reply['refresh_token']
         })
@@ -41,10 +42,6 @@ def exercise(client, identity, args, sim, fixture_session):
     def fields_for(lease):
         return {key: lease[key] for key in ('lease_id', 'lease_epoch')}
 
-    def lease_write(lease, token, method):
-        return client.request('POST', '/control/leases/' + lease['lease_id'] + '/' + method,
-            200, write(state()['control']['revision'], **fields_for(lease)), token)
-
     def code(path, expected_status, body, token, expected_code):
         got = client.request('POST', path, expected_status, body, token)
         assert got['error']['code'] == expected_code, (got['error']['code'], expected_code)
@@ -63,8 +60,13 @@ def exercise(client, identity, args, sim, fixture_session):
         code('/safety/estop/soft', 403, soft_request, observer, 'FORBIDDEN')
         code('/safety/estop/soft', 409, soft_request, other_operator, 'LEASE_EXPIRED')
 
+    sequence = 0
     def renew():
-        lease_write(lease, operator, 'renew')
+        nonlocal sequence
+        sequence += 1
+        response = client.request('POST', '/control/leases/' + lease['lease_id'] + '/renew',
+            200, write(state()['control']['revision'], renew_seq=str(sequence), **fields), operator)
+        assert response['renew_seq'] == str(sequence)
 
     def safety_when(check):
         return eventually(lambda: s if check(s := state()['safety']) else None)

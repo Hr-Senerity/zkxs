@@ -105,7 +105,6 @@ private:
     Clock::time_point expires;
     std::uint64_t renew_seq{};
     std::optional<LeaseReceipt> renewal;
-    std::deque<LeaseReceipt> legacy_renewals;
   };
   struct Change
   {

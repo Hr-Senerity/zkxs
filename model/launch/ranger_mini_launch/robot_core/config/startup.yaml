@@ -1,0 +1,9 @@
+devices:
+  ranger_mini:
+    startup: manual
+  lidar:
+    startup: manual
+  orbbec:
+    startup: disabled
+  sensor_kit:
+    startup: manual

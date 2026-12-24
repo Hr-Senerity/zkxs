@@ -1,5 +1,7 @@
+#include <zkxs_velocity_arbiter/msg/speed_authorization.hpp>  // VISION source constant only
 #include "zkxs_vision_control/vision_node.hpp"
 #include "zkxs_vision_control/jpeg_gray.hpp"
+#include "zkxs_vision_control/nv12_luma.hpp"
 
 #include <cv_bridge/cv_bridge.hpp>
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
@@ -19,6 +21,8 @@ namespace
 using namespace std::chrono_literals;
 namespace nv = zkxs_nv12_frame;
 constexpr int64_t frame_age = 150000000;
+constexpr auto publish_period = 50ms;
+constexpr auto input_timeout = 3s;
 
 rcl_interfaces::msg::ParameterDescriptor startup_only()
 {
@@ -113,16 +117,13 @@ VisionNode::VisionNode(nv::Backend backend)
       {
         arbiter_ = *value;
         arbiter_received_ = Clock::now();
-      }
-    });
-  auth_sub_ = create_subscription<Authorization>(
-    "/control/speed_authorization", reliable, [this](Authorization::ConstSharedPtr value) {
-      if (fresh(now().nanoseconds(), ns(value->stamp), 250000000) &&
-        value->lease_epoch >= authorization_.lease_epoch &&
-        ns(value->stamp) > ns(authorization_.stamp))
-      {
-        authorization_ = *value;
-        auth_received_ = Clock::now();
+        // A second status before the next tick must not hide a revocation.
+        if (arm_stamp_ && !armed(now().nanoseconds(), arbiter_received_)) {
+          endpoint_state_ = Endpoint::FAILED;
+          stop_camera();
+          invalidate_work();
+          status();
+        }
       }
     });
   worker_ = std::jthread([this](std::stop_token token) {work(token);});
@@ -270,10 +271,16 @@ void VisionNode::receive_command(const Command & command)
 void VisionNode::invalidate_work()
 {
   ++revision_;
-  last_sent_ = 0;
+  last_frame_stamp_ = 0;
+  last_wire_stamp_ = 0;
+  next_publish_ = {};
+  input_deadline_ = {};
+  latest_motion_ = {};
+  motion_pool_ = 0;
+  moving_ = false;
+  input_locked_ = false;
   arm_stamp_ = 0;
   submitted_ = 0;
-  dropout_zero_ = false;
   std::scoped_lock lock(mutex_);
   job_.reset();
   result_.reset();
@@ -283,10 +290,9 @@ bool VisionNode::armed(int64_t now_ros, Clock::time_point now_steady)
 {
   if (endpoint_state_ != Endpoint::READY || !epoch_ ||
     now_steady - command_received_ >= 250ms || !fresh(now_ros, command_stamp_, 250000000) ||
-    now_steady - auth_received_ >= 250ms || !fresh(now_ros, ns(authorization_.stamp), 250000000) ||
     now_steady - arbiter_received_ >= 250ms || !fresh(now_ros, ns(arbiter_.stamp), 250000000) ||
-    authorization_.source != Authorization::VISION || authorization_.lease_epoch != epoch_ ||
-    !authorization_.handoff_complete || arbiter_.source != Authorization::VISION ||
+    arbiter_.source != zkxs_velocity_arbiter::msg::SpeedAuthorization::VISION ||
+    arbiter_.estop_active || arbiter_.app_soft_estop_active ||
     arbiter_.lease_epoch != epoch_ || arbiter_.estop_latched || !arbiter_.health_fresh ||
     !arbiter_.drive_healthy ||
     (arbiter_.state != Arbiter::WAITING_FOR_COMMAND && arbiter_.state != Arbiter::DRIVING))
@@ -294,10 +300,12 @@ bool VisionNode::armed(int64_t now_ros, Clock::time_point now_steady)
     return false;
   }
   if (!arm_stamp_) {
+    // Only the arbiter confirms a completed handoff after its stop dwell.
     if (arbiter_.state != Arbiter::WAITING_FOR_COMMAND) {
       return false;
     }
-    arm_stamp_ = ns(arbiter_.stamp);
+    arm_stamp_ = std::max(command_stamp_, ns(arbiter_.stamp));
+    input_deadline_ = now_steady + input_timeout;
   }
   return true;
 }
@@ -310,7 +318,7 @@ void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
   const auto stamp = notice_ ? notice_->stamp_ns :
     ns(jpeg_ ? jpeg_->header.stamp : color_->header.stamp);
   if (notice_ && notice_->generation != pool_generation_.load()) {return;}
-  if (stamp <= std::max({arm_stamp_, last_sent_, submitted_}) || !fresh(now_ros, stamp, frame_age)) {
+  if (stamp <= std::max({arm_stamp_, last_frame_stamp_, submitted_}) || !fresh(now_ros, stamp, frame_age)) {
     return;
   }
   const auto & frame = notice_ ? notice_->optical_frame :
@@ -381,6 +389,7 @@ void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
 void VisionNode::work(std::stop_token stop)
 {
   Detector detector;
+  cv::Mat luma;  // Worker-owned, reused across same-size NV12 frames.
   nv::Reader reader;
   uint64_t session = 0;
   while (!stop.stop_requested()) {
@@ -427,25 +436,23 @@ void VisionNode::work(std::stop_token stop)
       cv::Mat mono;
       std::vector<Detection> detections;
       if (job.notice) {
+        luma.create(job.camera.size, CV_8UC1);
         const auto frame = nv::claim_frame(reader, *job.notice, 30);
         if (!frame) {
           if (!reader.connected()) {pool_generation_ = 0;}
           continue;
         }
         nv::CpuView view(reader.fd(frame->slot), reader.format(), backend_);
-        // OpenCV's external-buffer constructor takes void*. Mapping is PROT_READ.
-        const cv::Mat y(job.camera.size, CV_8UC1,
-          const_cast<uint8_t *>(view.y()), reader.format().y_pitch);
-        if (fresh(now().nanoseconds(), job.stamp, frame_age)) {
-          try {
-            detections = detector.detect(job.feature, y);
-          } catch (const std::exception & error) {
-            result.failed = true;
-            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Detection: %s", error.what());
-          }
-        }
-        if (!view.finish() || !reader.release(*frame)) {
-          reader.disconnect();
+        const auto detect = [&](const cv::Mat & y) {
+            if (stop.stop_requested() || !fresh(now().nanoseconds(), job.stamp, frame_age)) {return;}
+            try {
+              detections = detector.detect(job.feature, y);
+            } catch (const std::exception & error) {
+              result.failed = true;
+              RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Detection: %s", error.what());
+            }
+          };
+        if (!consume_luma(luma, view, reader, *frame, detect)) {
           pool_generation_ = 0;
           continue;
         }
@@ -483,6 +490,7 @@ void VisionNode::work(std::stop_token stop)
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "NV12: %s", error.what());
         continue;
       }
+      result.failed = true;
       result.observations.clear();
     }
     lock.lock();
@@ -504,7 +512,6 @@ void VisionNode::tick()
     }
     command_stamp_ = 0;
     arbiter_ = Arbiter{};
-    authorization_ = Authorization{};
     stop_camera();
     invalidate_work();
   }
@@ -524,15 +531,23 @@ void VisionNode::tick()
     }
     return;
   }
-  submit(time, steady);
+  // Latch before accepting any late recovery frame. Only a new session clears it.
+  if (!input_locked_ && steady >= input_deadline_) {
+    input_locked_ = true;
+    stop_camera();
+    RCLCPP_ERROR(get_logger(), "No valid vision input for 3 s: holding zero until stop and re-enable");
+  }
+  if (!input_locked_) {
+    submit(time, steady);
+  }
   std::optional<Result> result;
   {
     std::scoped_lock lock(mutex_);
     result.swap(result_);
   }
-  if (result && result->revision == revision_ &&
+  if (!input_locked_ && result && result->revision == revision_ &&
     (!result->notice || result->notice->generation == pool_generation_.load()) &&
-    result->stamp > std::max(arm_stamp_, last_sent_) && fresh(time, result->stamp, frame_age))
+    result->stamp > std::max(arm_stamp_, last_frame_stamp_) && fresh(time, result->stamp, frame_age))
   {
     const auto previous = tracker_.state();
     const auto distance = feature_ == Feature::april_tag ? tag_distance_ : qr_distance_;
@@ -542,20 +557,48 @@ void VisionNode::tick()
         result->observations, result->camera, result->mount, distance,
         arbiter_.standstill_confirmed, result->stamp);
     } catch (const cv::Exception &) {
+      result->failed = true;
       tracker_.update({}, result->camera, result->mount, distance, false, result->stamp);
     }
     if (tracker_.state() != previous) {
       RCLCPP_INFO(get_logger(), "Vision feature %u tracking state %d",
         static_cast<uint32_t>(feature_), static_cast<int>(tracker_.state()));
     }
-    publish(motion, result->stamp);
+    if (!result->failed) {
+      last_frame_stamp_ = result->stamp;
+      input_deadline_ = steady + input_timeout -
+        std::chrono::nanoseconds(std::max<int64_t>(0, time - result->stamp));
+    }
+    latest_motion_ = result->failed ? Motion{} : motion;
+    motion_pool_ = result->notice ? result->notice->generation : 0;
     if (result->notice) {recognize(*result);}
-    dropout_zero_ = false;
-  } else if (last_sent_ && !dropout_zero_ && time - last_sent_ >= frame_age) {
-    tracker_.update({}, {}, {}, 0, false, time);
-    publish({}, time);
-    dropout_zero_ = true;
   }
+  // Keep the arbiter's 200 ms watchdog independent of the image cadence.
+  // Never turn a cached motion into a new command by refreshing its stamp.
+  const auto sent_at = now().nanoseconds();
+  const bool usable = !input_locked_ && fresh(sent_at, last_frame_stamp_, frame_age) &&
+    (!motion_pool_ || motion_pool_ == pool_generation_.load());
+  if (!usable) {
+    latest_motion_ = {};
+    if (last_frame_stamp_) {
+      tracker_.update({}, {}, {}, 0, false, time);
+      last_frame_stamp_ = 0;
+    }
+  }
+  const bool move = latest_motion_.forward != 0 || latest_motion_.yaw_rate != 0;
+  const bool stop_now = moving_ && !move;
+  if (!stop_now && steady < next_publish_ && sent_at - last_wire_stamp_ < frame_age) {
+    return;
+  }
+  // A delayed image can precede a zero heartbeat. Let subsequent frames
+  // catch up without advancing the wire stamp past every new capture.
+  const auto stamp = move ? last_frame_stamp_ : sent_at;
+  if (stamp <= last_wire_stamp_) {return;}
+  publish(latest_motion_, stamp);
+  moving_ = move;
+  last_wire_stamp_ = stamp;
+  next_publish_ = (steady >= next_publish_ && steady - next_publish_ < publish_period ?
+    next_publish_ : steady) + publish_period;
 }
 
 void VisionNode::publish(Motion motion, int64_t stamp)
@@ -568,7 +611,6 @@ void VisionNode::publish(Motion motion, int64_t stamp)
   output.command.twist.linear.x = motion.forward;
   output.command.twist.angular.z = motion.yaw_rate;
   velocity_pub_->publish(output);
-  last_sent_ = stamp;
 }
 
 void VisionNode::status()
@@ -581,6 +623,7 @@ void VisionNode::status()
   output.generation = generation_;
   output.vision_id = static_cast<uint32_t>(feature_);
   output.status = endpoint_state_;
+  output.input_locked = endpoint_state_ == Endpoint::READY && input_locked_;
   output.available_vision_ids = ids_;
   endpoint_pub_->publish(output);
 }

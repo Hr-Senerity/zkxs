@@ -1,5 +1,6 @@
 """Check P1 program commands and the status vectors through the real V1 gateway."""
 
+import itertools
 import sqlite3
 import uuid
 
@@ -39,13 +40,14 @@ def exercise_program(client, root, args, fixture):
     assert post(path, 409, missing_lease)['error']['code'] == 'LEASE_EXPIRED'
     lease = post('/control/leases', 201, request(first['control']['revision']))
     fields = {key: lease[key] for key in ('lease_id', 'lease_epoch')}
+    renewals = itertools.count(1)
     renew = '/control/leases/' + lease['lease_id'] + '/renew'
 
     backend_status = {'disabled': 'NOT_CONFIGURED', 'success': 'SUCCEEDED', 'failure': 'FAILED'}
     initial_revision = state()['program']['revision']
     for action, target in [('start', 'RUNNING'), ('stop', 'STOPPED')]:
         current = state()
-        post(renew, 200, request(current['control']['revision'], **fields))
+        post(renew, 200, request(current['control']['revision'], renew_seq=str(next(renewals)), **fields))
         body = request(current['program']['revision'], action=action, **fields)
         with EventStream(client, observer, args.vehicle, current['cursor']) as stream:
             ack = post(path, 202, body)

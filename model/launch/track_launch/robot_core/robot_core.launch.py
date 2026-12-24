@@ -62,9 +62,12 @@ def generate_launch_description():
     gateway = Node(
         package='zkxs_vehicle_gateway', executable='vehicle_gateway_node',
         name='zkxs_vehicle_gateway', output='screen',
-        remappings=[('/rslidar_points', preview_topic)],
+        remappings=[('/lidar/points_filtered', preview_topic)],
         parameters=[*parameters('zkxs_vehicle_gateway', 'gateway.yaml'), {
             'identity_directory': identity,
+            'lidar_diagnostic_id': hw['lidar']['diagnostic_id'],
+            'battery_diagnostic_name': hw['drive']['battery_diagnostic_name'],
+            'battery_hardware_id': hw['drive']['battery_hardware_id'],
             **{'hardware.' + k: ParameterValue(v, value_type=str) for k, v in hw['identity'].items()},
             'vehicle_id': os.environ['ZKXS_VEHICLE_ID'],
             'vehicle_name': os.environ['ZKXS_GATEWAY_NAME'],

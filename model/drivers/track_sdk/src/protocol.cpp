@@ -69,11 +69,12 @@ uint64_t generation(const Frame & frame)
   return little_endian<uint64_t>(frame.payload.data());
 }
 
-std::array<uint8_t, command_size> command(float velocity, float yaw)
+std::array<uint8_t, command_size> command(float vx, float vy, float wz)
 {
   std::array<uint8_t, command_size> bytes{0xa5, 0x5a, protocol_version, command_type};
-  store_le(std::bit_cast<uint32_t>(velocity), bytes.data() + header_size);
-  store_le(std::bit_cast<uint32_t>(yaw), bytes.data() + header_size + 4);
+  store_le(std::bit_cast<uint32_t>(vx), bytes.data() + header_size);
+  store_le(std::bit_cast<uint32_t>(vy), bytes.data() + header_size + 4);
+  store_le(std::bit_cast<uint32_t>(wz), bytes.data() + header_size + 8);
   store_le(crc(std::span(bytes).subspan(2, command_size - 2 - crc_size)),
     bytes.data() + command_size - crc_size);
   return bytes;

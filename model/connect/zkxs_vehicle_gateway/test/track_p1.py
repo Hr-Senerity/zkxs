@@ -1,5 +1,6 @@
 """Exercise P1 through a PTY, real ROS nodes and the V1 TLS endpoint."""
 
+import itertools
 import argparse
 import binascii
 from concurrent.futures import ThreadPoolExecutor
@@ -29,11 +30,11 @@ from tf2_msgs.msg import TFMessage
 from zkxs_task_executor.msg import MapBinding, TaskView
 from zkxs_velocity_arbiter.msg import ArbiterStatus, DriveSafety
 
-from client import Client
+from client import Client, EventStream
 from live_gateway import clean_identity, eventually, fixture_code, fixture_session, setup_identity, stop, wait_https
 from motion_extensions import MotionFixture
 
-MODEL = 0x5a4b0001  # Test-only model and dimensions.
+MODEL = 0x5a4b0001  # Track matching code with test-only dimensions.
 RADIUS = .035
 TRACK = .20
 
@@ -446,6 +447,28 @@ def exercise(client, root, args, sim, board):
     settling = safe(lambda data: data['drive_mode'] == 'AUTO' and data['standstill_confirmed'])
     assert settling['chassis_estop_active'] is False
     assert settling['body_estop_configured'] is True
+    safe(lambda data: data['arbiter_standstill_confirmed'] is True)
+    baseline = state()
+    with EventStream(client, token, args.vehicle, baseline['cursor']) as events:
+        try:
+            # Change only the isolated PTY wheel feedback. No lease or motion command.
+            with board.lock:
+                board.left = board.right = 1.
+            event = events.until(lambda e: e.get('replace', {}).get('safety', {}).get(
+                'arbiter_standstill_confirmed') is False)
+            moving = event['replace']['safety']
+            assert int(moving['revision']) > int(baseline['safety']['revision'])
+            safe(lambda data: data['standstill_confirmed'] is False and
+                 data['arbiter_standstill_confirmed'] is False)
+        finally:
+            with board.lock:
+                board.left = board.right = 0.
+        event = events.until(lambda e: e.get('replace', {}).get('safety', {}).get(
+            'arbiter_standstill_confirmed') is True)
+        assert int(event['replace']['safety']['revision']) > int(moving['revision'])
+    safe(lambda data: data['standstill_confirmed'] is True and
+         data['arbiter_standstill_confirmed'] is True)
+    print('PASS SDK and arbiter standstill snapshot, WSS and safety revision', flush=True)
     from std_msgs.msg import Float32
     quality = sim.node.create_publisher(Float32, '/lidar_odometry/pose_quality', 1)
     sim.localization_method = 'SLAM'
@@ -504,9 +527,10 @@ def exercise(client, root, args, sim, board):
         assert reply['reset_outcome'] == 'CONTINUED' and not reply['safety']['estop_latched']
         return task_is(lambda task: task['status'] == 'RUNNING')
 
+    renewals = itertools.count(1)
     def renew():
         write('/control/leases/' + lease['lease_id'] + '/renew', 200,
-              state()['control']['revision'], **fields)
+              state()['control']['revision'], renew_seq=str(next(renewals)), **fields)
 
     def soft(active):
         renew()
