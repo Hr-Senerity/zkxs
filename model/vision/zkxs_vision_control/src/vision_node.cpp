@@ -19,6 +19,8 @@ namespace
 using namespace std::chrono_literals;
 namespace nv = zkxs_nv12_frame;
 constexpr int64_t frame_age = 150000000;
+constexpr auto publish_period = 50ms;
+constexpr auto input_timeout = 3s;
 
 rcl_interfaces::msg::ParameterDescriptor startup_only()
 {
@@ -270,10 +272,16 @@ void VisionNode::receive_command(const Command & command)
 void VisionNode::invalidate_work()
 {
   ++revision_;
-  last_sent_ = 0;
+  last_frame_stamp_ = 0;
+  last_wire_stamp_ = 0;
+  next_publish_ = {};
+  input_deadline_ = {};
+  latest_motion_ = {};
+  motion_pool_ = 0;
+  moving_ = false;
+  input_locked_ = false;
   arm_stamp_ = 0;
   submitted_ = 0;
-  dropout_zero_ = false;
   std::scoped_lock lock(mutex_);
   job_.reset();
   result_.reset();
@@ -298,6 +306,7 @@ bool VisionNode::armed(int64_t now_ros, Clock::time_point now_steady)
       return false;
     }
     arm_stamp_ = ns(arbiter_.stamp);
+    input_deadline_ = now_steady + input_timeout;
   }
   return true;
 }
@@ -310,7 +319,7 @@ void VisionNode::submit(int64_t now_ros, Clock::time_point now_steady)
   const auto stamp = notice_ ? notice_->stamp_ns :
     ns(jpeg_ ? jpeg_->header.stamp : color_->header.stamp);
   if (notice_ && notice_->generation != pool_generation_.load()) {return;}
-  if (stamp <= std::max({arm_stamp_, last_sent_, submitted_}) || !fresh(now_ros, stamp, frame_age)) {
+  if (stamp <= std::max({arm_stamp_, last_frame_stamp_, submitted_}) || !fresh(now_ros, stamp, frame_age)) {
     return;
   }
   const auto & frame = notice_ ? notice_->optical_frame :
@@ -483,6 +492,7 @@ void VisionNode::work(std::stop_token stop)
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "NV12: %s", error.what());
         continue;
       }
+      result.failed = true;
       result.observations.clear();
     }
     lock.lock();
@@ -524,15 +534,23 @@ void VisionNode::tick()
     }
     return;
   }
-  submit(time, steady);
+  // Latch before accepting any late recovery frame. Only a new session clears it.
+  if (!input_locked_ && steady >= input_deadline_) {
+    input_locked_ = true;
+    stop_camera();
+    RCLCPP_ERROR(get_logger(), "No valid vision input for 3 s: holding zero until stop and re-enable");
+  }
+  if (!input_locked_) {
+    submit(time, steady);
+  }
   std::optional<Result> result;
   {
     std::scoped_lock lock(mutex_);
     result.swap(result_);
   }
-  if (result && result->revision == revision_ &&
+  if (!input_locked_ && result && result->revision == revision_ &&
     (!result->notice || result->notice->generation == pool_generation_.load()) &&
-    result->stamp > std::max(arm_stamp_, last_sent_) && fresh(time, result->stamp, frame_age))
+    result->stamp > std::max(arm_stamp_, last_frame_stamp_) && fresh(time, result->stamp, frame_age))
   {
     const auto previous = tracker_.state();
     const auto distance = feature_ == Feature::april_tag ? tag_distance_ : qr_distance_;
@@ -542,20 +560,48 @@ void VisionNode::tick()
         result->observations, result->camera, result->mount, distance,
         arbiter_.standstill_confirmed, result->stamp);
     } catch (const cv::Exception &) {
+      result->failed = true;
       tracker_.update({}, result->camera, result->mount, distance, false, result->stamp);
     }
     if (tracker_.state() != previous) {
       RCLCPP_INFO(get_logger(), "Vision feature %u tracking state %d",
         static_cast<uint32_t>(feature_), static_cast<int>(tracker_.state()));
     }
-    publish(motion, result->stamp);
+    if (!result->failed) {
+      last_frame_stamp_ = result->stamp;
+      input_deadline_ = steady + input_timeout -
+        std::chrono::nanoseconds(std::max<int64_t>(0, time - result->stamp));
+    }
+    latest_motion_ = result->failed ? Motion{} : motion;
+    motion_pool_ = result->notice ? result->notice->generation : 0;
     if (result->notice) {recognize(*result);}
-    dropout_zero_ = false;
-  } else if (last_sent_ && !dropout_zero_ && time - last_sent_ >= frame_age) {
-    tracker_.update({}, {}, {}, 0, false, time);
-    publish({}, time);
-    dropout_zero_ = true;
   }
+  // Keep the arbiter's 200 ms watchdog independent of the image cadence.
+  // Never turn a cached motion into a new command by refreshing its stamp.
+  const auto sent_at = now().nanoseconds();
+  const bool usable = !input_locked_ && fresh(sent_at, last_frame_stamp_, frame_age) &&
+    (!motion_pool_ || motion_pool_ == pool_generation_.load());
+  if (!usable) {
+    latest_motion_ = {};
+    if (last_frame_stamp_) {
+      tracker_.update({}, {}, {}, 0, false, time);
+      last_frame_stamp_ = 0;
+    }
+  }
+  const bool move = latest_motion_.forward != 0 || latest_motion_.yaw_rate != 0;
+  const bool stop_now = moving_ && !move;
+  if (!stop_now && steady < next_publish_ && sent_at - last_wire_stamp_ < frame_age) {
+    return;
+  }
+  // A delayed image can precede a zero heartbeat. Let subsequent frames
+  // catch up without advancing the wire stamp past every new capture.
+  const auto stamp = move ? last_frame_stamp_ : sent_at;
+  if (stamp <= last_wire_stamp_) {return;}
+  publish(latest_motion_, stamp);
+  moving_ = move;
+  last_wire_stamp_ = stamp;
+  next_publish_ = (steady >= next_publish_ && steady - next_publish_ < publish_period ?
+    next_publish_ : steady) + publish_period;
 }
 
 void VisionNode::publish(Motion motion, int64_t stamp)
@@ -568,7 +614,6 @@ void VisionNode::publish(Motion motion, int64_t stamp)
   output.command.twist.linear.x = motion.forward;
   output.command.twist.angular.z = motion.yaw_rate;
   velocity_pub_->publish(output);
-  last_sent_ = stamp;
 }
 
 void VisionNode::status()

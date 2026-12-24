@@ -87,7 +87,12 @@ private:
   Feature feature_{Feature::none};
   uint8_t endpoint_state_{Endpoint::STOPPED};
   uint64_t generation_{}, epoch_{}, sequence_{}, revision_{};
-  int64_t command_stamp_{}, arm_stamp_{}, last_sent_{}, submitted_{}, last_clock_{};
+  int64_t command_stamp_{}, arm_stamp_{}, last_frame_stamp_{}, submitted_{}, last_clock_{};
+  int64_t last_wire_stamp_{};
+  Clock::time_point next_publish_{}, input_deadline_{};
+  Motion latest_motion_{};
+  uint64_t motion_pool_{};
+  bool moving_{}, input_locked_{};
   Clock::time_point command_received_{}, arbiter_received_{}, auth_received_{}, color_received_{};
   Arbiter arbiter_;
   Authorization authorization_;
@@ -100,7 +105,6 @@ private:
   std::deque<Image::ConstSharedPtr> depth_;
   std::deque<Info::ConstSharedPtr> info_;
   Tracker tracker_;
-  bool dropout_zero_{};
   tf2_ros::Buffer tf_;
   tf2_ros::TransformListener listener_;
   rclcpp::Subscription<Command>::SharedPtr command_sub_;

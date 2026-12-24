@@ -109,6 +109,7 @@ class Bench(Node):
         stopped = max(map(abs, self.feedback)) < .001
         self.drive.publish(DriveSafety(stamp=stamp, healthy=True, standstill=stopped,
                                      board_feedback=True, board_online=True, state_fresh=True,
+                                     remote_estop_valid=True, body_estop_config_known=True,
                                      mode_valid=True, automatic_mode=True, standstill_valid=True))
         self.lease.publish(ControlLease(stamp=stamp, active=True, lease_id='isolation-lease',
                                        principal='fixture', lease_epoch=1, revision=1))
@@ -317,23 +318,51 @@ class Bench(Node):
         self.hold_zero('explicit stop latches zero')
         print('camera subscribers after explicit stop: (0, 0, 0)', flush=True)
 
+        # No first frame: keep the grant, but do not move. An ordinary empty
+        # scene must not consume the later three-second input-fault budget.
+        self.camera_on = False
         self.change(2)
+        self.until(lambda: self.arbiter.source == SpeedAuthorization.VISION,
+                   'waiting for camera with Vision grant')
+        epoch = self.arbiter.lease_epoch
+        self.hold_zero('cold camera publishes zeros', .55)
+        self.scene = ('qr', (), 1.25)
+        self.camera_on = True
+        self.hold_zero('valid empty frames keep the session alive', 3.3)
+        self.scene = ('qr', ('QR-A',), 1.25)
         self.until(lambda: self.command[0] > 0, 'QR resumes after explicit start')
+        self.camera_on = False
+        self.until(lambda: self.command == (0., 0.), 'dropout stops motion', .45)
+        start = len(self.wire)
+        self.hold_zero('short dropout holds zero', .8)
+        zeros = self.wire[start:]
+        assert 12 <= len(zeros) <= 20, zeros
+        assert all(e == epoch and v == w == 0 for e, _, _, v, w in zeros)
+        assert self.view.phase == 'RUNNING' and self.arbiter.source == SpeedAuthorization.VISION
+        self.camera_on = True
+        self.scene = ('qr', ('QR-B',), 1.25)
+        self.hold_zero('different target cannot restart motion after a dropout')
+        self.scene = ('qr', ('QR-A',), 1.25)
+        self.until(lambda: self.command[0] > 0, 'same QR resumes after short dropout')
+        assert self.arbiter.lease_epoch == epoch
+        print(f'QR short dropout: {len(zeros)} zeros in 0.8 s, same epoch {epoch}', flush=True)
         if self.mjpg:
             self.data = (b'\xff\xd8broken\xff\xd9', self.data[1])
         else:
             self.camera_on = False
         self.until(lambda: self.command == (0., 0.), 'unusable camera input stops motion')
-        self.until(lambda: self.view.current_vision_id == 0 and
-                   self.arbiter.state == ArbiterStatus.LOCKED and
-                   self.arbiter.source == SpeedAuthorization.NONE,
-                   'Task revokes after command timeout')
-        self.until(lambda: self.subscribers() == (0, 0, 0), 'inactive subscriptions released')
+        self.hold_zero('long dropout latches zero', 3.3)
+        self.until(lambda: self.subscribers() == (0, 0, 0), 'fault releases camera')
         self.last_scene = None
         self.camera_on = True
-        self.hold_zero('camera recovery after revoke requires new enable')
+        self.hold_zero('long dropout requires explicit stop and re-enable')
+        assert self.arbiter.source == SpeedAuthorization.VISION and self.arbiter.lease_epoch == epoch
+        assert self.view.phase == 'RUNNING' and self.view.current_vision_id == 2
+        self.change(2, False)
+        self.hold_zero('manual stop after fault')
         self.change(2)
         self.until(lambda: self.command[0] > 0, 'QR starts before Vision process exit')
+        assert self.arbiter.lease_epoch > epoch
         self.crash_vision()
         self.until(lambda: self.command == (0., 0.) and
                    self.arbiter.source == SpeedAuthorization.NONE, 'Vision process exit revokes')
@@ -357,7 +386,7 @@ class Bench(Node):
                 assert msg.stamp_ns in self.captures and msg.endpoint_id == tag.endpoint_id
                 assert msg.vision_id != 2 or all(t.label == 'QR' for t in msg.targets)
             print(f'NV12 verified {len(self.results)} same-frame results across rebuild, privacy, empty and invalid depth')
-        print('QR maintained distance, relocked same content, then revoked on dropout and exit; '
+        print('QR maintained distance, held zero on dropout, re-enabled, then revoked on exit; '
               f'initial authorization {qr_epoch}, {len(self.wire)} vision commands verified', flush=True)
 
 
