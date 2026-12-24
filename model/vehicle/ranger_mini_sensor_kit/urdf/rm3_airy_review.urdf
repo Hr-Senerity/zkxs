@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="ranger_mini_sensor_kit">
+  <link name="base_link" />
+  <link name="rslidar" />
+  <joint name="rslidar_mount" type="fixed">
+    <parent link="base_link" />
+    <child link="rslidar" />
+    <origin xyz="0.312 0.0 0.63" rpy="0.0218127555135 -0.0022597865979 0.0" />
+  </joint>
+</robot>

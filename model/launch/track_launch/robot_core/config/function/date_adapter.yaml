@@ -1,17 +1,16 @@
 airy_imu_adapter:
   ros__parameters:
     topics:
-      input_imu: /rslidar_imu_data
-      output_imu: /rslidar_imu_data_corrected
-      # legacy_output_imu: ""  # Optional, only for airy_imu_adapter_buffered.
+      input_imu: /lidar/imu_raw
+      output_imu: /lidar/imu
     frames:
       output_imu: rslidar
     calibration:
       enabled: true
       # 将本机 Airy 的 IMU 三轴旋转到雷达点云坐标，取出厂 DIFOP 旋转的逆。
       rotation_xyzw: [0.705206633, -0.708994508, -0.002761536, -0.001667275]
-      # 当前 Airy 驱动输出 g，校正话题用此系数转换为 m/s²。
-      linear_acceleration_scale: 9.80665
+      # 驱动已输出 m/s²；MID-360S 启动时覆盖为单位旋转。
+      linear_acceleration_scale: 1.0
       angular_velocity_bias_rad_s: [0.0, 0.0, 0.0]
     timestamp_checks:
       drop_non_increasing: false
@@ -19,14 +18,14 @@ airy_imu_adapter:
 pointcloud_filter:
   ros__parameters:
     topics:
-      input_cloud: /rslidar_points
+      input_cloud: /lidar/points_raw
       input_depth: 2  # Best effort, keep two raw scans; deskew uses one.
-      output_cloud: /rslidar_points_filtered
+      output_cloud: /lidar/points_filtered
     # MOLA uses the retained per-point timestamps to deskew once.
     deskew:
       enabled: false
       topics:
-        input_imu: /rslidar_imu_data_corrected
+        input_imu: /lidar/imu
         input_odometry: /lidar_odometry/pose
         output_status: /navigation/deskew_status
       frames:

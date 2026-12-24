@@ -1,5 +1,6 @@
 #include "zkxs_nv12_frame/cpu.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -51,12 +52,16 @@ void until(F predicate)
 struct Running {
   Buffers buffers;
   Producer producer;
+  std::atomic<uint32_t> events{}, last{};
   std::jthread worker;
   Running(const std::string & path, int count, int limit = 2, int timeout = 2000)
   : buffers(count), producer(path, format, buffers.fds, limit, timeout),
     worker([this](std::stop_token token) {
       while (!token.stop_requested()) {
-        producer.service();
+        if (auto count = producer.service()) {
+          last = count;
+          ++events;
+        }
         std::this_thread::sleep_for(1ms);
       }
     }) {}
@@ -220,7 +225,8 @@ void lifecycle(const std::string & path)
   auto slot = p.reserve().value();
   auto fresh = p.publish(slot, 1, 11);
   CHECK(r.acquire(fresh) == fresh);
-  until([&] {return p.stats().quarantined == 1;});
+  until([&] {return next.events == 1;});
+  CHECK(next.last == 1 && p.stats().quarantined == 1);
   CHECK(!r.holds(fresh) && !r.release(fresh));
   CHECK(r.connect(path) && !r.acquire(fresh));
   for (int i = 0; i < 64; ++i) {
@@ -231,6 +237,36 @@ void lifecycle(const std::string & path)
     p.cancel(s);
   }
   CHECK(!p.stats().in_flight);
+}
+
+void quarantine_events(const std::string & path, uint32_t slots)
+{
+  Running rig(path, slots, 2, 1000);
+  auto & p = rig.producer;
+  const auto generation = p.generation();
+  std::vector<uint32_t> held;
+  for (uint32_t i = 0; i < slots; ++i) {held.push_back(p.reserve().value());}
+  CHECK(!p.reserve() && p.stats().full == 1);
+  for (auto slot : held) {p.cancel(slot);}
+  Reader reader;
+  CHECK(reader.connect(path));
+  const auto first = p.publish(p.reserve().value(), 1, 1);
+  CHECK(reader.acquire(first) == first && reader.release(first));
+  reader.disconnect();
+  until([&] {return !p.stats().readers;});
+  CHECK(p.stats().released == 1 && !p.stats().quarantined && !rig.events);
+  for (uint32_t i = 1; i <= slots; ++i) {
+    CHECK(reader.connect(path));
+    auto frame = p.publish(p.reserve().value(), i + 1, i + 1);
+    CHECK(reader.acquire(frame) == frame);
+    reader.disconnect();  // Abandon one claimed slot, including the last one.
+    until([&] {return rig.events == i;});
+    CHECK(rig.last == i && p.stats().quarantined == i);
+  }
+  CHECK(!p.reserve() && reader.connect(path));
+  reader.disconnect();
+  until([&] {return !p.stats().readers;});
+  CHECK(!p.reserve() && rig.events == slots && p.generation() == generation);
 }
 
 size_t handles()
@@ -250,10 +286,12 @@ try {
   invalid_handshake(path);
   processes(path);
   lifecycle(path);
+  quarantine_events(path, 6);
+  quarantine_events(path, 8);
   CHECK(handles() == before);
   CHECK(unlink((path + ".lock").c_str()) == 0 && rmdir(temp) == 0);
   std::cout << "PASS timeout, truncated handshake, 6/8 slots, SCM_RIGHTS, metadata 0/3/2048 + reject 2049, read sync, crash, saturation, late claim, "
-            << "slow client, timeout quarantine, rebuild, reconnect, fd delta=0\n";
+            << "slow client, timeout quarantine, change-only events through exhaustion, rebuild, reconnect, fd delta=0\n";
   return 0;
 } catch (const std::exception & e) {
   std::cerr << e.what() << '\n';

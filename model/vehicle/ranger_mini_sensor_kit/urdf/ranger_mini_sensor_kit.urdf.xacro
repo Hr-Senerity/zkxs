@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<robot name="ranger_mini_sensor_kit" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <link name="base_link"/>
+  <!-- #35 rm3_airy_review: candidate, base height is a mounting-plane measurement. -->
+  <xacro:macro name="lidar_rs_airy">
+    <origin xyz="0.312 0.0 0.63" rpy="0.0218127555135 -0.0022597865979 0.0"/>
+  </xacro:macro>
+  <link name="rslidar"/>
+  <joint name="rslidar_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="rslidar"/>
+    <xacro:call macro="lidar_$(arg lidar_model)"/>
+  </joint>
+</robot>

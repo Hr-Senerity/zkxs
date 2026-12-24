@@ -1,0 +1,8 @@
+# Current driver state and capabilities. No pixel data crosses this service.
+---
+# JSON: values, stream_active, preview_only, auto_exposure, driver_dependencies,
+# nv12_readers, exposure_bounds, gain_bounds and p1_applied_token.
+# Optional top-level white_balance, white_balance_bounds and auto_white_balance.
+string data
+bool success
+string message

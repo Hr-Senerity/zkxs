@@ -42,5 +42,5 @@ int main()
     MotionLimits invalid(1, 0.6, 2, 450, 0, 0.403);
     return 1;
   } catch (const std::invalid_argument &) {}
-  std::cout << "D6 limits: 16261 combinations and boundary cases passed\n";
+  std::cout << "track limits: 16261 combinations and boundary cases passed\n";
 }

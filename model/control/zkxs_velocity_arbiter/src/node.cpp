@@ -41,14 +41,6 @@ ArbiterNode::ArbiterNode()
     "/navigation/cmd_vel", velocity, [this](Twist::ConstSharedPtr message) {
       arbiter_.command(sample_time(), Source::navigation, decode(*message));
     });
-  planned_nav_ = create_subscription<Twist>(
-    "/navigation/guarded_cmd_vel", latest, [this](Twist::ConstSharedPtr message) {
-      arbiter_.command(sample_time(), Source::navigation, decode(*message), NavigationCommand::planned);
-    });
-  recovery_ = create_subscription<Twist>(
-    "/navigation/recovery_cmd_vel", velocity, [this](Twist::ConstSharedPtr message) {
-      arbiter_.command(sample_time(), Source::navigation, decode(*message), NavigationCommand::recovery);
-    });
   const auto direct = [this, &velocity](const char * topic, Source source) {
       return create_subscription<msg::AuthorizedTwist>(
         topic, velocity, [this, source](msg::AuthorizedTwist::ConstSharedPtr message) {
@@ -61,21 +53,21 @@ ArbiterNode::ArbiterNode()
   health_ = create_subscription<msg::DriveSafety>(
     "/control/drive_safety", rclcpp::QoS(10).reliable().durability_volatile(),
     [this](msg::DriveSafety::ConstSharedPtr message) {
-      const bool automatic = !message->board_feedback ||
-        (message->mode_valid && message->automatic_mode && !message->parking_mode);
+      const bool automatic = message->board_feedback && message->mode_valid &&
+        message->automatic_mode && !message->parking_mode;
       const auto sources = (message->remote_estop_valid && message->remote_estop ? 1 : 0) |
         (message->body_estop_valid && message->body_estop ? 2 : 0);
-      const bool valid = !message->board_feedback || (message->board_online &&
+      const bool valid = message->board_feedback && message->board_online &&
         message->state_fresh && message->mode_valid && message->standstill_valid &&
         message->remote_estop_valid && message->body_estop_config_known &&
         (!message->body_estop_configured || message->body_estop_valid) &&
-        !(message->automatic_mode && message->parking_mode));
+        !(message->automatic_mode && message->parking_mode);
       if (!valid || !automatic || !message->healthy || sources || message->emergency_stop) {
         continue_until_ns_ = 0;
       }
       arbiter_.health(sample_time(), timestamp(message->stamp), message->healthy && valid,
         message->emergency_stop, message->standstill, sources, automatic,
-        message->board_feedback && valid && !automatic && message->healthy &&
+        valid && !automatic && message->healthy &&
         !message->emergency_stop && !sources, message->parking_mode);
     });
   auth_ = create_subscription<msg::SpeedAuthorization>(
@@ -166,9 +158,7 @@ Limits ArbiterNode::parameters()
     duration("command_timeout_ms", 200),
     duration("max_future_ms", 25), duration("stop_dwell_ms", 150),
     duration("navigation_first_command_timeout_ms", 5000),
-    duration("vision_first_command_timeout_ms", 5000),
-    declare_parameter("planned_reverse_speed_mps", 0.12, read_only()),
-    declare_parameter("planned_reverse_yaw_rad_s", 1.0, read_only())};
+    duration("vision_first_command_timeout_ms", 5000)};
 }
 
 Time ArbiterNode::sample_time()

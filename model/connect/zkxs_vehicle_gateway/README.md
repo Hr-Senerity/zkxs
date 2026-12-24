@@ -1,6 +1,8 @@
 # V1 车端网关
 
-遥控需要与同版 SDK、Task、仲裁器和 App 一起更新。状态中 `capabilities.chassis_type` 与 `control_modes` 随 SDK 新鲜能力刷新。启动必填 `control_mode`，同一会话不允许变更。每条命令必须传三个数值轴，未使用的轴填 0。网关核对车型、模式支持、会话和三项数值的组合，驱动重启或能力失效后拒绝旧会话继续发命令。网关只在成功启动时经 `/chassis/control_mode` 发布枚举值，速度统一经 Task 和仲裁器。D6 无横移、无机械切换订阅，需机械到位确认的底盘暂不开放。
+遥控能力取自 SDK 新鲜的 `DriveSafety`。网关核对驱动实例、板端反馈、车型标识和模式列表格式。单车按实报开放模式，组控由 App 取全员交集。Track 上报 `steering`，MINI 在允许遥控时上报 `steering`、`pivot`。不按底盘类型增减模式。
+
+启动必填 `control_mode`，必须在实报列表中。Gateway 在 Task 受理并复核会话后仅发布一次 `/chassis/control_mode`，SDK 按需接入。模式通知不能证明机械到位。每帧速度必须包含三个有限数值。App 根据模式计算，未用轴填零。Gateway 校验会话、租约与指令格式，经 Task、仲裁器转发。驱动重启或能力失效后拒绝旧会话命令。常规行驶下零线速偏航能否执行由各 SDK 按运动学和物理约束决定。
 
 深度预览 `front_depth/depth_low` 使用 `rvl_depth_mm`，按需最近邻缩小至 320×180 包围盒，按原宽高比输出，16 位毫米值，0 无效。逐帧 RVL，最高 10 Hz，每帧最多 192 KiB。需要与支持 RVL 的 App 同步更新。深度和点云限频独立，同一深度帧复用编码，仍受终端和整车带宽预算约束。
 
@@ -21,7 +23,7 @@
 
 独立网关默认关闭地图和媒体。Track 车型从 `config/function/business.yaml` 分别启用。单终端本机会话无需配置共享镜像，跨终端共享会话才要求配置 `fleet_session_id` 和 `fleet_view_publisher`。导航、编队跟随和遥操作仍由 Task 校验并仲裁授权。网关状态使用定位/导航就绪、底盘和实际里程计反馈，来源过期显示未知。生产 ROS 写权限仍需由车端网络或 DDS 策略限制。
 
-`health.battery_pct` 只接收 `track_sdk/serial` 的 STM32 诊断百分比，0–100 有效。缺失、无效、离线或满 2 秒未更新时返回 `null`，不从电压换算。Track SDK 根据 STM32 电压和车型放电曲线估算百分比，仅用于显示。
+`health.battery_pct` 只接收所选 SDK 的 `/diagnostics`。启动参数 `battery_diagnostic_name` 与 `battery_hardware_id` 必须均非空且分别精确匹配诊断的 `name` 与 `hardware_id`，默认值为 `track_sdk/serial` 和 `STM32`。要求反馈在线且新鲜，诊断级别低于 `ERROR`，消息为 `FEEDBACK_READY` 或 `FEEDBACK_INCOMPLETE`，且只有一个 0–100 的有效 `battery_pct`。有效 0% 返回 0，缺失、无效、离线或消息时间与接收时间任一过期（满 2 秒）时返回 `null`。Track SDK 根据 STM32 电压和车型放电曲线估算百分比，网关仅转发显示。
 
 解除配对和回执同事务提交。回执只存秘密摘要，独立容量 4096 条，满时返回 `429 UNPAIR_QUOTA_EXCEEDED`。已解除终端的 HTTPS 令牌失效，活动 WS 停止发送新保护数据并关闭。本人持租时同步发布失权，其他终端的租约、车码及车辆数据保留。隔离验证使用 `test/live_gateway.py --scenario self_unpair`。
 
@@ -44,15 +46,15 @@
 - `enable_map_management: true` 同时在网关和 `zkxs_task_executor` 中开启地图接口及编排。在同一 ROS 域启动 MOLA、`zkxs_mola_grid` 和 Nav2，将网关、任务执行器与栅格节点的 `map_root` 指向同一目录。任务执行器发布 `/task_executor/readiness` 和 `/task_executor/map_view`，网关通过首帧时间戳和 `map_load_time` 核对绑定。加载标识非零且绑定有效时，后续新图直接来自 `/map`。若加载标识为零，仍要求时间戳匹配。切换或失效发送 `invalidate`，客户端清除旧图。采用 `track_launch` 的全量代价地图发布配置，以便机器人静止时仍能核对两张代价地图的更新时间。载图成功后进入等待初始位姿，收到新扫描、融合位姿和同刻 TF 后才报告定位就绪。
 - 无先验图会话由负责启动建图的 ROS 节点声明。它在 `/localization/session_readiness` 发布 `zkxs_task_executor/msg/Readiness`，提供有效的 `LOCALIZATION_SESSION` 绑定、非空会话 ID，以及作为 `coordinate_epoch` 的 ROS 会话启动纳秒值。消息的 `stamp` 是每次状态发送的 ROS 时间。执行器要求状态持续更新，且预览和首存使用会话开始后发布的有效栅格。加载已保存地图后由执行器管理定位绑定。启用相应能力后，地图包通过 `GET/PUT /api/v1/maps/{map_id}/{version}/bundle` 传输，定位模式切换通过 `POST /api/v1/localization/mode` 提交。
 - `enable_media_preview: true` 启用媒体能力。Track 从车型 `config/devices/orbbec.yaml` 读取 `enable_nv12_pool` 和 `nv12_socket`，分别传入网关 `enable_nv12_preview` 和 `nv12_socket`。启用且编入 NVENC 时，`rgb_hevc` 与 `recognition_hevc` 共享一个按需 Reader 和编码器，读取 `/camera/color/nv12/frame` 与对应池。识别档只转发已运行功能的同帧结果。最后一个订阅结束后释放对应读者。编译时缺少 Jetson 多媒体头文件或车型关闭共享池时，不声明这两档。编译时已启用但运行时插件或间接依赖缺失，能力列表仍可能有这两档。收到有效池数据后若编码器持续失败，约 3 秒后返回 `stream_ended/ENCODER_FAILED`。无有效源为 `SOURCE_LOST`。不自动降级 JPEG。深度默认读取 `/camera/depth/image_raw`，可用 `depth_preview_topic` 覆盖。
-- 独立网关默认读取 `/rslidar_points`，Core 启动时将其重映射到 `/rslidar_points_filtered`，可用 `ZKXS_POINTCLOUD_PREVIEW_TOPIC` 覆盖。点云通过扫描时刻的 TF 转到 `base_link`，地图叠加使用同一时刻的变换。
-- 点云预览沿用 `stream_id=airy_preview` 和旧版媒体描述中的 `source=airy_raw` 标识。实际订阅话题见媒体描述和 WSS `subscribed.actual` 的 `source_topic`。`source_kind` 按话题名标为 `filtered`、`raw` 或 `custom`，不推断具体滤波参数。使用默认 Core 预览无需额外订阅管线内部原始点云。
-- 状态快照的 `health.lidar` 和 `health.lidar_detail` 来自 `/diagnostics` 中的 `zkxs/lidar_pipeline`。状态为 `STARTING`、`READY`、`EMPTY`（时间戳前进但连续至少三帧滤波点云为空）、`STALE`（断流或时间戳停滞）或 `NOT_READY`，尚未收到或超过 2 秒未更新时为 `UNKNOWN`。仅供显示，任务与控制授权仍由原有逻辑判断。
+- 独立网关和 Core 默认按需订阅 `/lidar/points_filtered`，多个客户端共用一个 Best Effort 订阅，仅保留最新帧。Core 可通过 `ZKXS_POINTCLOUD_PREVIEW_TOPIC` 重映射，显式指定 `/lidar/points_raw` 会增加原始点云的 DDS 传输开销。点云通过扫描时刻的 TF 转到 `base_link`，地图叠加使用同一时刻的变换。
+- 点云预览统一使用 `stream_id=lidar_preview`、`source=lidar`。实际订阅话题见媒体描述和 WSS `subscribed.actual` 的 `source_topic`。`source_kind` 按话题名标为 `filtered`、`raw` 或 `custom`，不推断具体滤波参数。使用默认 Core 预览无需额外订阅管线内部原始点云。
+- 状态快照的 `health.lidar` 和 `health.lidar_detail` 来自 `/diagnostics` 中的 `zkxs/lidar_pipeline`。`hardware_id` 必须精确匹配启动参数 `lidar_diagnostic_id`（默认 `airy_lidar`，MID-360S 为 `livox_mid360s`）。参数为空时忽略雷达诊断。状态为 `STARTING`、`READY`、`EMPTY`（时间戳前进但连续至少三帧滤波点云为空）、`STALE`（断流或时间戳停滞）或 `NOT_READY`，尚未收到或满 2 秒未更新时为 `UNKNOWN`。仅供显示，任务与控制授权仍由原有逻辑判断。
 
 ## 急停复位与任务恢复
 
 `capabilities.estop_reset` 和 `capabilities.task_resume` 表示接口已部署。两条请求均需当前租约，正文包含 `vehicle_id`、`lease_id`、`lease_epoch`、`request_id` 和 `expected_revision`。租约及 revision 用十进制字符串。
 
-- `POST /api/v1/safety/estop/reset` 使用 `safety.revision`。已配对操作者持有本车当前有效租约即可请求复位。旧 `estop:reset` 仅为操作者会话兼容提示。只有急停已释放、锁存有效、健康反馈新鲜且停稳才允许复位。200 返回当前 `safety`，仲裁器仍保持锁零。网关崩溃或下游超时导致复位结果不明时，原请求返回 `RESET_UNCONFIRMED`，先核对最新状态，该请求不会再次执行复位。
+- `POST /api/v1/safety/estop/reset` 使用 `safety.revision`。已配对操作者持有本车当前有效租约即可请求复位。复位入口读取 `capabilities.estop_reset`。只有急停已释放、锁存有效、健康反馈新鲜且停稳才允许复位。200 返回当前 `safety`，仲裁器仍保持锁零。网关崩溃或下游超时导致复位结果不明时，原请求返回 `RESET_UNCONFIRMED`，先核对最新状态，该请求不会再次执行复位。
 - `POST /api/v1/tasks/{task_id}/resume` 使用 `task.revision`。快照、任务 GET 与事件均携 `resume_allowed` 及 `resume_block_reason`。租约仍由 App 独立校验。202 表示已受理，任务 ID 保留，执行代次加一。新 Goal 接受后才进入 `RUNNING`。
 
 此次增加了 `TaskView`、`GetTask` 回执字段和仲裁状态/带代次复位 Service。网关、执行器、仲裁器与使用这些车内消息的客户端应以同一提交构建。旧版单点任务日志可读，新日志包含有序目标和已确认进度。
@@ -68,7 +70,7 @@
 
 网关将票据和令牌以散列形式存储。SQLite 持久记录资源计数、已受理写入和发送给执行器前的任务意图。重启会清除活动租约、产生新 WSS 事件代次，同时保留终端会话和幂等记录。重试会用执行器的只读 `lookup_only` 确认上次是否受理，失效租约不能凭旧意图启动新任务。修改了内部 `MutateTask.srv`，执行器、网关与内部 ROS 测试客户端须由同一提交重新构建。外部 JSON 接口未引入该字段。
 
-网关在取权回执声明 `lease_renew_sequence`。续期序号为正十进制整数字符串，同一租约允许跳号。当前最高序号的原样重试回放原回执并维持原到期时刻，迟到旧号返回 `LEASE_RENEW_STALE`。未启用序号的旧端在当前租约内保留最近 16 条回执，使用序号后该租约的后续续期需要序号。续期回执随租约终止或网关重启清除。释放回执持久保留 24 小时且单独豁免业务账本容量，可以在业务账本已满时释放；重复释放只回放原回执。业务写满返回 `WRITE_QUOTA_EXCEEDED`。
+网关在取权回执声明 `lease_renew_sequence`。每次续期必须携带 `renew_seq`，值为正十进制整数字符串，同一租约允许跳号。当前最高序号的原样重试回放原回执并维持原到期时刻，迟到旧号返回 `LEASE_RENEW_STALE`。缺少序号返回 `422 INVALID_ARGUMENT`，网关仅保留最新一笔续期回执。续期回执随租约终止或网关重启清除。释放回执持久保留 24 小时且单独豁免业务账本容量，可以在业务账本已满时释放；重复释放只回放原回执。业务写满返回 `WRITE_QUOTA_EXCEEDED`。
 
 ## Jetson 隔离验收
 

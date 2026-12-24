@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>livox_sdk</name>
+  <version>0.1.0</version>
+  <description>Single-device MID-360S LiDAR and IMU ROS 2 component</description>
+  <maintainer email="dev@zkxs.local">zkxs developers</maintainer>
+  <license>LicenseRef-zkxs</license>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>git</build_depend>
+  <depend>ament_index_cpp</depend>
+  <depend>diagnostic_msgs</depend>
+  <depend>rclcpp</depend>
+  <depend>rclcpp_components</depend>
+  <depend>sensor_msgs</depend>
+  <depend>yaml-cpp</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

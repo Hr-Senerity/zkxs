@@ -10,6 +10,7 @@
 namespace zkxs_vehicle_gateway
 {
 inline constexpr std::size_t cloud_preview_limit = 25600;
+inline constexpr char cloud_preview_topic[] = "/lidar/points_filtered";
 
 // Stream slots are fixed; removing a profile changes only its index in the wire list.
 struct MediaProfiles
@@ -42,9 +43,10 @@ struct MediaProfiles
         {"max_height_px",180},{"max_frame_bytes",depth_rvl_limit}});
     }
     if (cloud) {
-      const auto kind = topic == "/rslidar_points_filtered" ? "filtered" :
-        topic == "/rslidar_points" ? "raw" : "custom";
-      profiles.push_back({{"stream_id","airy_preview"},{"source","airy_raw"},{"stream","cloud"},
+      const auto kind = topic == cloud_preview_topic ? "filtered" :
+        topic == "/lidar/points_raw" ? "raw" : "custom";
+      // V1 client identifiers are stable across lidar models and remaps.
+      profiles.push_back({{"stream_id","lidar_preview"},{"source","lidar"},{"stream","cloud"},
         {"encoding","xyz_i16le_zstd"},{"source_topic",topic},{"source_kind",kind},
         {"profile","cloud_low"},{"max_fps",10},{"max_points",4096},{"max_frame_bytes",cloud_preview_limit}});
     }

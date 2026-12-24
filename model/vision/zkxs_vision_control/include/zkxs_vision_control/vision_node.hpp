@@ -15,7 +15,6 @@
 #include <zkxs_task_executor/msg/vision_endpoint.hpp>
 #include <zkxs_velocity_arbiter/msg/arbiter_status.hpp>
 #include <zkxs_velocity_arbiter/msg/authorized_twist.hpp>
-#include <zkxs_velocity_arbiter/msg/speed_authorization.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -42,7 +41,6 @@ private:
   using Command = zkxs_task_executor::msg::VisionCommand;
   using Endpoint = zkxs_task_executor::msg::VisionEndpoint;
   using Arbiter = zkxs_velocity_arbiter::msg::ArbiterStatus;
-  using Authorization = zkxs_velocity_arbiter::msg::SpeedAuthorization;
   using Twist = zkxs_velocity_arbiter::msg::AuthorizedTwist;
 
   struct Job
@@ -87,10 +85,14 @@ private:
   Feature feature_{Feature::none};
   uint8_t endpoint_state_{Endpoint::STOPPED};
   uint64_t generation_{}, epoch_{}, sequence_{}, revision_{};
-  int64_t command_stamp_{}, arm_stamp_{}, last_sent_{}, submitted_{}, last_clock_{};
-  Clock::time_point command_received_{}, arbiter_received_{}, auth_received_{}, color_received_{};
+  int64_t command_stamp_{}, arm_stamp_{}, last_frame_stamp_{}, submitted_{}, last_clock_{};
+  int64_t last_wire_stamp_{};
+  Clock::time_point next_publish_{}, input_deadline_{};
+  Motion latest_motion_{};
+  uint64_t motion_pool_{};
+  bool moving_{}, input_locked_{};
+  Clock::time_point command_received_{}, arbiter_received_{}, color_received_{};
   Arbiter arbiter_;
-  Authorization authorization_;
   const std::string color_input_, nv12_socket_;
   const zkxs_nv12_frame::Backend backend_;
   std::atomic<uint64_t> pool_generation_{};
@@ -100,12 +102,10 @@ private:
   std::deque<Image::ConstSharedPtr> depth_;
   std::deque<Info::ConstSharedPtr> info_;
   Tracker tracker_;
-  bool dropout_zero_{};
   tf2_ros::Buffer tf_;
   tf2_ros::TransformListener listener_;
   rclcpp::Subscription<Command>::SharedPtr command_sub_;
   rclcpp::Subscription<Arbiter>::SharedPtr arbiter_sub_;
-  rclcpp::Subscription<Authorization>::SharedPtr auth_sub_;
   rclcpp::Subscription<Image>::SharedPtr color_sub_, depth_sub_;
   rclcpp::Subscription<Jpeg>::SharedPtr jpeg_sub_;
   rclcpp::Subscription<Notice>::SharedPtr notice_sub_;

@@ -353,8 +353,8 @@ class OBCameraNode {
   std::atomic<int64_t> p1_color_frame_us_{0};
   std::atomic<int64_t> p1_depth_frame_us_{0};
   std::string p1_applied_token_;
-  rclcpp::Service<GetString>::SharedPtr p1_rgb_state_;
-  rclcpp::Service<SetString>::SharedPtr p1_rgb_apply_;
+  rclcpp::ServiceBase::SharedPtr p1_rgb_state_;
+  rclcpp::ServiceBase::SharedPtr p1_rgb_apply_;
 
   void getColorQueueStatsCallback(const std::shared_ptr<std_srvs::srv::SetBool::Request>& request,
                                   std::shared_ptr<std_srvs::srv::SetBool::Response>& response);

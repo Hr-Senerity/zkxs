@@ -10,13 +10,13 @@ Vision 在 Jetson Orin NX 上运行 ROS 2 Jazzy。Core 持有相机和底盘，V
 
 | 部署字段 | 当前值 | 作用 |
 | --- | --- | --- |
-| `ZKXS_VEHICLE_TYPE` | `track` | 选择 `track_launch`、Track D6 底盘、安装外参与车型视觉许可 |
-| `ZKXS_LIDAR_MODEL` | `rs_airy` | Airy 雷达及点云适配 |
-| `ZKXS_IMU_MODEL` | `rs_airy` | Airy 内置定位 IMU |
+| `ZKXS_VEHICLE_TYPE` | `track` | 选择 `track_launch`、track 履带底盘、安装外参与车型视觉许可 |
+| `ZKXS_LIDAR_MODEL` | `rs_airy` | 默认 Airy，也可与 IMU 同选 `livox_mid360s` |
+| `ZKXS_IMU_MODEL` | `rs_airy` | 与雷达同型号的内置定位 IMU，独立于底盘 IMU |
 | `ZKXS_CAMERA_MODEL` | `orbbec_gemini_345lg` | Gemini 345Lg 驱动、彩色与深度配置 |
 | `ZKXS_COMPUTE_MODEL` | `orin_nx` | Jetson R36 后端、输入格式、HEVC 与平台视觉许可 |
 
-当前只登记这组组合。旧 Track 配置缺少新增的四个型号字段时沿用上表默认值。显式空值、未知型号和不兼容组合会被拒绝。车型由[车型注册表](../../model/launch/zkxs_vehicle_selection/package.xml)解析，适配和兼容性由[公共硬件表](../../model/common/zkxs_device_launch/config/hardware.yaml)及[选型校验](../../scripts/vehicle_config.py)确定。部署字段不授予控制权，App 按网关实际能力显示功能。
+上表为 Track 示例。[MINI](../../model/launch/ranger_mini_launch/README.md) 两端均选 `ranger_mini`，仅支持 Airy 及其 IMU 与 Orin NX。相机型号保留为配置标识，启动策略为 disabled，因为没有相机安装外参，车型许可为 `[1, 2]`，运行时可用功能为空，不启用识别或深度订阅。旧 Track 配置缺少新增的四个型号字段时沿用上表默认值。显式空值、未知型号和不兼容组合会被拒绝。车型由[车型注册表](../../model/launch/zkxs_vehicle_selection/package.xml)解析，适配和兼容性由[公共硬件表](../../model/common/zkxs_device_launch/config/hardware.yaml)及[选型校验](../../scripts/vehicle_config.py)确定。部署字段不授予控制权，App 按网关实际能力显示功能。
 
 ```bash
 sudo bash scripts/deploy.sh --check
@@ -74,7 +74,7 @@ sudo docker exec zkxs-vision-1 bash -c '
 
 | 输入 | 数据路径 | 边界 |
 | --- | --- | --- |
-| `nv12` | `/camera/color/nv12/frame` 提供帧描述，`/run/zkxs-camera/nv12.sock` 传递 DMA-BUF | 开池时默认使用。标记检测读 Y 平面，通过 `/vision/results/frame` 发布只读同帧结果。 |
+| `nv12` | `/camera/color/nv12/frame` 提供帧描述，`/run/zkxs-camera/nv12.sock` 传递 DMA-BUF | 开池时默认使用。Vision 工作线程按步幅将可见 Y 平面复制到复用的单帧灰度缓冲区（720p 为 900 KiB）。结束 CPU 访问并成功发送归还后再识别，任一步失败则丢帧。通过 `/vision/results/frame` 发布只读同帧结果。 |
 | `raw` | `/camera/color/image_raw` | 关池后默认使用。 |
 | `mjpg` | `/camera/color/image_raw/compressed` | 可显式选择。与 raw 一样，不发布上述 NV12 同帧结果。 |
 

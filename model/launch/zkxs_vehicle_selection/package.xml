@@ -8,5 +8,6 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <!-- One exact type per entry. Only the default also matches an unset variable. -->
   <exec_depend condition="$ZKXS_VEHICLE_TYPE == 'track' or $ZKXS_VEHICLE_TYPE == ''">track_launch</exec_depend>
+  <exec_depend condition="$ZKXS_VEHICLE_TYPE == 'ranger_mini'">ranger_mini_launch</exec_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>

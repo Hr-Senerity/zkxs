@@ -1,5 +1,7 @@
 # 定位
 
+Track 定位使用 `/lidar/points_filtered` 和 `/lidar/imu`。Airy 与 MID-360S 各自提供逐点时间和同源 IMU。车身 Box、5 cm 体素由上游完成，MOLA 保留自适应裁剪并执行一次去畸变。Grid 和全局代价地图消费 `/lidar_odometry/deskewed_scan_points`。安装外参见 [Sensor Kit](../vehicle/track_sensor_kit/README.md)。历史录包与独立示例须另核话题、IMU 单位和时基。
+
 MOLA 组件作为普通文件随 zkxs 维护。下表为初始上游版本，后续以 zkxs 源码提交为准。
 
 | 目录 | 官方版本 | 提交 |

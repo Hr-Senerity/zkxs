@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>foxglove_bridge</name>
+  <version>3.6.3</version>
+  <description>Local read-only ROS 2 bridge using Foxglove SDK 0.30.2.</description>
+  <maintainer email="dev@zkxs.local">zkxs developers</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>ament_index_cpp</depend>
+  <depend>rcutils</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

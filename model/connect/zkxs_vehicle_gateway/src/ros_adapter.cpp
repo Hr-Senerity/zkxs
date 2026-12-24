@@ -10,6 +10,13 @@ namespace
 {
 using namespace std::chrono_literals;
 
+std::string diagnostic_parameter(rclcpp::Node & node, const char * name, const char * fallback)
+{
+  rcl_interfaces::msg::ParameterDescriptor descriptor;
+  descriptor.read_only = true;
+  return node.declare_parameter<std::string>(name, fallback, descriptor);
+}
+
 template<class Service>
 std::shared_ptr<typename Service::Response> call(
   rclcpp::Client<Service> & client, const typename Service::Request & request,
@@ -45,21 +52,23 @@ void update_odom(std::optional<nav_msgs::msg::Odometry> & current,
 }
 }
 
-RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway")
+RosAdapter::RosAdapter() : Node("zkxs_vehicle_gateway"),
+  battery_(DiagnosticSource{
+    diagnostic_parameter(*this, "battery_diagnostic_name", "track_sdk/serial"),
+    diagnostic_parameter(*this, "battery_hardware_id", "STM32")})
 {
   const auto reliable = rclcpp::QoS(10).reliable();
   // Display only. Never derive navigation or drive permissions from this heartbeat.
+  const DiagnosticSource lidar{"zkxs/lidar_pipeline",
+    diagnostic_parameter(*this, "lidar_diagnostic_id", "airy_lidar")};
   using Diagnostics = diagnostic_msgs::msg::DiagnosticArray;
   diagnostics_ = create_subscription<Diagnostics>("/diagnostics", reliable,
-    [this](Diagnostics::ConstSharedPtr incoming) {
+    [this, lidar](Diagnostics::ConstSharedPtr incoming) {
       for (const auto & status : incoming->status) {
-        if (status.name == "track_sdk/serial") {
+        if (!lidar.matches(status)) {
           std::lock_guard lock(mutex_);
           battery_.update(status, nanoseconds(incoming->header.stamp), now().nanoseconds(),
             std::chrono::steady_clock::now());
-          continue;
-        }
-        if (status.name != "zkxs/lidar_pipeline" || status.hardware_id != "airy_lidar") {
           continue;
         }
         const auto & detail = status.message;
@@ -307,14 +316,14 @@ bool RosAdapter::vision_ready() const {return set_vision_->service_is_ready();}
 std::shared_ptr<RosAdapter::SetVision::Response> RosAdapter::set_vision(SetVision::Request request)
 {
   request.stamp = now();
-  return vision_ready() ? call<SetVision>(*set_vision_, request, 160ms) : nullptr;
+  return vision_ready() ? call<SetVision>(*set_vision_, request, 250ms) : nullptr;
 }
 bool RosAdapter::follow_path_enabled() const {return follow_path_enabled_;}
 
 std::shared_ptr<RosAdapter::Teleop::Response> RosAdapter::teleop(Teleop::Request request)
 {
   request.stamp = now();
-  return teleop_->service_is_ready() ? call<Teleop>(*teleop_, request, 160ms) : nullptr;
+  return teleop_->service_is_ready() ? call<Teleop>(*teleop_, request, 200ms) : nullptr;
 }
 
 std::shared_ptr<RosAdapter::Reset::Response> RosAdapter::reset_estop(std::uint64_t generation, bool clear_app_soft, const std::string & continue_id)

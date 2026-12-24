@@ -1,0 +1,8 @@
+<library path="zkxs_mppi_planner">
+  <class type="zkxs_mppi_planner::TrackMppi" base_class_type="nav2_core::Controller">
+    <description>Nav2 DiffDrive MPPI with ordered progress and footprint checks.</description>
+  </class>
+  <class type="zkxs_mppi_planner::ArcRetreat" base_class_type="nav2_core::Controller">
+    <description>Guarded, bounded reverse-only MPPI recovery.</description>
+  </class>
+</library>

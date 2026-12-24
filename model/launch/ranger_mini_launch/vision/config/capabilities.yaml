@@ -1,0 +1,3 @@
+# Static permission only. Camera and mount checks still gate runtime availability.
+vision:
+  allowed_features: [1, 2]

@@ -73,6 +73,16 @@ void HotDwbLocalPlanner::configure(
   maneuver_gate_ = maneuverGate(costmap_ros_);
   const auto node = parent.lock();
   node->get_parameter_or(name + ".trans_stopped_velocity", trans_stopped_velocity_, 0.05);
+  configureGuard(node, name);
+  trackCriticScales(node, name);
+}
+
+void ControllerGuard::configureGuard(
+  const rclcpp_lifecycle::LifecycleNode::SharedPtr & node, const std::string & name, bool allow_arc)
+{
+  // Only the main controller owns the shared outlet, even when scan guarding is disabled.
+  if (name == "FollowPath") {output_ = NavigationOutput::configure(node, allow_arc);}
+  guard_clock_ = node->get_clock();
   const auto resume_parameter = name + ".obstacle_resume_scan_topic";
   if (!node->has_parameter(resume_parameter)) {
     node->declare_parameter(resume_parameter, "");
@@ -96,17 +106,55 @@ void HotDwbLocalPlanner::configure(
         }
       });
   }
-  trackCriticScales(node, name);
 }
 
-void HotDwbLocalPlanner::ObstacleResume::block(PivotClock::time_point now)
+void ControllerGuard::cleanupGuard()
+{
+  output_.reset();
+  recovery_scan_.reset();
+  {
+    const std::lock_guard lock(recovery_scan_mutex_);
+    recovery_observation_.reset();
+  }
+  observation_.reset();
+  guard_clock_.reset();
+  resetGuard();
+}
+
+void ControllerGuard::checkScan()
+{
+  observation_.reset();
+  if (recovery_scan_ && obstacle_resume_.blocked()) {
+    {
+      const std::lock_guard lock(recovery_scan_mutex_);
+      observation_ = recovery_observation_;
+    }
+    if (obstacle_resume_.scanTimedOut(observation_, PivotClock::now(), guard_clock_->now().nanoseconds())) {
+      // A sensor outage must not be interpreted as a geometric obstruction by recovery.
+      throw nav2_core::ControllerTimedOut("Obstacle clearance scan timed out");
+    }
+  }
+}
+
+void ControllerGuard::checkResume(const nav_2d_msgs::msg::Twist2D & command,
+  const nav_2d_msgs::msg::Twist2D & velocity)
+{
+  if (recovery_scan_ && !obstacle_resume_.ready(
+      command, velocity, observation_, PivotClock::now(), guard_clock_->now().nanoseconds()))
+  {
+    // Nav2 publishes zero while its existing controller patience counts down.
+    throw nav2_core::NoValidControl("Waiting for a stable obstacle clearance before resuming");
+  }
+}
+
+void ControllerGuard::ObstacleResume::block(PivotClock::time_point now)
 {
   blocked_at_ = blocked_at_.value_or(now);
   last_invalid_ = now;
   confirmation_.reset();
 }
 
-bool HotDwbLocalPlanner::ObstacleResume::fresh(
+bool ControllerGuard::ObstacleResume::fresh(
   const RecoveryObservation & observation, PivotClock::time_point now, std::int64_t ros_now_ns)
 {
   const auto age = std::chrono::nanoseconds(ros_now_ns - observation.stamp_ns);
@@ -114,7 +162,7 @@ bool HotDwbLocalPlanner::ObstacleResume::fresh(
          ros_now_ns > 0 && age >= -kResumeFutureTolerance && age < kResumeScanAge;
 }
 
-bool HotDwbLocalPlanner::ObstacleResume::scanTimedOut(
+bool ControllerGuard::ObstacleResume::scanTimedOut(
   const std::optional<RecoveryObservation> & observation, PivotClock::time_point now,
   std::int64_t ros_now_ns) const
 {
@@ -122,7 +170,7 @@ bool HotDwbLocalPlanner::ObstacleResume::scanTimedOut(
          (!observation || !fresh(*observation, now, ros_now_ns));
 }
 
-bool HotDwbLocalPlanner::ObstacleResume::ready(
+bool ControllerGuard::ObstacleResume::ready(
   const nav_2d_msgs::msg::Twist2D & command, const nav_2d_msgs::msg::Twist2D & measured,
   const std::optional<RecoveryObservation> & observation, PivotClock::time_point now,
   std::int64_t ros_now_ns)
@@ -216,11 +264,7 @@ void HotDwbLocalPlanner::trackCriticScales(
 
 void HotDwbLocalPlanner::cleanup()
 {
-  recovery_scan_.reset();
-  {
-    const std::lock_guard lock(recovery_scan_mutex_);
-    recovery_observation_.reset();
-  }
+  cleanupGuard();
   reset();
   pivot_target_.reset();
   pivot_error_ = 0.0;
@@ -238,7 +282,15 @@ void HotDwbLocalPlanner::cleanup()
 
 void HotDwbLocalPlanner::reset()
 {
-  obstacle_resume_ = ObstacleResume{};
+  pivot_target_.reset();
+  pivot_direction_ = 0;
+  pivot_error_ = 0.0;
+  pivot_sample_at_.reset();
+  pivot_reverse_since_.reset();
+  braking_for_pivot_ = false;
+  terminal_alignment_ = false;
+  reset_terminal_oscillation_ = false;
+  resetGuard();
   maneuver_path_ = nav_2d_msgs::msg::Path2D{};
   phases_.clear();
   phase_index_ = 0;
@@ -257,7 +309,7 @@ std::vector<HotDwbLocalPlanner::Phase> HotDwbLocalPlanner::maneuverPhases(
   double length = 0.0;
   unsigned int drives = 0;
   if (path.poses.empty() || std::hypot(path.poses.front().x - path.poses.back().x,
-      path.poses.front().y - path.poses.back().y) > 1.00001)
+      path.poses.front().y - path.poses.back().y) > 2.00001)
   {
     return {};
   }
@@ -285,7 +337,7 @@ std::vector<HotDwbLocalPlanner::Phase> HotDwbLocalPlanner::maneuverPhases(
       length += distance;
       const double bearing_error = std::remainder(std::atan2(dy, dx) - b.theta, kFullTurn);
       if (distance > max_translation_step || turn > 1e-5 || std::abs(bearing_error) > 1e-5 ||
-        length > 1.25001)
+        length > 2.50001)
       {
         return {};
       }
@@ -415,32 +467,15 @@ nav_2d_msgs::msg::Twist2DStamped HotDwbLocalPlanner::computeVelocityCommands(
 {
   applyCriticScales();
   measured_velocity_ = velocity;
-  std::optional<RecoveryObservation> observation;
-  if (recovery_scan_ && obstacle_resume_.blocked()) {
-    {
-      const std::lock_guard lock(recovery_scan_mutex_);
-      observation = recovery_observation_;
-    }
-    if (obstacle_resume_.scanTimedOut(observation, PivotClock::now(), clock_->now().nanoseconds())) {
-      // A sensor outage must not be interpreted as a geometric obstruction by recovery.
-      throw nav2_core::ControllerTimedOut("Obstacle clearance scan timed out");
-    }
-  }
+  checkScan();
   nav_2d_msgs::msg::Twist2DStamped command;
   try {
     command = DWBLocalPlanner::computeVelocityCommands(pose, velocity, results);
   } catch (const nav2_core::NoValidControl &) {
-    if (recovery_scan_) {
-      obstacle_resume_.block(PivotClock::now());
-    }
+    blocked();
     throw;
   }
-  if (recovery_scan_ && !obstacle_resume_.ready(
-      command.velocity, velocity, observation, PivotClock::now(), clock_->now().nanoseconds()))
-  {
-    // Nav2 publishes zero while its existing controller patience counts down.
-    throw nav2_core::NoValidControl("Waiting for a stable obstacle clearance before resuming");
-  }
+  checkResume(command.velocity, velocity);
   return command;
 }
 
@@ -505,9 +540,10 @@ void HotDwbLocalPlanner::updatePivot(
     braking_for_pivot_ = false;
     terminal_alignment_ = false;
   }
-  pivot_sample_at_ = now;
-  const auto previous = std::exchange(pivot_target_, std::nullopt);
-  const auto previous_direction = std::exchange(pivot_direction_, 0);
+  // A short non-pivot sample breaks the pending reverse confirmation, but
+  // does not erase the last turn direction. Never replay a previous command.
+  const auto previous = pivot_target_;
+  const auto previous_direction = pivot_direction_;
   const auto reverse_since = std::exchange(pivot_reverse_since_, std::nullopt);
   pivot_error_ = 0.0;
   const bool entering_terminal = !terminal_alignment_ && terminal_heading.has_value();
@@ -516,11 +552,16 @@ void HotDwbLocalPlanner::updatePivot(
     terminal_alignment_ && (reset_terminal_oscillation_ || entering_terminal);
 
   const auto select_pivot = [&](const geometry_msgs::msg::Pose2D & target, double remaining) {
+      pivot_sample_at_ = now;
       pivot_target_ = target;
+      // Compare the robot position, not lattice starts that can snap to
+      // opposite grid cells at the same physical pivot.
+      pivot_target_->x = pose.pose.x;
+      pivot_target_->y = pose.pose.y;
       pivot_error_ = remaining;
       pivot_direction_ = remaining > 0.0 ? 1 : -1;
       const bool same_position = previous &&
-        std::hypot(target.x - previous->x, target.y - previous->y) <= kPivotPositionTolerance;
+        std::hypot(pose.pose.x - previous->x, pose.pose.y - previous->y) <= kPivotPositionTolerance;
       // 同一位置的反向目标必须跨过一次重规划仍一致。等待时只仿真停车。
       if (same_position && previous_direction != 0 && pivot_direction_ != previous_direction) {
         const auto since = reverse_since.value_or(now);
@@ -569,7 +610,7 @@ void HotDwbLocalPlanner::updatePivot(
   auto target = start;
   target.theta += turn;
   const bool same_position = previous &&
-    std::hypot(target.x - previous->x, target.y - previous->y) <= kPivotPositionTolerance;
+    std::hypot(pose.pose.x - previous->x, pose.pose.y - previous->y) <= kPivotPositionTolerance;
   const bool same_pivot = same_position &&
     std::abs(std::remainder(target.theta - previous->theta, kFullTurn)) <= kPivotExitAngle;
   const auto threshold = same_pivot ? kPivotExitAngle : kPivotEnterAngle;

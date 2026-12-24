@@ -8,7 +8,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>rclcpp</depend>
   <depend>rcl_interfaces</depend>
-  <depend>orbbec_camera_msgs</depend>
+  <depend>zkxs_camera_interfaces</depend>
   <depend>zkxs_nv12_frame</depend>
   <depend>mola_msgs</depend>
   <depend>yaml-cpp</depend>

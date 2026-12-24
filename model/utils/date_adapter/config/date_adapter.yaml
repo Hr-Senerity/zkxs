@@ -1,9 +1,8 @@
 airy_imu_adapter:
   ros__parameters:
     topics:
-      input_imu: /rslidar_imu_data
-      output_imu: /rslidar_imu_data_corrected
-      # legacy_output_imu: ""  # Optional, only for airy_imu_adapter_buffered.
+      input_imu: /lidar/imu_raw
+      output_imu: /lidar/imu
     frames:
       output_imu: rslidar
     calibration:
@@ -18,12 +17,12 @@ airy_imu_adapter:
 pointcloud_filter:
   ros__parameters:
     topics:
-      input_cloud: /rslidar_points
-      output_cloud: /rslidar_points_filtered
+      input_cloud: /lidar/points_raw
+      output_cloud: /lidar/points_filtered
     deskew:
       enabled: false
       topics:
-        input_imu: /rslidar_imu_data_corrected
+        input_imu: /lidar/imu
         input_odometry: /lidar_odometry/pose
         output_status: /navigation/deskew_status
       frames:
