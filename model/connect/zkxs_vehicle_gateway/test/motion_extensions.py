@@ -1,5 +1,6 @@
 """Test fixed routes and deadman control with real executor, gateway and arbiter."""
 
+import itertools
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
@@ -27,7 +28,7 @@ from live_gateway import Simulation, clean_identity, eventually, fixture_session
 class MotionFixture(Simulation):
     def __init__(self, node):
         super().__init__(node)
-        self.chassis = dict(chassis_type='tracked', control_modes=['steering', 'pivot'], driver_instance=1)
+        self.chassis = dict(chassis_type='diff_t', control_modes=['steering'], driver_instance=1)
         self.cancel_can_finish = True
         self.path_goals = []
         self.through_goals = []
@@ -134,8 +135,9 @@ def exercise(client, directory, fixture, motion_connection, case):
     def lease_fields(reply):
         return {key: reply[key] for key in ('lease_id', 'lease_epoch')}
 
+    renewals = itertools.count(1)
     def renew():
-        post('/control/leases/' + lease['lease_id'] + '/renew', 200)
+        post('/control/leases/' + lease['lease_id'] + '/renew', 200, renew_seq=str(next(renewals)))
 
     def start(mode='steering'):
         nonlocal motion_revision
@@ -203,52 +205,92 @@ def exercise(client, directory, fixture, motion_connection, case):
             eventually(lambda: twists and twists[-1] == (0., 0., 0.) and
                        arbiter_status[-1].source == SpeedAuthorization.NONE)
 
-        capabilities('tracked', ['steering', 'pivot'])
+        capabilities('diff_t', ['steering'])
+        fixture.chassis['board_feedback'] = False
+        capabilities('', [])
+        invalid = state()
+        assert invalid['health']['drive'] == 'UNKNOWN'
+        assert invalid['safety']['drive_mode'] is None
+        assert invalid['safety']['standstill_confirmed'] is None
+        assert invalid['safety']['drive_feedback_fresh'] is False
+        fixture.chassis['board_feedback'] = True
+        capabilities('diff_t', ['steering'])
         eventually(lambda: node.count_publishers('/chassis/control_mode'))
         lease.update(lease_fields(post('/control/leases', 201)))
         time.sleep(.18)
         post('/teleop/start', 422)
         post('/teleop/start', 422, control_mode='crab')
+        post('/teleop/start', 422, control_mode='pivot')
         session = start()
         frame(session, 1, 422, linear_x_mps=.1, angular_z_radps=0.)
-        frame(session, 1, 422, linear_x_mps=.1, linear_y_mps=.1, angular_z_radps=0.)
         frame(session, 1, 422, linear_x_mps=.1, linear_y_mps=False, angular_z_radps=0.)
         frame(session, 1, 422, linear_x_mps=0., linear_y_mps=0., angular_z_radps=.1,
               control_mode='pivot')
-        post('/teleop/start', 409, motion_revision, control_mode='pivot')
+        post('/teleop/start', 409, motion_revision, control_mode='steering')
         post('/teleop/stop', 200, motion_revision, teleop_id=session)
         locked()
-        session = move('pivot', (0., 0., -.8))
-        frame(session, 100, 422, linear_x_mps=.1, linear_y_mps=0., angular_z_radps=.2)
+        session = move('steering', (0., 0., -.8))
+        frame(session, 100, 200, linear_x_mps=.1, linear_y_mps=.1, angular_z_radps=.2)
         fixture.chassis = dict(fixture.chassis, driver_instance=2)
         locked()
         assert frame(session, 100, 409, linear_x_mps=0., linear_y_mps=0.,
                      angular_z_radps=.1)['error']['code'] == 'TELEOP_INACTIVE'
-        assert modes == [0, 2], modes
+        assert modes == [0, 0], modes
         fixture.drive_enabled = False
         capabilities('', [])
+        # Missing board evidence cannot identify even a supported 4WD mode.
+        fixture.chassis = dict(chassis_type='4WD', control_modes=['crab'], driver_instance=3,
+                               board_feedback=False)
         fixture.drive_enabled = True
-        for kind in ['four_wheel_steering', 'tracked', 'unknown']:
-            fixture.chassis = dict(chassis_type=kind, control_modes=['crab'], driver_instance=3)
+        eventually(lambda: arbiter_status and arbiter_status[-1].health_fresh and
+                   not arbiter_status[-1].drive_healthy)
+        capabilities('', [])
+        post('/teleop/start', 503, control_mode='crab')
+        fixture.chassis['board_feedback'] = True
+        capabilities('4WD', ['crab'])
+        # Protocol-only fixture, independent of the MINI profile below.
+        fixture.chassis = dict(chassis_type='new_platform', control_modes=['crab'], driver_instance=3)
+        capabilities('new_platform', ['crab'])
+        for kind, reported in [('4WD', ['crab', 'crab']), ('new_platform', ['crab', 'bogus']), ('diff_t', [])]:
+            fixture.chassis = dict(chassis_type=kind, control_modes=reported, driver_instance=3)
             time.sleep(.15)
-            capabilities('', [])
+            capabilities(kind, [])
             post('/teleop/start', 503, control_mode='crab')
-        fixture.chassis = dict(chassis_type='ackermann', control_modes=['steering'], driver_instance=4)
-        capabilities('ackermann', ['steering'])
-        session = start()
-        frame(session, 1, 422, linear_x_mps=0., linear_y_mps=0., angular_z_radps=.1)
+        fixture.chassis = dict(chassis_type='ACK', control_modes=['steering'], driver_instance=4)
+        capabilities('ACK', ['steering'])
+        session = move('steering', (0., 0., .1))
         post('/teleop/stop', 200, motion_revision, teleop_id=session)
         locked()
-        fixture.chassis = dict(chassis_type='omnidirectional', control_modes=['crab'], driver_instance=5)
-        capabilities('omnidirectional', ['crab'])
-        session = move('crab', (.1, -.2, 0.))
-        frame(session, 100, 422, linear_x_mps=0., linear_y_mps=.1, angular_z_radps=.2)
-        assert modes == [0, 2, 0, 1], modes
+        fixture.chassis = dict(chassis_type='omni', control_modes=['crab'], driver_instance=5)
+        capabilities('omni', ['crab'])
+        session = move('crab', (.1, -.2, .2))
+        frame(session, 100, 200, linear_x_mps=0., linear_y_mps=.1, angular_z_radps=.2)
+        assert modes == [0, 0, 0, 1], modes
         fixture.chassis = dict(fixture.chassis, control_modes=['steering'])
         locked()
-        capabilities('omnidirectional', ['steering'])
+        capabilities('omni', ['steering'])
+        renew()
+        fixture.chassis = dict(chassis_type='4WD', control_modes=['steering', 'pivot'],
+                               driver_instance=6, board_feedback=True, board_online=True,
+                               state_fresh=True, standstill_valid=True, mode_valid=True,
+                               automatic_mode=True, remote_estop_valid=True,
+                               body_estop_config_known=True, chassis_fault_valid=True)
+        capabilities('4WD', ['steering', 'pivot'])
+        post('/teleop/start', 422, control_mode='crab')
+        session = move('steering', (0., 0., .1))
+        post('/teleop/stop', 200, motion_revision, teleop_id=session)
+        locked()
+        session = move('pivot', (0., 0., -.1))
+        frame(session, 100, 200, linear_x_mps=.1, linear_y_mps=0., angular_z_radps=.1)
+        assert modes == [0, 0, 0, 1, 0, 2], modes
+        fixture.chassis = dict(fixture.chassis, driver_instance=7)
+        locked()
+        assert frame(session, 101, 409, linear_x_mps=0., linear_y_mps=0.,
+                     angular_z_radps=.1)['error']['code'] == 'TELEOP_INACTIVE'
+        fixture.chassis = dict(fixture.chassis, state_fresh=False)
+        capabilities('', [])
         post('/control/leases/' + lease['lease_id'] + '/release', 200)
-        print('PASS D6 axes, start-only mode, stale driver, restart revoke, mechanical denial, '
+        print('PASS three-axis forwarding, start-only mode, stale driver, restart revoke, 4WD subset, '
               'Ackermann, simulated omni lateral and capability change, modes', modes)
 
     def verify_arbitration():

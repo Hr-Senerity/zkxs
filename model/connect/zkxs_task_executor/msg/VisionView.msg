@@ -8,3 +8,4 @@ string phase
 string request_id
 string result
 string error_code
+string input_error_code

@@ -9,8 +9,8 @@ Conflicts=zkxs-robot-core.service
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/zkxs
-ExecStart=/bin/bash /opt/zkxs/docker/deploy.sh start
-ExecStop=/bin/bash /opt/zkxs/docker/deploy.sh stop
+ExecStart=/bin/bash /opt/zkxs/scripts/start.sh --runtime start
+ExecStop=/bin/bash /opt/zkxs/scripts/start.sh --runtime stop
 TimeoutStartSec=100
 TimeoutStopSec=70
 

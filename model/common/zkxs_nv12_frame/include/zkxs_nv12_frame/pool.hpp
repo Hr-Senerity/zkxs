@@ -35,7 +35,9 @@ public:
     uint32_t max_in_flight = 2, int timeout_ms = 1000,
     const std::vector<std::vector<uint8_t>> & metadata = {});
   ~Producer();
-  void service();  // Nonblocking. Pump even when idle, e.g. every 1-5 ms.
+  // Nonblocking. Pump even when idle, e.g. every 1-5 ms. Returns the new total
+  // quarantined only on an increase in this round, otherwise zero.
+  uint32_t service();
   std::optional<uint32_t> reserve();
   Frame publish(uint32_t slot, uint64_t seq, int64_t stamp_ns);  // after VIC completion
   void cancel(uint32_t slot);  // only if writer idle

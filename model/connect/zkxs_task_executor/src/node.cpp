@@ -33,12 +33,6 @@ bool finished(const msg::TaskStatus & task)
          task.status == msg::TaskStatus::CANCELED;
 }
 
-bool automatic_drive(const zkxs_velocity_arbiter::msg::DriveSafety & drive)
-{
-  return !drive.board_feedback || (drive.board_online && drive.state_fresh &&
-    drive.mode_valid && drive.automatic_mode && !drive.parking_mode);
-}
-
 bool valid_binding(const msg::MapBinding & binding)
 {
   const auto sized = [](const std::string & id) {return !id.empty() && id.size() <= 64;};
@@ -463,7 +457,7 @@ void TaskExecutor::send_goal(rclcpp_action::Client<Action> & client, const typen
     };
   options.result_callback =
     [this, id, generation](const typename Handle::WrappedResult & value) {
-      result(id, generation, value.code, bool(value.result),
+      result(id, generation, value.goal_id, value.code, bool(value.result),
         value.result ? value.result->error_code : 0,
         value.result ? value.result->error_msg : std::string{});
     };
@@ -484,6 +478,11 @@ void TaskExecutor::goal_reply(const std::string & id, uint64_t generation, Activ
     return;
   }
   execution.goal = std::move(goal);
+  std::visit([&](const auto & handle) {
+      if constexpr (!std::is_same_v<std::decay_t<decltype(handle)>, std::monostate>) {
+        execution.goal_id = handle->get_goal_id();
+      }
+    }, execution.goal);
   if (execution.stop_result) {
     advance_stop();
   } else if (estop()) {
@@ -553,13 +552,22 @@ void TaskExecutor::feedback(const std::string & id, uint64_t generation, const F
 }
 
 void TaskExecutor::result(
-  const std::string & id, uint64_t generation, rclcpp_action::ResultCode code,
+  const std::string & id, uint64_t generation, const rclcpp_action::GoalUUID & uuid,
+  rclcpp_action::ResultCode code,
   bool has_result, uint16_t error, std::string message)
 {
   if (!matches(id, generation)) {
     return;
   }
   auto & execution = *attempt_;
+  if (execution.goal_id != uuid || execution.settled) {return;}
+  using Code = rclcpp_action::ResultCode;
+  if (code != Code::SUCCEEDED && code != Code::ABORTED && code != Code::CANCELED) {
+    if (!execution.stop_result || execution.short_stop) {
+      start_stop(Task::FAILED, "UPSTREAM_FAILED");
+    }
+    return;
+  }
   execution.settled = true;
   execution.goal = std::monostate{};
   // A stopped execution can complete its handshake, but cannot overwrite its business outcome.
@@ -605,8 +613,10 @@ uint8_t TaskExecutor::direct_estop_sources() const
   uint8_t sources = 0;
   if (drive_ && drive_->message.emergency_stop) {
     const auto & board = drive_->message;
-    sources |= !board.board_feedback || (board.remote_estop_valid && board.remote_estop) ? 1 : 0;
+    sources |= board.remote_estop_valid && board.remote_estop ? 1 : 0;
     sources |= board.body_estop_valid && board.body_estop ? 2 : 0;
+    // A stop with no identified source still prevents automatic continuation.
+    if (!sources) {sources = 8;}
   }
   if (arbiter_ && arbiter_->message.app_soft_estop_active) {
     sources |= 4;
@@ -669,7 +679,8 @@ void TaskExecutor::observe_estop()
 bool TaskExecutor::short_context() const
 {
   const auto & a = *attempt_;
-  if (Clock::now() >= a.soft_until || !active_navigation_goal() ||
+  if ((business_ && !programs_->admits_task()) || Clock::now() >= a.soft_until ||
+    !active_navigation_goal() ||
     !fresh(lease_, lease_timeout_) || !lease_->message.active ||
     (
       lease_->message.principal != a.stopped_lease.principal ||
@@ -683,8 +694,8 @@ bool TaskExecutor::short_context() const
     return false;
   }
   const auto & d = drive_->message;
-  if (d.board_feedback && (!d.remote_estop_valid || d.remote_estop ||
-    !d.body_estop_config_known || (d.body_estop_configured && (!d.body_estop_valid || d.body_estop))))
+  if (!d.remote_estop_valid || d.remote_estop ||
+    !d.body_estop_config_known || (d.body_estop_configured && (!d.body_estop_valid || d.body_estop)))
   {
     return false;
   }
@@ -753,7 +764,9 @@ void TaskExecutor::advance_stop()
         follow_->async_cancel_goal(std::get<FollowHandle::SharedPtr>(execution.goal));
       }
     } catch (const rclcpp_action::exceptions::UnknownGoalHandleError &) {
-      // Result may be queued. Stop confirmation still requires the terminal callback.
+      // Losing the local handle does not prove termination.
+    } catch (const std::exception & error) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Cancel not confirmed: %s", error.what());
     }
   }
   if (!execution.settled || !locked || !stopped() ||
@@ -862,10 +875,18 @@ bool TaskExecutor::estop() const
          (arbiter_ && arbiter_->message.estop_latched);
 }
 
+bool TaskExecutor::automatic_drive(const Drive & drive)
+{
+  return drive.board_feedback && drive.board_online && drive.state_fresh &&
+         drive.mode_valid && drive.automatic_mode && !drive.parking_mode;
+}
+
 bool TaskExecutor::stopped() const
 {
-  return fresh(drive_, drive_timeout_) && drive_->message.healthy && drive_->message.standstill &&
-         (!drive_->message.board_feedback || drive_->message.standstill_valid);
+  if (!fresh(drive_, drive_timeout_)) {return false;}
+  const auto & d = drive_->message;
+  return d.board_feedback && d.board_online && d.state_fresh && d.healthy &&
+         d.standstill_valid && d.standstill;
 }
 
 const char * TaskExecutor::readiness_error(const msg::MapBinding & binding, bool through, bool follow) const
@@ -873,7 +894,7 @@ const char * TaskExecutor::readiness_error(const msg::MapBinding & binding, bool
   if (maps_ && maps_->busy()) {
     return "NOT_READY";
   }
-  if (!fresh(readiness_, readiness_timeout_)) {
+  if ((business_ && !programs_->running()) || !fresh(readiness_, readiness_timeout_)) {
     return "NOT_READY";
   }
   const auto & r = readiness_->message;
@@ -894,6 +915,7 @@ const char * TaskExecutor::readiness_error(const msg::MapBinding & binding, bool
 
 const char * TaskExecutor::start_error(const msg::MapBinding & binding, bool through, bool follow) const
 {
+  if (business_ && !programs_->admits_task()) {return "NOT_READY";}
   if (const auto invalid = readiness_error(binding, through, follow)) {
     return invalid;
   }
@@ -945,6 +967,7 @@ const char * TaskExecutor::resume_error(const Task & selected) const
   if (!drive_->message.healthy || !automatic_drive(drive_->message)) {
     return "DRIVE_UNAVAILABLE";
   }
+  if (business_ && !programs_->admits_task()) {return "NOT_READY";}
   if (const auto error = readiness_error(selected.binding, !selected.goals.empty(), !selected.path.empty())) {
     return error;
   }

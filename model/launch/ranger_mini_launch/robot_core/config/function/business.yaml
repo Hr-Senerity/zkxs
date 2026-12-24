@@ -1,0 +1,18 @@
+# Business switches do not grant CAN transmission or navigation readiness.
+shared:
+  enable_map_management: true
+  enable_follow_path: true
+  enable_fleet_follow: true
+
+vehicle_gateway:
+  enable_map_bundle_transfer: true
+  enable_media_preview: true
+
+task_executor:
+  enable_teleop: true
+  enable_localization_mode_control: true
+  enable_business_process_control: true
+
+velocity_arbiter:
+  command_timeout_ms: 200
+  max_future_ms: 25

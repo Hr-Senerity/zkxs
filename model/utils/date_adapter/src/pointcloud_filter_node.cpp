@@ -41,9 +41,9 @@ public:
     rcl_interfaces::msg::ParameterDescriptor startup_only;
     startup_only.read_only = true;
     const auto input = declare_parameter<std::string>(
-      "topics.input_cloud", "/rslidar_points", startup_only);
+      "topics.input_cloud", "/lidar/points_raw", startup_only);
     const auto output = declare_parameter<std::string>(
-      "topics.output_cloud", "/rslidar_points_filtered", startup_only);
+      "topics.output_cloud", "/lidar/points_filtered", startup_only);
     if (get_node_topics_interface()->resolve_topic_name(input) ==
       get_node_topics_interface()->resolve_topic_name(output))
     {

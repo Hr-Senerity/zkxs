@@ -1,7 +1,7 @@
 # track_launch
 
 Select the vehicle and equipment in [docker/zkxs.env](../../../docker/zkxs.env).
-The current production registry contains one combination.
+Default Track equipment (also used when model keys are absent):
 
 ```ini
 ZKXS_VEHICLE_TYPE=track
@@ -12,11 +12,23 @@ ZKXS_COMPUTE_MODEL=orin_nx
 ```
 
 Keep `ZKXS_VEHICLE_ID` unique per vehicle. The [registry](../zkxs_vehicle_selection/package.xml)
-selects the package. Its [manifest](package.xml) binds the `track_d6` profile in the
+selects the package. Its [manifest](package.xml) binds the `track` profile in the
 [hardware table](../../common/zkxs_device_launch/config/hardware.yaml).
+The [Track Sensor Kit Xacro](../../vehicle/track_sensor_kit/urdf/track_sensor_kit.urdf.xacro)
+is the single source of mounting transforms. The vehicle entry passes the selected
+LiDAR and camera IDs to the Sensor Kit. It expands their independent mounts at
+startup and keeps the board IMU fixed. Both sensors use the same translation.
+MID-360S axes align with the body, while Airy uses a yaw of pi. The Sensor Kit launches
+`robot_state_publisher` to publish these transforms on `/tf_static`.
 An older Track environment can omit the four hardware keys. Explicit empty
 or unknown values fail preflight. Select device start policies separately.
-The Airy IMU supplies localization through the existing adapter. The chassis
+For both models set `ZKXS_LIDAR_HOST_INTERFACE` to the dedicated Ethernet port.
+For MID-360S set both LiDAR and IMU to `livox_mid360s`. Use a full deploy
+after changing models. The same managed connection changes from 192.168.1.102/24
+to 192.168.1.50/24 and back. A conflicting business subnet blocks MID-360S.
+[Receiver configuration](robot_core/config/devices/mid360s.yaml) holds the host
+IP, UDP ports and optional serial number. Never set the peer IP in the environment.
+The existing buffered adapter takes SI measurements. Only Airy uses the DIFOP rotation. The chassis
 IMU continues to publish. The same [resolver](../../../scripts/vehicle_config.py)
 checks source and installed selections for both roles. The gateway reports the
 selection in a read-only `hardware` object. Check diagnostics for actual data
@@ -91,9 +103,9 @@ Keep replay isolated from live raw publishers.
 
 ## Business functions
 
-The navigation entry uses Nav2 packages, including `nav2_common`, from the core overlay. It consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (default `/map`). Choose one publisher for that topic. Use `mola_grid.launch.py` with the default empty `map_file`, or choose the optional Nav2 map server with `map_file:=/absolute/path/to/map.yaml` inside the core container. Supply `map → odom → base_link`, sensor transforms and `/odom`. The local costmap consumes `/lidar_odometry/deskewed_scan_points` and uses `rslidar` as the clearing ray origin. The default `GridBased` planner is CostAwareSmac2D. Pass `planner:=smac_2d` to use the official SmacPlanner2D under the same ID. [Cost-checked smoothing](../../planning/zkxs_cost_aware_smac/README.md)
+The navigation entry uses Nav2 packages, including `nav2_common`, from the core overlay. It consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (default `/map`). Choose one publisher for that topic. Use `mola_grid.launch.py` with the default empty `map_file`, or choose the optional Nav2 map server with `map_file:=/absolute/path/to/map.yaml` inside the core container. Supply `map → odom → base_link`, sensor transforms and `/odom`. The local costmap consumes `/lidar/points_filtered`. The global costmap consumes `/lidar_odometry/deskewed_scan_points` and uses `rslidar` as the clearing ray origin. The default `GridBased` planner is CostAwareSmacLattice. Pass `planner:=smac_2d` to use the official SmacPlanner2D under the same ID. [Cost-checked smoothing](../../planning/zkxs_cost_aware_smac/README.md)
 
-`zkxs_dwb_hot::HotDwbLocalPlanner` publishes velocity commands on `/navigation/cmd_vel`. The configured `HotProgressChecker` counts translation over 0.10 m or heading change over 0.5 rad as progress within the 25 s window. Its timer is independent of the task executor's three-second emergency-stop window. The sample footprint and speed limits require hardware validation.
+ControllerServer sends TrackMppi and ArcRetreat samples on /navigation/internal/controller. Straight backup uses /navigation/internal/behavior. ControllerGuard publishes the single /navigation/cmd_vel stream inside controller_server. [MPPI configuration](../../planning/zkxs_mppi_planner/README.md) uses the vehicle nav2.yaml rectangle and padding for both costmaps and the motion guards. The progress checker counts translation over 0.10 m or rotation over 0.5 rad within 5 s. Validate the configuration on hardware.
 
 Vision stays resident. The launch intersects the [vehicle whitelist](vision/config/capabilities.yaml)
 with the compute profile's allowed IDs, implemented features and configured
@@ -110,7 +122,7 @@ The standalone grid entry uses the deskewed MOLA cloud and publishes `/map`. [Gr
 ## LiDAR supervision
 
 The vehicle entry starts the filter before the driver, plus one separate IMU adapter.
-The driver and filter run in one process with isolated executors. If it exits unexpectedly, launch starts a fresh container and loads both components again. It can retry twice, with a two-second delay each time. The IMU adapter keeps running during the retries. The replacement managers are named `/lidar_pipeline_retry_1` and `/lidar_pipeline_retry_2`. The independent LiDAR launch stops its own processes and reports NOT_READY on the Core diagnostic topic if the retry budget is exhausted or if a container starts but fails to load both components within 20 seconds. Core keeps the gateway, task executor and velocity arbiter running. The launch uses /rslidar_points for the driver output and filter input. GuardedBackUp subscribes to the original scan only during a retreat and waits up to one second for discovery while stopped. Missing, stale or obstructed rear observations block motion. During a retreat, publishing to the external subscriber adds DDS serialization and transport. During cruise that subscription is released. Use a single LiDAR configuration with `send_packet_ros: false`. For ROS packet publishing, use the standalone SDK entry. Use `/rslidar_points_filtered` for RViz and recording. An external raw subscription triggers a driver warning and may require an extra copy and DDS publication.
+The `date_adapter/lidar_pipeline` executable resolves the filter and the selected driver in the ament component index. It creates both plugins locally with intra-process communication and separate executors, without a component manager or DDS load services. Launch waits up to 20 seconds for the child to acknowledge both constructors. READY also requires current filter and IMU output pulses. If the process exits unexpectedly, launch retries twice at two-second intervals with a fresh filter pulse topic each time. The IMU adapter keeps running during retries. A load deadline or exhausted retry budget stops the independent LiDAR launch and reports NOT_READY. Core keeps the gateway, task executor and velocity arbiter running. The launch uses /lidar/points_raw for the driver output and filter input. GuardedBackUp subscribes to the original scan only during a retreat and waits up to one second for discovery while stopped. Missing, stale or obstructed rear observations block motion. During a retreat, publishing to the external subscriber adds DDS serialization and transport. During cruise that subscription is released. Use a single LiDAR configuration with `send_packet_ros: false`. For ROS packet publishing, use the standalone SDK entry. Use `/lidar/points_filtered` for RViz and recording. An external raw subscription triggers a driver warning and may require an extra copy and DDS publication.
 
 The IMU adapter has its own two retries two seconds apart. Exhaustion stops
 the vehicle LiDAR chain. After resolving the fault restart the device entry.
@@ -134,17 +146,17 @@ The Box controls are runtime settings. A new filter instance loads the configure
 After a restart, clients should refresh `GET /parameters?group=box` and use the current
 effective values and revision before submitting a new change.
 
-The `robot_core` gateway launch defaults to `/rslidar_points_filtered` for preview with any DDS profile. Set `ZKXS_POINTCLOUD_PREVIEW_TOPIC` in the deployment environment if the filter output topic is customized. A legacy deployment that intentionally previews unfiltered clouds can set it to `/rslidar_points`. The independent `zkxs_vehicle_gateway` launch uses the gateway's original topic.
+The `robot_core` gateway launch defaults to `/lidar/points_filtered` for preview with any DDS profile. Set `ZKXS_POINTCLOUD_PREVIEW_TOPIC` in the deployment environment if the filter output topic is customized. A legacy deployment that intentionally previews unfiltered clouds can set it to `/lidar/points_raw`. The independent `zkxs_vehicle_gateway` launch uses the gateway's original topic.
 Use a literal ROS topic name for the override. Deployment preflight blocks
 malformed names. A direct Core launch logs a warning and uses
-`/rslidar_points_filtered` when the override is malformed. A valid topic
+`/lidar/points_filtered` when the override is malformed. A valid topic
 still needs a publisher.
 
 Jetson deployment uses Fast DDS shared memory between compatible local processes and UDPv4 for discovery and remote peers. The core and vision containers share host IPC and `/dev/shm`. Set `ZKXS_DDS_MODE=udp` in `docker/zkxs.env`, deploy, and start the services to use UDPv4 only. The Airy hardware input remains UDP.
 
 MOLA runs as a separate process and subscribes to filtered clouds with history depth 2 from `mola.yaml`. Its launch preloads the installed Fast DDS library before BridgeROS2 initializes. If the configured Fast DDS package or library is missing, launch reports the dependency and stops.
 
-The core configs are under `robot_core/config/function`. Start the Airy pipeline and sensor TF before launching MOLA. The adapter excludes the chassis in `rslidar` using the box in `date_adapter.yaml`, then applies a 0.05 m voxel filter and keeps each retained point's original fields. Adapter-side deskew is disabled. MOLA is configured for `/rslidar_points_filtered`, `/rslidar_imu_data_corrected` and wheel odometry on `/odom`. MOLA starts inactive. Once active, it deskews the near returns separately and adds them to the published scan without a second chassis box. GICP uses the adaptive range filter and targets 3,000 points for matching and 10,000 for insertion into the local map. [MOLA build and TF wiring](../../localization/README.md)
+The core configs are under `robot_core/config/function`. Start the selected LiDAR pipeline and sensor TF before launching MOLA. The adapter excludes the chassis in `rslidar` using the box in `date_adapter.yaml`, then applies a 0.05 m voxel filter and keeps each retained point's original fields. Adapter-side deskew is disabled. MOLA is configured for `/lidar/points_filtered`, `/lidar/imu` and wheel odometry on `/odom`. MOLA starts inactive. Once active, it deskews the near returns separately and adds them to the published scan without a second chassis box. GICP uses the adaptive range filter and targets 3,000 points for matching and 10,000 for insertion into the local map. [MOLA build and TF wiring](../../localization/README.md)
 
 The [2D grid](../../localization/zkxs_mola_grid/README.md) marks hits up to 20 m and clears observed rays up to 25 m. Nav2 obstacle layers keep their own ranges in `nav2.yaml`.
 

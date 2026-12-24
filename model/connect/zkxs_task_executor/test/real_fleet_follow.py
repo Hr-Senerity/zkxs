@@ -93,7 +93,11 @@ def main():
             odom.header.frame_id, odom.child_frame_id, odom.header.stamp = "odom", "base_link", stamp
             odom.pose.pose.orientation.w = 1.
             odom_pub.publish(odom)
-            drive_pub.publish(DriveSafety(stamp=stamp, healthy=True, standstill=True))
+            drive_pub.publish(DriveSafety(stamp=stamp, healthy=True, standstill=True,
+                                         board_feedback=True, board_online=True, state_fresh=True,
+                                         mode_valid=True, automatic_mode=True, standstill_valid=True,
+                                         remote_estop_valid=True, body_estop_config_known=True,
+                                         chassis_fault_valid=True))
             ready_pub.publish(Readiness(stamp=stamp, binding=binding, localization_ready=True,
                                         costmap_ready=True, tf_ready=True, navigation_ready=True))
             lease_pub.publish(ControlLease(stamp=stamp, active=True, principal="probe",

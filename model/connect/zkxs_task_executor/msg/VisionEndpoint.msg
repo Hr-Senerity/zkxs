@@ -9,3 +9,4 @@ uint64 generation
 uint32 vision_id
 uint8 status
 uint32[] available_vision_ids
+bool input_locked

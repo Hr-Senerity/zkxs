@@ -15,15 +15,26 @@ void test_media()
         }, hevc);
     };
   if (!read(Json::object(), true).describe("").empty() ||
-    read({{"enable_media_preview", true}}, true).describe("/rslidar_points").size() != 4)
+    read({{"enable_media_preview", true}}, true).describe("/lidar/points_raw").size() != 4)
   {
     throw std::logic_error("media defaults changed");
+  }
+  const MediaProfiles cloud_only{false, false, true};
+  for (const auto & [topic, kind] : {std::pair{zkxs_vehicle_gateway::cloud_preview_topic, "filtered"},
+    std::pair{"/lidar/points_raw", "raw"}, std::pair{"/custom/sensor", "custom"}})
+  {
+    const auto profile = cloud_only.describe(topic).at(0);
+    if (profile.at("source_topic") != topic || profile.at("source_kind") != kind ||
+      profile.at("stream_id") != "lidar_preview" || profile.at("source") != "lidar")
+    {
+      throw std::logic_error("incompatible V1 point cloud profile");
+    }
   }
   for (unsigned mask = 0; mask < 32; ++mask) {
     const bool enabled = mask & 1, nv12 = mask & 2, depth = mask & 4, cloud = mask & 8, hevc = mask & 16;
     const auto config = read({{"enable_media_preview", enabled}, {"enable_nv12_preview", nv12},
       {"enable_depth_preview", depth}, {"enable_cloud_preview", cloud}}, hevc);
-    const auto profiles = config.describe("/rslidar_points_filtered");
+    const auto profiles = config.describe("/lidar/points_filtered");
     Json expected = Json::array();
     if (enabled && depth) {expected.push_back("depth_low");}
     if (enabled && cloud) {expected.push_back("cloud_low");}

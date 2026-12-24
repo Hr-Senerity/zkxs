@@ -9,17 +9,9 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC -O3")
 set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -fPIC -g3")
 option(USE_RK_HW_DECODER "Use Rockchip hardware decoder" OFF)
 option(USE_NV_HW_DECODER "Use Nvidia hardware decoder" OFF)
-find_path(VIC_INCLUDE_DIR nvbufsurftransform.h HINTS /usr/src/jetson_multimedia_api/include)
-set(VIC_LIBRARY_PATHS /opt/zkxs-jetson /usr/lib/aarch64-linux-gnu/nvidia /usr/lib/aarch64-linux-gnu/tegra)
-find_library(VIC_SURFACE_LIBRARY nvbufsurface HINTS ${VIC_LIBRARY_PATHS})
-find_library(VIC_TRANSFORM_LIBRARY nvbufsurftransform HINTS ${VIC_LIBRARY_PATHS})
-set(ORBBEC_VIC_AVAILABLE OFF)
-if(EXISTS "${VIC_INCLUDE_DIR}/nvbufsurftransform.h" AND EXISTS "${VIC_INCLUDE_DIR}/nvbufsurface.h" AND
-   EXISTS "${VIC_SURFACE_LIBRARY}" AND EXISTS "${VIC_TRANSFORM_LIBRARY}")
-    set(ORBBEC_VIC_AVAILABLE ON)
-endif()
+find_package(zkxs_nv12_frame QUIET)
 set(ORBBEC_VIC_DEFAULT OFF)
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" AND ORBBEC_VIC_AVAILABLE)
+if(TARGET zkxs_nv12_frame::vic)
     set(ORBBEC_VIC_DEFAULT ON)
 endif()
 option(USE_NV_VIC "Build Jetson YUYV to shared NV12 producer" ${ORBBEC_VIC_DEFAULT})
@@ -48,6 +40,7 @@ set(dependencies
     message_filters
     OpenCV
     orbbec_camera_msgs
+    zkxs_camera_interfaces
     rcl_interfaces
     rclcpp
     rclcpp_action
@@ -269,19 +262,20 @@ endmacro()
 # Define library and nodes
 add_library(${PROJECT_NAME} SHARED ${SOURCE_FILES})
 if(USE_NV_VIC)
-    if(NOT ORBBEC_VIC_AVAILABLE)
-        message(FATAL_ERROR "USE_NV_VIC requires Jetson Multimedia API and both NvBuf libraries")
+    if(NOT TARGET zkxs_nv12_frame::vic)
+        message(FATAL_ERROR "Build zkxs_nv12_frame with Jetson VIC support before orbbec_camera")
     endif()
-    find_package(zkxs_nv12_frame REQUIRED)
-    add_library(orbbec_vic STATIC src/vic_producer.cpp src/nv12_publisher.cpp)
+    add_library(orbbec_vic STATIC src/nv12_publisher.cpp)
     target_compile_features(orbbec_vic PRIVATE cxx_std_20)
-    target_include_directories(orbbec_vic PRIVATE include ${VIC_INCLUDE_DIR})
+    target_include_directories(orbbec_vic PRIVATE include)
     target_link_libraries(orbbec_vic PRIVATE zkxs_nv12_frame::descriptor
-        rclcpp::rclcpp Threads::Threads ${VIC_SURFACE_LIBRARY} ${VIC_TRANSFORM_LIBRARY})
+        zkxs_nv12_frame::vic rclcpp::rclcpp Threads::Threads)
     target_compile_definitions(${PROJECT_NAME} PRIVATE USE_NV_VIC)
     target_link_libraries(${PROJECT_NAME} orbbec_vic)
     # Resolve NVIDIA's indirect dependencies without overriding the entire Core
     # environment. DT_RUNPATH alone covers direct dependencies only.
+    find_library(VIC_SURFACE_LIBRARY nvbufsurface HINTS /opt/zkxs-jetson
+        /usr/lib/aarch64-linux-gnu/nvidia /usr/lib/aarch64-linux-gnu/tegra REQUIRED)
     get_filename_component(VIC_LIBRARY_DIR "${VIC_SURFACE_LIBRARY}" DIRECTORY)
     target_link_options(${PROJECT_NAME} PRIVATE
         "LINKER:--disable-new-dtags" "LINKER:-rpath-link,${VIC_LIBRARY_DIR}")
@@ -308,6 +302,7 @@ target_link_directories(${PROJECT_NAME} PRIVATE ${ORBBEC_LIBS_DIR})
 target_link_libraries(${PROJECT_NAME}
     ${OpenCV_LIBS}
     ${orbbec_camera_msgs_TARGETS}
+    ${zkxs_camera_interfaces_TARGETS}
     ${std_srvs_TARGETS}
     ament_index_cpp::ament_index_cpp
     Eigen3::Eigen

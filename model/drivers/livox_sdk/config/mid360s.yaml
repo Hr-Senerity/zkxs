@@ -1,0 +1,12 @@
+host_network:
+  ipv4_cidr: 192.168.1.50/24
+livox:
+  host_ip: 192.168.1.50
+  sn: ""
+  discovery_port: 56000
+  control_port: 56101
+  state_port: 56201
+  point_port: 56301
+  imu_port: 56401
+  log_port: 56501
+  frame_id: rslidar

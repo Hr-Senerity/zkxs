@@ -11,7 +11,9 @@ from uuid import uuid4
 
 import yaml
 
-DEVICES = ('track_drive', 'lidar', 'orbbec', 'sensor_kit')
+DRIVES = ('track_drive', 'ranger_mini')
+SENSORS = ('lidar', 'orbbec', 'sensor_kit')
+DEVICES = DRIVES + SENSORS
 
 
 SERVICES = ('gateway', 'task_executor', 'velocity_arbiter', 'vision',
@@ -40,8 +42,8 @@ def policies(path):
     with open(path, encoding='utf-8') as stream:
         data = yaml.load(stream, Loader=StrictLoader)
     items = data.get('devices') if isinstance(data, dict) else None
-    if not isinstance(items, dict) or set(items) != set(DEVICES):
-        raise ValueError(f'{path}: expected devices {DEVICES}')
+    if not isinstance(items, dict) or not any(set(items) == {*SENSORS, drive} for drive in DRIVES):
+        raise ValueError(f'{path}: expected {SENSORS} and one of {DRIVES}')
     result = {}
     for name, entry in items.items():
         mode = entry.get('startup') if isinstance(entry, dict) else None
@@ -52,7 +54,10 @@ def policies(path):
 
 
 def enabled(path, name):
-    if policies(path)[name] == 'disabled':
+    policy = policies(path)
+    if name not in policy:
+        raise ValueError(f'{name} is not configured in {path}')
+    if policy[name] == 'disabled':
         raise RuntimeError(f'{name} disabled in {path}')
 
 
@@ -67,7 +72,9 @@ def lock_path(device):
     folder.mkdir(mode=0o700, exist_ok=True)
     if folder.is_symlink() or folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077:
         raise RuntimeError(f'Unsafe device lock directory {folder}')
-    return folder / f'{vehicle}.{int(domain)}.{device}.lock'
+    # Keep the original lock inode across upgrades and mixed launch overlays.
+    lock_id = 'track_drive' if device in DRIVES else device
+    return folder / f'{vehicle}.{int(domain)}.{lock_id}.lock'
 
 
 class Owner:

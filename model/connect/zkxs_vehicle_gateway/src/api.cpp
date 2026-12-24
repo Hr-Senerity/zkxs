@@ -27,13 +27,18 @@ namespace
 using namespace std::chrono_literals;
 using Wall = std::chrono::system_clock;
 
-uint8_t drive_modes(RosAdapter & ros, const RosAdapter::State & sample)
+bool drive_identified(RosAdapter & ros, const RosAdapter::State & sample)
 {
   if (!sample.drive || std::chrono::steady_clock::now() - sample.drive_received >= 250ms) {
-    return 0;
+    return false;
   }
   const auto age = ros.age_ms(sample.drive->stamp);
-  return age && *age < 250 ? chassis::available(*sample.drive) : 0;
+  return age && *age < 250 && chassis::identified(*sample.drive);
+}
+
+uint8_t drive_modes(RosAdapter & ros, const RosAdapter::State & sample)
+{
+  return drive_identified(ros, sample) ? chassis::available(*sample.drive) : 0;
 }
 using Binding = RosAdapter::Binding;
 using Task = RosAdapter::Task;
@@ -44,7 +49,6 @@ constexpr int request_window = 24 * 3600;
 constexpr int unpair_receipt_window = 7 * 24 * 3600;
 constexpr std::size_t unpair_receipt_limit = 4096;
 constexpr std::size_t business_request_limit = 16384;
-constexpr std::size_t legacy_renewal_window = 16;
 constexpr char prefix[] = "/api/v1";
 constexpr char lease_path[] = "/control/leases";
 constexpr char reset_path[] = "/safety/estop/reset";
@@ -255,6 +259,9 @@ Json vision_json(const RosAdapter::VisionView * view)
     {"current_vision_id", view && view->current_vision_id ? Json(view->current_vision_id) : Json(nullptr)},
     {"target_vision_id", view && view->target_vision_id ? Json(view->target_vision_id) : Json(nullptr)},
     {"phase", view ? view->phase : "UNAVAILABLE"},
+    {"input_error_code", view && view->available && view->phase == "RUNNING" &&
+      view->current_vision_id && view->current_vision_id == view->target_vision_id &&
+      view->input_error_code == "INPUT_TIMEOUT" ? Json("INPUT_TIMEOUT") : Json(nullptr)},
     {"request_id", view && !view->request_id.empty() ? Json(view->request_id) : Json(nullptr)},
     {"result", view ? view->result : "NONE"},
     {"error_code", view && !view->error_code.empty() ? Json(view->error_code) : Json(nullptr)}};
@@ -838,8 +845,6 @@ Reply Api::install_session(const Actor & actor)
   if (actor.role == "operator") {
     permissions.push_back("task:write");
     permissions.push_back("program:write");
-    // Older clients use this string to display reset controls. The operator lease is authoritative.
-    permissions.push_back("estop:reset");
   }
   return {200, {{"vehicle_id", vehicle_id}, {"terminal_id", actor.terminal}, {"role", actor.role},
       {"permissions", permissions}, {"tls_fingerprint", fingerprint_}, {"access_token", access},
@@ -1230,8 +1235,8 @@ Reply Api::teleop_write(std::unique_lock<std::mutex> & lock, const std::string &
     request.linear_y_mps = body.at("linear_y_mps").get<double>();
     request.linear_x_mps = body.at("linear_x_mps").get<double>();
     request.angular_z_radps = body.at("angular_z_radps").get<double>();
-    if (!chassis::valid(joystick_->mode, request.linear_x_mps, request.linear_y_mps,
-        request.angular_z_radps, joystick_->modes))
+    if (!std::isfinite(request.linear_x_mps) || !std::isfinite(request.linear_y_mps) ||
+      !std::isfinite(request.angular_z_radps))
     {
       return error("INVALID_ARGUMENT", id);
     }
@@ -1386,7 +1391,7 @@ Reply Api::lease_write(const std::string & path, const Json & body, const Actor 
   control_revision_ = revision;
   lease_epoch_ = epoch;
   if (acquire) {
-    lease_.emplace(Lease{actor, lease_id, expires, 0, {}, {}});
+    lease_.emplace(Lease{actor, lease_id, expires, 0, {}});
   } else {
     lease_.reset();
   }
@@ -1405,22 +1410,17 @@ Reply Api::renew_lease(const std::string & path, const Json & body, const Actor 
   {
     return error("LEASE_EXPIRED", id, {{"control", control()}});
   }
-  const bool sequenced = body.contains("renew_seq");
-  const auto sequence = sequenced ? number(body, "renew_seq") : 0;
+  const auto sequence = number(body, "renew_seq");
   auto & lease = *lease_;
-  if ((sequenced && sequence == 0) || (!sequenced && lease.renew_seq)) {
+  if (sequence == 0) {
     return error("INVALID_ARGUMENT", id);
   }
-  if (sequenced && sequence < lease.renew_seq) {
+  if (sequence < lease.renew_seq) {
     return error("LEASE_RENEW_STALE", id);
   }
   if (lease.renewal && (sequence == lease.renew_seq || id == lease.renewal->request_id)) {
     const auto & prior = *lease.renewal;
     return prior.request_id == id && prior.digest == digest ? prior.reply : error("ID_CONFLICT", id);
-  }
-  const auto legacy = std::ranges::find(lease.legacy_renewals, id, &LeaseReceipt::request_id);
-  if (legacy != lease.legacy_renewals.end()) {
-    return legacy->digest == digest ? legacy->reply : error("ID_CONFLICT", id);
   }
   if (expected != control_revision_) {
     return error("STALE_REVISION", id, {{"control", control()}});
@@ -1431,27 +1431,17 @@ Reply Api::renew_lease(const std::string & path, const Json & body, const Actor 
   Reply reply{200, {{"vehicle_id", vehicle_id}, {"lease_id", lease.id},
       {"lease_epoch", std::to_string(lease_epoch_)}, {"control_revision", std::to_string(control_revision_)},
       {"expires_at", expiration}, {"ttl_ms", 3000}}};
-  if (sequenced) {
-    reply.body["renew_seq"] = std::to_string(sequence);
-    lease.renewal = LeaseReceipt{id, digest, reply};
-    lease.renew_seq = sequence;
-    lease.legacy_renewals.clear();
-  } else {
-    lease.legacy_renewals.push_back({id, digest, reply});
-    if (lease.legacy_renewals.size() > legacy_renewal_window) {
-      lease.legacy_renewals.pop_front();
-    }
-  }
+  reply.body["renew_seq"] = std::to_string(sequence);
+  lease.renewal = LeaseReceipt{id, digest, reply};
+  lease.renew_seq = sequence;
   lease.expires = expires;
   publish_lease();
   auto update = control();
   update["expires_at"] = expiration;
   delta({{"control", update}});
-  if (sequenced) {
-    RCLCPP_DEBUG(ros_.get_logger(), "Lease renewal accepted request_id=%s renew_seq=%s control_revision=%s",
-      id.c_str(), reply.body.at("renew_seq").get_ref<const std::string &>().c_str(),
-      reply.body.at("control_revision").get_ref<const std::string &>().c_str());
-  }
+  RCLCPP_DEBUG(ros_.get_logger(), "Lease renewal accepted request_id=%s renew_seq=%s control_revision=%s",
+    id.c_str(), reply.body.at("renew_seq").get_ref<const std::string &>().c_str(),
+    reply.body.at("control_revision").get_ref<const std::string &>().c_str());
   return reply;
 }
 
@@ -2399,6 +2389,9 @@ std::string Api::media_frame(Stream & stream, bool & text)
     if (sub.id.empty()) {
       continue;
     }
+    const bool recognize = sub.recognition && state_["vision"]["phase"] == "RUNNING" &&
+      state_["vision"]["input_error_code"].is_null();
+    if (sub.recognition && !recognize) {sub.sent.clear();}
     const auto frame = media_.frame(i);
     if (!frame || frame->sequence <= sub.last) {
       if (!i && Clock::now() - sub.seen > 3s) {
@@ -2409,7 +2402,7 @@ std::string Api::media_frame(Stream & stream, bool & text)
         text = true;
         return ended.dump();
       }
-      if (sub.recognition && state_["vision"]["phase"] == "RUNNING") {
+      if (recognize) {
         for (auto it = sub.sent.rbegin(); it != sub.sent.rend(); ++it) {
           auto result = media_.recognition(*it,vehicle_id);
           if (result.is_null() || result["vision_id"] != state_["vision"]["current_vision_id"]) {
@@ -2458,7 +2451,7 @@ std::string Api::media_frame(Stream & stream, bool & text)
     }
     ++sub.sequence;
     sub.waiting_idr = false;
-    if (sub.recognition) {
+    if (recognize) {
       sub.sent.push_back(std::move(header));
       if (sub.sent.size() > 12) {sub.sent.pop_front();}
     }
@@ -2567,8 +2560,8 @@ Json Api::update_safety(const RosAdapter::State & sample)
       const auto age = ros_.age_ms(value->stamp);
       return age && *age <= threshold;
     };
-  const bool drive_fresh = fresh(sample.drive, 250) &&
-    (!sample.drive->board_feedback || (sample.drive->board_online && sample.drive->state_fresh));
+  const bool drive_fresh = fresh(sample.drive, 250) && sample.drive->board_feedback &&
+    sample.drive->board_online && sample.drive->state_fresh;
   const bool arbiter_fresh = fresh(sample.arbiter, 250);
   const bool safe_fresh = drive_fresh && arbiter_fresh && sample.arbiter->health_fresh;
   const auto source = arbiter_fresh ? velocity_source(sample.arbiter->source) : Json(nullptr);
@@ -2593,14 +2586,14 @@ Json Api::update_safety(const RosAdapter::State & sample)
     tri(sample.drive->body_estop_valid, sample.drive->body_estop) : Json(nullptr);
   const auto expected_physical = configured == false ? Json(false) :
     configured == true || physical == true ? physical : Json(nullptr);
-  const auto chassis = board ? combine(remote, expected_physical) :
-    (safe_fresh ? Json(sample.drive->emergency_stop) : Json(nullptr));
+  const auto chassis = combine(remote, expected_physical);
   const auto soft = arbiter_fresh ? Json(sample.arbiter->app_soft_estop_active) : Json(nullptr);
   Json safety = {{"estop_active", combine(chassis, soft)},
     {"estop_latched", arbiter_fresh ? Json(sample.arbiter->estop_latched) : Json(nullptr)},
-    {"standstill_confirmed", board && drive_fresh ?
-      tri(sample.drive->standstill_valid, sample.drive->standstill) :
-      safe_fresh ? Json(sample.arbiter->standstill_confirmed) : Json(nullptr)},
+    {"standstill_confirmed", drive_fresh ?
+      tri(sample.drive->standstill_valid, sample.drive->standstill) : Json(nullptr)},
+    {"arbiter_standstill_confirmed", arbiter_fresh && sample.arbiter->health_fresh ?
+      Json(sample.arbiter->standstill_confirmed) : Json(nullptr)},
     {"drive_feedback_fresh", safe_fresh}, {"velocity_source", source},
     {"drive_mode", mode}, {"remote_estop_active", remote}, {"body_estop_active", physical},
     {"body_estop_configured", configured}, {"chassis_estop_active", chassis},
@@ -2714,7 +2707,7 @@ void Api::reconcile()
     joystick_.reset();
   }
   capability("teleop", teleop_ready);
-  capability("chassis_type", modes ? sample.drive->chassis_type : std::string{});
+  capability("chassis_type", drive_identified(ros_, sample) ? sample.drive->chassis_type : std::string{});
   capability("control_modes", modes ? Json(sample.drive->control_modes) : Json::array());
   capability("vision_control", vision && vision->available);
   capability("app_soft_estop", soft_estop);
@@ -2810,9 +2803,7 @@ void Api::reconcile()
     const auto age = ros_.age_ms(sample.odom->header.stamp);
     const auto & t = sample.odom->twist.twist;
     // Wheel telemetry is observational. A non-AUTO selector cannot grant motion.
-    const bool wheels = drive_fresh && (sample.drive->board_feedback ?
-      sample.drive->board_online && sample.drive->state_fresh && sample.drive->standstill_valid :
-      sample.drive->healthy);
+    const bool wheels = board_live && sample.drive->standstill_valid;
     if (wheels && age && *age <= 500 &&
       std::isfinite(t.linear.x) && std::isfinite(t.angular.z))
     {

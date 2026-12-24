@@ -186,7 +186,19 @@ void ProgramManager::tick()
     complete(std::move(result));
   } else if (!result_.valid() && observe_ && Clock::now() >= next_observation_) {
     next_observation_ = Clock::now() + 1s;
-    auto observed = observe_();
+    const auto sample = observe_();
+    // A discovery gap blocks admission immediately. Only repeated misses invalidate the map.
+    if (sample == ProgramObservation::missing_services && running()) {
+      ++missing_services_;
+      if (missing_services_ < 3) {
+        publish();
+        return;
+      }
+    } else {
+      missing_services_ = 0;
+    }
+    std::string observed = sample == ProgramObservation::running ? "RUNNING" :
+      sample == ProgramObservation::stopped ? "STOPPED" : "UNKNOWN";
     if (observed != state_.state) {
       ++state_.revision;
       state_.state = std::move(observed);
@@ -201,6 +213,7 @@ void ProgramManager::complete(ProgramResult result)
   dispatch_ = false;
   ++state_.revision;
   const auto * target = state_.action == "stop" ? "STOPPED" : "RUNNING";
+  if (result.error_code.empty()) {missing_services_ = 0;}
   const bool confirmed = result.error_code.empty() && result.confirmed_state == target;
   state_.state = result.confirmed_state.empty() ? "UNKNOWN" : std::move(result.confirmed_state);
   state_.status = confirmed ? "SUCCEEDED" : "FAILED";

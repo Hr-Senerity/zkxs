@@ -24,6 +24,7 @@ namespace
 {
 using namespace std::chrono_literals;
 constexpr auto state_timeout = 100ms;
+constexpr auto command_timeout = 100ms;
 constexpr auto heartbeat_timeout = 3s;
 constexpr auto short_batch_limit = 40ms;
 
@@ -72,24 +73,21 @@ Driver::Driver()
   serial_speed(baud_);
   const auto model = param("model_code", int64_t{0});
   const auto physical_config = param("body_estop_configured", int64_t{-1});
-  if (model < 0 || model > UINT32_MAX || physical_config < -1 || physical_config > 1) {
+  if ((model != 0 && model != 0x5A4B0001) || physical_config < -1 || physical_config > 1) {
     throw std::invalid_argument("invalid model_code or body_estop_configured");
   }
   model_ = static_cast<uint32_t>(model);
   physical_config_ = static_cast<int>(physical_config);
   chassis_type_ = param("chassis_type", std::string{});
   control_modes_ = param("control_modes", std::vector<std::string>{});
-  if (model_ == 0x5A4B00D6 && chassis_type_ == "tracked" &&
-    !control_modes_.empty() && std::ranges::all_of(control_modes_, [this](const auto & mode) {
-      return (mode == "steering" || mode == "pivot") && std::ranges::count(control_modes_, mode) == 1;
-    }))
+  if (chassis_type_ == "diff_t" && control_modes_.size() == 1 && control_modes_[0] == "steering")
   {
     std::random_device random;
     do {
       driver_instance_ = (uint64_t{random()} << 32) | random();
     } while (!driver_instance_);
   } else {
-    RCLCPP_WARN(get_logger(), "Missing or invalid D6 capabilities; joystick disabled");
+    RCLCPP_WARN(get_logger(), "Missing or invalid track capabilities; joystick disabled");
   }
   battery_ = BatteryEstimate(
     param("battery_curve_mv", std::vector<int64_t>{}),
@@ -105,7 +103,7 @@ Driver::Driver()
   }
   if (radius != 0.0 || track != 0.0) {
     drive_.emplace(odom_all_model::DifferentialDriveParams{radius, track});
-    // Use the same precision as the D6 wheel samples at the inclusive boundary.
+    // Use the same precision as the track wheel samples at the inclusive boundary.
     if (deadband / radius > std::numeric_limits<float>::max()) {
       throw std::invalid_argument("odom_wheel_deadband_mps exceeds the wheel feedback range");
     }
@@ -136,15 +134,11 @@ Driver::Driver()
   diagnostic_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 10);
   tf_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
   const auto latest = rclcpp::QoS(1).reliable().durability_volatile();
-  status_sub_ = create_subscription<Status>("/control/arbiter_status", latest,
-      [this](Status::ConstSharedPtr status) {
-        std::lock_guard lock(exchange_mutex_);
-        inbox_.status = std::move(status);
-      });
   command_sub_ = create_subscription<Twist>("/control/cmd_vel", latest,
       [this](Twist::ConstSharedPtr command) {
+        PendingCommand pending{std::move(command), Clock::now(), now().nanoseconds()};
         std::lock_guard lock(exchange_mutex_);
-        inbox_.command = std::move(command);
+        inbox_ = std::move(pending);
       });
   timer_ = create_wall_timer(5ms, [this] {run();});
   serial_ = std::jthread([this](std::stop_token stop) {serial_loop(stop);});
@@ -194,12 +188,8 @@ void Driver::reset_samples()
   battery_.reset();
   discontinuity_ = true;
   state_at_ = {};
-  command_.reset();
   was_permitted_ = false;
   transmitting_ = false;
-  if (status_) {
-    epoch_floor_ = std::max(epoch_floor_, status_->lease_epoch);
-  }
   if (fd_ >= 0) {
     tcflush(fd_, TCOFLUSH);
   }
@@ -449,7 +439,8 @@ diagnostic_msgs::msg::DiagnosticArray Driver::diagnostics(const Safety & feedbac
 
 bool Driver::send(float forward, float yaw)
 {
-  const auto bytes = track_sdk::command(forward, yaw);
+  // Track rejects lateral samples in update_command. Valid motion and stops both carry vy=0.
+  const auto bytes = track_sdk::command(forward, 0.0f, yaw);
   const auto count = write(fd_, bytes.data(), bytes.size());
   if (count == static_cast<ssize_t>(bytes.size())) {
     ++commands_sent_;
@@ -462,52 +453,73 @@ bool Driver::send(float forward, float yaw)
   return false;
 }
 
-void Driver::update_command(const Safety & feedback, const rclcpp::Time & stamp)
+void Driver::update_command(
+  const Safety & feedback, const rclcpp::Time & stamp, const PendingCommand & pending)
 {
   const auto time = stamp.nanoseconds();
-  const bool board_permits = feedback.healthy && feedback.automatic_mode && !feedback.emergency_stop;
-  if (!board_permits) {
-    if (status_) {
-      epoch_floor_ = std::max(epoch_floor_, status_->lease_epoch);
-    }
+  const auto stop = [&] {
+      // A delayed packet from before this stop must not restart the chassis.
+      permit_stamp_ = time;
+      if (!transmitting_) {
+        return;
+      }
+      tcflush(fd_, TCOFLUSH);
+      transmitting_ = false;
+      if (feedback.automatic_mode && !send(0, 0) && fd_ >= 0) {
+        // A temporarily blocked write must not cancel the pending stop.
+        transmitting_ = true;
+        command_deadline_ = {};
+      }
+    };
+  if (!feedback.healthy || !feedback.automatic_mode || feedback.emergency_stop) {
     was_permitted_ = false;
-  } else if (!was_permitted_) {
+    stop();
+    return;
+  }
+  if (!was_permitted_) {
     permit_stamp_ = time;
     was_permitted_ = true;
   }
-  const auto sample = command_ ? rclcpp::Time(command_->header.stamp).nanoseconds() : 0;
-  const auto velocity = command_ && command_->twist.linear.y == 0.0 ?
-    motion_limits_->apply(command_->twist.linear.x, command_->twist.angular.z) : std::nullopt;
-  const bool approved = board_permits && status_ && command_ &&
-    status_->stamp == command_->header.stamp && status_->state == Status::DRIVING &&
-    status_->source != 0 && status_->drive_healthy && status_->health_fresh &&
-    !status_->estop_active && !status_->estop_latched && status_->lease_epoch > epoch_floor_ &&
-    command_->header.frame_id == base_frame_ && sample > permit_stamp_ &&
-    sample <= time && time - sample < 100000000 &&
-    velocity.has_value();
-  if (!approved) {
-    // Paired topics may reach the executor on different polls. Wait for the pair
-    // while the last transmitted sample is still fresh and the grant still holds.
-    if (board_permits && transmitting_ && velocity && status_ && status_->state == Status::DRIVING &&
-      status_->source != 0 && status_->drive_healthy && status_->health_fresh &&
-      !status_->estop_active && !status_->estop_latched && status_->lease_epoch > epoch_floor_ &&
-      status_->stamp != command_->header.stamp && time >= sent_stamp_ && time - sent_stamp_ < 100000000)
-    {
-      return;
-    }
-    if (transmitting_) {
-      tcflush(fd_, TCOFLUSH);
-      if (feedback.automatic_mode && fd_ >= 0) {
-        send(0, 0);
-      }
-      transmitting_ = false;
-    }
+
+  // A paused ROS clock or repeated stamp must not extend a velocity sample.
+  const auto steady = Clock::now();
+  if (transmitting_ &&
+    (steady >= command_deadline_ || std::chrono::nanoseconds(time - sent_stamp_) >= command_timeout))
+  {
+    stop();
     return;
   }
-  if (sample > sent_stamp_) {
-    sent_stamp_ = sample;
-    transmitting_ = send(velocity->forward, velocity->yaw);
+  if (!pending.message) {
+    return;
   }
+  const auto & header = pending.message->header;
+  const auto & twist = pending.message->twist;
+  if (header.stamp.sec < 0 || header.stamp.nanosec >= 1000000000u) {
+    stop();
+    return;
+  }
+  const auto sample = rclcpp::Time(header.stamp).nanoseconds();
+  if (sample <= permit_stamp_ || sample <= sent_stamp_) {
+    return;
+  }
+  const auto age = std::chrono::nanoseconds(pending.ros_received - sample);
+  const auto velocity = motion_limits_->apply(twist.linear.x, twist.angular.z);
+  if (age < 0ns || age >= command_timeout || steady - pending.received >= command_timeout - age ||
+    sample > time || std::chrono::nanoseconds(time - sample) >= command_timeout ||
+    header.frame_id != base_frame_ || twist.linear.y != 0.0 || twist.linear.z != 0.0 ||
+    twist.angular.x != 0.0 || twist.angular.y != 0.0 || !velocity)
+  {
+    stop();
+    return;
+  }
+  // The arbiter owns authorization. Fresh zero commands use the same path as motion.
+  if (!send(velocity->forward, velocity->yaw)) {
+    stop();
+    return;
+  }
+  sent_stamp_ = sample;
+  command_deadline_ = pending.received + (command_timeout - age);
+  transmitting_ = true;
 }
 
 void Driver::remember(std::optional<Safety> & event, const Safety & feedback)
@@ -590,7 +602,13 @@ void Driver::serial_loop(std::stop_token stop)
   while (!stop.stop_requested() && rclcpp::ok()) {
     // A negative fd is ignored by poll, including during the reconnect backoff.
     pollfd port{fd_, POLLIN, 0};
-    const int result = ::poll(&port, 1, 5);
+    // Wake for the velocity deadline even when no new serial frame is due.
+    auto wait = 5ms;
+    if (transmitting_ && command_deadline_ != Clock::time_point{}) {
+      const auto left = std::chrono::ceil<std::chrono::milliseconds>(command_deadline_ - Clock::now());
+      wait = std::clamp(left, 0ms, wait);
+    }
+    const int result = ::poll(&port, 1, static_cast<int>(wait.count()));
     if (stop.stop_requested() || !rclcpp::ok()) {
       return;
     }
@@ -607,20 +625,16 @@ void Driver::serial_loop(std::stop_token stop)
 
 void Driver::serial_step(bool readable)
 {
+  PendingCommand pending;
   {
     std::lock_guard lock(exchange_mutex_);
-    if (inbox_.status) {
-      status_ = std::move(inbox_.status);
-    }
-    if (inbox_.command) {
-      command_ = std::move(inbox_.command);
-    }
+    pending = std::exchange(inbox_, {});
   }
   const auto time = Clock::now();
   const auto stamp = now();
   if (last_poll_stamp_ && stamp.nanoseconds() < last_poll_stamp_) {
     reset_samples();
-    status_.reset();
+    pending = {};
     sent_stamp_ = 0;
   }
   last_poll_stamp_ = stamp.nanoseconds();
@@ -653,7 +667,7 @@ void Driver::serial_step(bool readable)
     }
   }
   if (fd_ >= 0) {
-    update_command(feedback, stamp);
+    update_command(feedback, stamp, pending);
     if (fd_ < 0) {
       feedback = safety(time, stamp);
     }

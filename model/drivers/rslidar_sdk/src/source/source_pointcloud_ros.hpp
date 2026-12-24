@@ -416,6 +416,11 @@ inline sensor_msgs::msg::PointCloud2::UniquePtr toRosMsg(const LidarPointCloudMs
 
   ros_msg.header.stamp.sec = (uint32_t)floor(rs_msg.timestamp);
   ros_msg.header.stamp.nanosec = (uint32_t)round((rs_msg.timestamp - ros_msg.header.stamp.sec) * 1e9);
+  if (ros_msg.header.stamp.nanosec == 1000000000U)
+  {
+    ++ros_msg.header.stamp.sec;
+    ros_msg.header.stamp.nanosec = 0;
+  }
   ros_msg.header.frame_id = frame_id;
 
   return cloud;
@@ -438,6 +443,17 @@ sensor_msgs::msg::Imu toRosMsg(const std::shared_ptr<ImuData>& data, const std::
   imu_msg.orientation.w = 1.0;
   imu_msg.orientation_covariance[0] = -1.0;
   return imu_msg;
+}
+
+inline void convertAiryToSI(sensor_msgs::msg::Imu& msg)
+{
+  constexpr double g = 9.80665;
+  msg.header.frame_id = "airy_imu";
+  msg.linear_acceleration.x *= g;
+  msg.linear_acceleration.y *= g;
+  msg.linear_acceleration.z *= g;
+  if (msg.linear_acceleration_covariance[0] >= 0.0)
+    for (auto & value : msg.linear_acceleration_covariance) value *= g * g;
 }
 #endif
 class DestinationPointCloudRos : virtual public DestinationPointCloud
@@ -463,6 +479,7 @@ private:
   rclcpp::TimerBase::SharedPtr subscriber_check_;
 #ifdef ENABLE_IMU_DATA_PARSE
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_pub_;
+  bool imu_acceleration_si_{false};
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_raw_pub_;
   bool imu_kalman_enabled_ = false;
   ImuKalman imu_kalman_;
@@ -518,7 +535,7 @@ inline void DestinationPointCloudRos::init(const YAML::Node& config)
         if (pub && pub->get_subscription_count() > pub->get_intra_process_subscription_count())
         {
           RCLCPP_WARN_THROTTLE(logger, *clock, 10000,
-            "External subscriber on raw point cloud %s. Use /rslidar_points_filtered for diagnostics.",
+            "External subscriber on raw point cloud %s. Use /lidar/points_filtered for diagnostics.",
             pub->get_topic_name());
         }
       });
@@ -530,9 +547,12 @@ inline void DestinationPointCloudRos::init(const YAML::Node& config)
   yamlRead<std::string>(config["ros"], 
       "ros_send_imu_data_topic", ros_send_imu_data_topic, "rslidar_imu_data");
   imu_pub_ = node_ptr_->create_publisher<sensor_msgs::msg::Imu>(ros_send_imu_data_topic, 1000);
+  yamlRead<bool>(config["ros"], "imu_acceleration_si", imu_acceleration_si_, false);
+  if (imu_acceleration_si_ && config["driver"]["lidar_type"].as<std::string>() != "RSAIRY")
+    throw std::invalid_argument("IMU g conversion requires RSAIRY");
   std::string raw_topic;
   yamlRead<std::string>(config["ros"], "ros_send_imu_raw_topic", raw_topic, "rslidar_imu_data_raw");
-  imu_raw_pub_ = node_ptr_->create_publisher<sensor_msgs::msg::Imu>(raw_topic, rclcpp::SensorDataQoS());
+  if (!imu_acceleration_si_) imu_raw_pub_ = node_ptr_->create_publisher<sensor_msgs::msg::Imu>(raw_topic, rclcpp::SensorDataQoS());
   yamlRead<bool>(config["ros"], "imu_kalman_enabled", imu_kalman_enabled_, false);
   if (imu_kalman_enabled_)
   {
@@ -546,7 +566,8 @@ inline void DestinationPointCloudRos::init(const YAML::Node& config)
     imu_kalman_.configure(measurement_variance, process_variance_rate);
   }
   RCLCPP_INFO(node_ptr_->get_logger(), "Airy IMU six-axis Kalman: %s; raw topic=%s",
-              imu_kalman_enabled_ ? "enabled" : "disabled", raw_topic.c_str());
+              imu_kalman_enabled_ ? "enabled" : "disabled",
+              imu_acceleration_si_ ? ros_send_imu_data_topic.c_str() : raw_topic.c_str());
 
 #endif
 
@@ -565,7 +586,7 @@ inline void DestinationPointCloudRos::sendImuData(const std::shared_ptr<ImuData>
 {
 
   auto msg = toRosMsg(data, frame_id_);
-  imu_raw_pub_->publish(msg);
+  if (!imu_acceleration_si_) imu_raw_pub_->publish(msg);
   if (imu_kalman_enabled_)
   {
     const std::array<double, 6> measurement = {
@@ -586,6 +607,7 @@ inline void DestinationPointCloudRos::sendImuData(const std::shared_ptr<ImuData>
       msg.linear_acceleration_covariance[4 * i] = variance[i + 3];
     }
   }
+  if (imu_acceleration_si_) convertAiryToSI(msg);
   imu_pub_->publish(msg);
 }
 #endif

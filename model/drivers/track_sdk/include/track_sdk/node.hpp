@@ -18,7 +18,6 @@
 #include "track_sdk/battery.hpp"
 #include "track_sdk/motion_limits.hpp"
 #include "track_sdk/protocol.hpp"
-#include "zkxs_velocity_arbiter/msg/arbiter_status.hpp"
 #include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
 
 namespace track_sdk
@@ -31,7 +30,6 @@ public:
 
 private:
   using Safety = zkxs_velocity_arbiter::msg::DriveSafety;
-  using Status = zkxs_velocity_arbiter::msg::ArbiterStatus;
   using Twist = geometry_msgs::msg::TwistStamped;
 
   struct Sample
@@ -41,10 +39,11 @@ private:
     builtin_interfaces::msg::Time stamp{};
     bool continuous{};
   };
-  struct Inbox
+  struct PendingCommand
   {
-    Status::ConstSharedPtr status;
-    Twist::ConstSharedPtr command;
+    Twist::ConstSharedPtr message;
+    Clock::time_point received{};
+    int64_t ros_received{};
   };
   struct Output
   {
@@ -72,7 +71,8 @@ private:
   void process_motion(const Sample & sample, bool publish);
   Safety safety(Clock::time_point time, const rclcpp::Time & stamp) const;
   diagnostic_msgs::msg::DiagnosticArray diagnostics(const Safety & feedback);
-  void update_command(const Safety & feedback, const rclcpp::Time & stamp);
+  void update_command(
+    const Safety & feedback, const rclcpp::Time & stamp, const PendingCommand & pending);
   bool send(float forward, float yaw);
 
   std::string device_, odom_frame_, base_frame_, imu_frame_;
@@ -108,16 +108,14 @@ private:
   BatteryEstimate battery_{{}, {}};
   builtin_interfaces::msg::Time state_stamp_;
   bool transmitting_{}, was_permitted_{};
-  uint64_t epoch_floor_{};
+  Clock::time_point command_deadline_{};
   int64_t permit_stamp_{}, sent_stamp_{}, last_poll_stamp_{};
 
   std::optional<odom_all_model::DifferentialDrive> drive_;
 
-  Status::ConstSharedPtr status_;
-  Twist::ConstSharedPtr command_;
   // No ROS publication, file access or serial I/O under this mutex.
   std::mutex exchange_mutex_;
-  Inbox inbox_;
+  PendingCommand inbox_;
   Output output_;
   std::optional<Safety> last_normal_;
   Clock::time_point last_received_{};
@@ -125,7 +123,6 @@ private:
   // ROS executor only.
   std::optional<Clock::time_point> odometry_at_;
   odom_all_model::Pose2D pose_;
-  rclcpp::Subscription<Status>::SharedPtr status_sub_;
   rclcpp::Subscription<Twist>::SharedPtr command_sub_;
   rclcpp::Publisher<Safety>::SharedPtr safety_pub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odometry_pub_;

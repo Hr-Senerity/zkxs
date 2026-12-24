@@ -99,11 +99,9 @@ public:
     rcl_interfaces::msg::ParameterDescriptor startup_only;
     startup_only.read_only = true;
     const auto input = declare_parameter<std::string>(
-      "topics.input_imu", "/rslidar_imu_data", startup_only);
+      "topics.input_imu", "/lidar/imu_raw", startup_only);
     const auto output = declare_parameter<std::string>(
-      "topics.output_imu", "/rslidar_imu_data_corrected", startup_only);
-    const auto legacy_output = buffered_ ? declare_parameter<std::string>(
-      "topics.legacy_output_imu", "", startup_only) : "";
+      "topics.output_imu", "/lidar/imu", startup_only);
     output_frame_ = declare_parameter<std::string>("frames.output_imu", "rslidar", startup_only);
     drop_non_increasing_ = declare_parameter(
       "timestamp_checks.drop_non_increasing", false, startup_only);
@@ -133,13 +131,10 @@ public:
       input_qos.keep_last(100);
     }
     publisher_ = create_publisher<Imu>(output, qos);
-    if (!legacy_output.empty() && legacy_output != output) {
-      legacy_publisher_ = create_publisher<Imu>(legacy_output, qos);
-    }
     // The standard parameter services and this subscription use the default callback group.
     subscription_ = create_subscription<Imu>(
       input, input_qos, [this](Imu::UniquePtr message) { on_imu(std::move(message)); });
-    RCLCPP_INFO(get_logger(), "Airy IMU: %s -> %s", input.c_str(), output.c_str());
+    RCLCPP_INFO(get_logger(), "LiDAR IMU: %s -> %s", input.c_str(), output.c_str());
   }
 
 private:
@@ -205,13 +200,9 @@ private:
       message->angular_velocity.z = angular[2] - calibration.bias[2];
     }
 
-    auto legacy_message = legacy_publisher_ ? std::make_unique<Imu>(*message) : nullptr;
     const auto output_stamp = message->header.stamp;
     publisher_->publish(std::move(message));
     pulse_.sent(output_stamp);
-    if (legacy_message) {
-      legacy_publisher_->publish(std::move(legacy_message));
-    }
   }
 
   const bool buffered_;
@@ -224,7 +215,6 @@ private:
   PostSetParametersCallbackHandle::SharedPtr commit_parameters_;
   OutputPulse pulse_{*this};
   rclcpp::Publisher<Imu>::SharedPtr publisher_;
-  rclcpp::Publisher<Imu>::SharedPtr legacy_publisher_;
   rclcpp::Subscription<Imu>::SharedPtr subscription_;
 };
 

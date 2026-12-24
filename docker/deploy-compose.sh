@@ -7,43 +7,23 @@ compose_cli() {
     docker compose --project-directory "$root" "${files[@]}" "$@"
 }
 
-# Device numbers and render group vary by host. Resolve at each Compose
-# invocation, including --check, without creating host files or device nodes.
-camera_overlay() {
-    python3 - <<'PY'
-import json
-import os
-import stat
-from pathlib import Path
-
-core = {}
-rules = []
-for name in ("nvmap", "host1x-fence", "dri/renderD128", "nvgpu/igpu0/ctrl", "v4l2-nvenc"):
-    try:
-        info = (Path("/dev") / name).lstat()
-    except FileNotFoundError:
-        continue
-    if not stat.S_ISCHR(info.st_mode):
-        continue
-    rules.append(f"c {os.major(info.st_rdev)}:{os.minor(info.st_rdev)} rw")
-    if name == "dri/renderD128" and info.st_gid:
-        core["group_add"] = [str(info.st_gid)]
-if rules:
-    core["device_cgroup_rules"] = rules
-include = "/usr/src/jetson_multimedia_api/include"
-libs = "/usr/lib/aarch64-linux-gnu/nvidia"
-plugins = "/usr/lib/aarch64-linux-gnu/libv4l/plugins/nv"
-for source, target in ((include, include), (libs, libs), (plugins, plugins), (libs, "/opt/zkxs-jetson")):
-    if Path(source).is_dir():
-        core.setdefault("volumes", []).append(dict(type="bind", source=source,
-            target=target, read_only=True, bind=dict(create_host_path=False)))
-print(json.dumps({"services": {"robot_core": core}}))
-PY
+compose_base() {
+    compose_cli -f "$root/docker/robot_core/compose.yaml" -f "$root/docker/vision/compose.yaml" \
+        -f "$root/docker/compose.deploy.yaml" "${dds_overrides[@]}" "$@"
 }
+
+# The existing standalone Core command pipes this fragment into Compose.
+# Resolve its actual dev model; do not add Vision to a single-role project.
+camera_overlay() (
+    root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+    docker compose --project-directory "$root" --env-file "$root/docker/zkxs.env" \
+        -f "$root/docker/robot_core/compose.yaml" -f "$root/docker/robot_core/compose.dev.yaml" \
+        config --format json | python3 -B "$root/scripts/compute_backend.py" dev-overlay
+)
 
 prepare_camera_directory() {
     local user
-    user=$(compose config --format json | python3 -c '
+    user=$(python3 -c '
 import json, sys
 roles = json.load(sys.stdin)["services"]
 user = roles["robot_core"]["user"]
@@ -54,11 +34,19 @@ print(user)')
     install -d -m 0700 -o "${user%:*}" -g "${user#*:}" /run/zkxs-camera
 }
 
+deployment_overlay() {
+    compose_base config --format json | python3 -B "$root/scripts/compute_backend.py" overlay
+}
+
 compose() {
+    # STOP must work with incomplete installs, including an old hardware table.
+    if [[ ${1:-} == stop ]]; then
+        compose_base "$@"
+        return
+    fi
     local overlay
-    overlay=$(camera_overlay) || return 1
-    compose_cli -f "$root/docker/robot_core/compose.yaml" -f "$root/docker/vision/compose.yaml" \
-        -f "$root/docker/compose.deploy.yaml" "${dds_overrides[@]}" -f - "$@" <<<"$overlay"
+    overlay=$(deployment_overlay) || return 1
+    compose_base -f - "$@" <<<"$overlay"
 }
 
 select_dds_mode() {

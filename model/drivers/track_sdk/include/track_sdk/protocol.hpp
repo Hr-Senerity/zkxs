@@ -16,9 +16,9 @@ constexpr std::size_t header_size = 4;  // SOF, version, type
 constexpr std::size_t crc_size = 2;
 constexpr std::size_t state_payload_size = 34;
 constexpr std::size_t state_size = header_size + state_payload_size + crc_size;
-constexpr std::size_t command_size = header_size + 8 + crc_size;
+constexpr std::size_t command_size = header_size + 12 + crc_size;
 constexpr std::size_t heartbeat_size = header_size + 8 + crc_size;
-constexpr uint8_t command_type = 0x21;
+constexpr uint8_t command_type = 0x24;  // V2 three-axis CMD, distinct from retired 0x21
 constexpr uint8_t state_type = 0x22;
 constexpr uint8_t heartbeat_type = 0x23;
 
@@ -41,7 +41,7 @@ struct State
 uint16_t crc(std::span<const uint8_t> bytes);
 State decode_state(const Frame & frame);
 uint64_t generation(const Frame & frame);
-std::array<uint8_t, command_size> command(float velocity, float yaw);
+std::array<uint8_t, command_size> command(float vx, float vy, float wz);
 
 struct ParseRejects
 {

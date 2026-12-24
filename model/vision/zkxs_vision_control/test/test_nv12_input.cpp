@@ -1,5 +1,6 @@
 // Isolated input comparison. No camera subscriptions, velocity or task endpoints.
 #include "zkxs_vision_control/tracker.hpp"
+#include "zkxs_vision_control/nv12_luma.hpp"
 #include "zkxs_nv12_frame/cpu.hpp"
 #include "zkxs_nv12_frame/descriptor.hpp"
 
@@ -20,6 +21,40 @@ namespace
 {
 namespace nv = zkxs_nv12_frame;
 using namespace std::chrono_literals;
+
+TEST(Nv12Input, FailedSyncOrReturnNeverCallsDetector)
+{
+  struct View {
+    bool ok;
+    bool finished{};
+    uint8_t bytes[4]{};
+    const uint8_t * y() const {return bytes;}
+    bool finish() {finished = true; return ok;}
+  };
+  struct Owner {
+    View & view;
+    nv::Format format() const {return {"camera", "optical", 2, 2, 0, 4, 2, 2};}
+    bool released{}, disconnected{};
+    bool release(const nv::Frame &) {
+      EXPECT_TRUE(view.finished);
+      released = true;
+      return false;
+    }
+    void disconnect() {disconnected = true;}
+  };
+  cv::Mat buffer(2, 2, CV_8UC1);
+  for (bool sync_ok : {false, true}) {
+    View view{sync_ok};
+    Owner owner{view};
+    bool called = false;
+    EXPECT_FALSE(consume_luma(buffer, view, owner, nv::Frame{1, 1, 1, 0},
+      [&](const cv::Mat &) {called = true;}));
+    EXPECT_TRUE(view.finished);
+    EXPECT_EQ(owner.released, sync_ok);
+    EXPECT_TRUE(owner.disconnected);
+    EXPECT_FALSE(called);
+  }
+}
 
 TEST(Nv12Input, SameFrameLumaDepthAndChroma)
 {
@@ -46,6 +81,8 @@ TEST(Nv12Input, SameFrameLumaDepthAndChroma)
     Detector detector;
     const Camera camera{{420, 0, 320, 0, 420, 240, 0, 0, 1}, {}, {640, 480}};
     const Mount mount{{0, 0, 1, -1, 0, 0, 0, -1, 0}, {0.04, 0, 0.35}};
+    cv::Mat buffer;
+    const uint8_t * first_buffer = nullptr;
     uint64_t seq = 0;
     for (auto feature : {Feature::april_tag, Feature::qr}) {
       cv::Mat reference(480, 640, CV_8UC1, cv::Scalar(255));
@@ -84,6 +121,9 @@ TEST(Nv12Input, SameFrameLumaDepthAndChroma)
       auto invalid = descriptor;
       invalid.uv_pitch++;
       EXPECT_FALSE(nv::claim_frame(reader, invalid));
+      buffer.create(camera.size, CV_8UC1);
+      if (!first_buffer) {first_buffer = buffer.data;}
+      EXPECT_EQ(first_buffer, buffer.data);
       auto grant = nv::claim_frame(reader, descriptor);
       ASSERT_EQ(grant, published);
       nv::CpuView cpu(reader.fd(grant->slot), reader.format(), nv::Backend::test_memfd);
@@ -92,7 +132,27 @@ TEST(Nv12Input, SameFrameLumaDepthAndChroma)
       cv::Mat bgr;
       cv::cvtColorTwoPlane(mono, chroma, bgr, cv::COLOR_YUV2BGR_NV12);
       EXPECT_LT(cv::norm(bgr.at<cv::Vec3b>(0, 0), cv::Vec3b(0, 0, 255)), 4);
-      auto actual = detector.detect(feature, mono);
+      const cv::Mat snapshot = y.clone();
+      std::vector<Detection> actual;
+      const auto detect = [&](const cv::Mat & private_y) {
+          EXPECT_EQ(cpu.y(), nullptr);
+          EXPECT_FALSE(reader.holds(*grant));
+          ASSERT_TRUE(private_y.isContinuous());
+          EXPECT_EQ(private_y.step[0], format.width);
+          EXPECT_EQ(private_y.data, first_buffer);
+          // The only slot must be writable before detection, even if detection stalls.
+          std::optional<uint32_t> reused;
+          for (int retry = 0; retry < 200 && !reused; ++retry) {
+            reused = producer.reserve();
+            if (!reused) {std::this_thread::sleep_for(1ms);}
+          }
+          ASSERT_EQ(reused, slot);
+          y.setTo(0);
+          producer.cancel(*reused);
+          EXPECT_EQ(cv::norm(private_y, snapshot, cv::NORM_INF), 0);
+          actual = detector.detect(feature, private_y);
+        };
+      ASSERT_TRUE(consume_luma(buffer, cpu, reader, *grant, detect));
       ASSERT_EQ(actual.size(), 1u);
       EXPECT_TRUE(actual[0].identity == expected[0].identity);
       for (size_t i = 0; i < 4; ++i) {
@@ -104,8 +164,7 @@ TEST(Nv12Input, SameFrameLumaDepthAndChroma)
       ASSERT_NE(estimate.source, GeometrySource::invalid);
       EXPECT_NEAR(estimate.center[2], .525, .015);
       EXPECT_EQ(estimate.stamp_ns, published.stamp_ns);
-      EXPECT_TRUE(cpu.finish());
-      EXPECT_TRUE(reader.release(*grant));
+      EXPECT_EQ(producer.stats().in_flight, 0u);
       EXPECT_FALSE(nv::claim_frame(reader, descriptor));
     }
   }

@@ -70,28 +70,39 @@ bool bundle(const fs::path & path)
 }
 
 template<class Service>
-auto request_response(rclcpp::Client<Service> & service,
-  std::shared_ptr<typename Service::Request> value, std::stop_token stop)
+auto request_response(std::mutex & mutex, rclcpp::Client<Service> & service,
+  std::shared_ptr<typename Service::Request> value, std::stop_token stop,
+  std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 35s,
+  const char * timeout = "UPSTREAM_TIMEOUT")
 {
+  using Clock = std::chrono::steady_clock;
   if (!service.service_is_ready()) {
     throw std::runtime_error("UPSTREAM_UNAVAILABLE");
   }
-  auto future = service.async_send_request(value);
-  const auto deadline = std::chrono::steady_clock::now() + 35s;
+  if (Clock::now() >= deadline) {throw std::runtime_error(timeout);}
+  // Serialize only submission with business invalidation, never wait under this lock.
+  auto future = [&] {
+      std::lock_guard lock(mutex);
+      if (stop.stop_requested()) {throw std::runtime_error("INTERRUPTED");}
+      if (Clock::now() >= deadline) {throw std::runtime_error(timeout);}
+      return service.async_send_request(value);
+    }();
   while (!stop.stop_requested() && rclcpp::ok() && std::chrono::steady_clock::now() < deadline) {
-    if (future.wait_for(100ms) == std::future_status::ready) {
+    if (future.wait_until(std::min(deadline, Clock::now() + 100ms)) == std::future_status::ready) {
+      if (stop.stop_requested() || Clock::now() >= deadline) {break;}
       return future.get();
     }
   }
   service.remove_pending_request(future);
-  throw std::runtime_error("UPSTREAM_TIMEOUT");
+  if (stop.stop_requested()) {throw std::runtime_error("INTERRUPTED");}
+  throw std::runtime_error(timeout);
 }
 
 template<class Service>
-bool request(rclcpp::Client<Service> & service,
+bool request(std::mutex & mutex, rclcpp::Client<Service> & service,
   std::shared_ptr<typename Service::Request> value, std::stop_token stop)
 {
-  return request_response(service, value, stop)->success;
+  return request_response(mutex, service, value, stop)->success;
 }
 
 }
@@ -216,7 +227,8 @@ struct MapCoordinator::Impl
 
   bool safely_stopped_locked() const
   {
-    if (!drive || !arbiter || !drive->healthy || drive->emergency_stop ||
+    if (!drive || !arbiter || !drive->board_feedback || !drive->board_online ||
+      !drive->state_fresh || !drive->standstill_valid || !drive->healthy || drive->emergency_stop ||
       !arbiter->health_fresh || arbiter->estop_latched || !arbiter->standstill_confirmed ||
       !drive->standstill || arbiter->state != Arbiter::LOCKED ||
       arbiter->source != zkxs_velocity_arbiter::msg::SpeedAuthorization::NONE)
@@ -249,7 +261,7 @@ struct MapCoordinator::Impl
   {
     auto value = std::make_shared<Mode::Request>();
     value->parameters = "'mola::LidarOdometry:lidar_odom':\n" + std::move(settings);
-    if (!request(*mode, value, stop)) {
+    if (!request(mutex, *mode, value, stop)) {
       throw std::runtime_error("MOLA_MODE_REFUSED");
     }
   }
@@ -260,51 +272,62 @@ struct MapCoordinator::Impl
            new_grid->service_is_ready() && pause_grid->service_is_ready() && load->service_is_ready();
   }
 
-  YAML::Node mode_values(std::stop_token stop)
+  // One deadline per confirmation, including every read and the final poll delay.
+  template<class Predicate>
+  void confirm_parameters(std::stop_token stop, Predicate matches)
   {
-    const auto options = request_response(*mode_get, std::make_shared<ModeGet::Request>(), stop);
-    return YAML::Load(options->parameters)[lo_module];
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + 35s;
+    while (Clock::now() < deadline) {
+      if (stop.stop_requested() || !rclcpp::ok()) {throw std::runtime_error("INTERRUPTED");}
+      const auto options = request_response(mutex, *mode_get, std::make_shared<ModeGet::Request>(),
+        stop, deadline, "MAP_MODE_TIMEOUT");
+      if (matches(YAML::Load(options->parameters)[lo_module]) && Clock::now() < deadline) {
+        return;
+      }
+      std::this_thread::sleep_until(std::min(deadline, Clock::now() + 70ms));
+    }
+    throw std::runtime_error("MAP_MODE_TIMEOUT");
   }
 
   void confirm_mode(std::stop_token stop, bool active, bool mapping, bool simplemap)
   {
-    wait(stop, 5s, [this, stop, active, mapping, simplemap] {
-        const auto values = mode_values(stop);
+    confirm_parameters(stop, [active, mapping, simplemap](const YAML::Node & values) {
         return values.IsMap() && values["active"].as<bool>(!active) == active &&
                values["mapping_enabled"].as<bool>(!mapping) == mapping &&
                values["generate_simplemap"].as<bool>(!simplemap) == simplemap;
-      }, "MAP_MODE_TIMEOUT");
+      });
   }
 
   void change_session(std::stop_token stop, const msg::MapJob & work)
   {
-    stage("PAUSING_LOCALIZATION");
+    stage(stop, "PAUSING_LOCALIZATION");
     configure(stop, "  active: false\n  mapping_enabled: false\n  generate_simplemap: false\n");
     confirm_mode(stop, false, false, false);
     if (work.requested_mode == "disabled") {
-      if (!request(*pause_grid, std::make_shared<Trigger::Request>(), stop)) {
+      if (!request(mutex, *pause_grid, std::make_shared<Trigger::Request>(), stop)) {
         throw std::runtime_error("GRID_PAUSE_FAILED");
       }
       return;
     }
-    stage("RESETTING_SESSION");
+    stage(stop, "RESETTING_SESSION");
     configure(stop, "  active: false\n  reset_state: true\n");
     // MOLA acknowledges the parameter write before its worker performs reset().
     // Only initialize() republishes reset_state=false, after restoring startup flags.
-    wait(stop, 8s, [this, stop] {
-        const auto values = mode_values(stop);
+    confirm_parameters(stop, [](const YAML::Node & values) {
         return values.IsMap() && !values["reset_state"].as<bool>(true);
-      }, "MAP_MODE_TIMEOUT");
+      });
     const bool mapping = work.requested_mode == "mapping";
     configure(stop, mapping ? "  active: false\n  mapping_enabled: true\n  generate_simplemap: true\n" :
       "  active: false\n  mapping_enabled: true\n  generate_simplemap: false\n");
     confirm_mode(stop, false, true, mapping);
     const auto reset_started = ros.now().nanoseconds();
-    if (!request(*new_grid, std::make_shared<Trigger::Request>(), stop)) {
+    if (!request(mutex, *new_grid, std::make_shared<Trigger::Request>(), stop)) {
       throw std::runtime_error("GRID_RESET_FAILED");
     }
     {
       std::lock_guard lock(mutex);
+      check_job_locked(stop);
       binding.kind = Binding::LOCALIZATION_SESSION;
       binding.localization_session_id = work.job_id;
       pose_after = map_after = ros.now().nanoseconds();
@@ -315,16 +338,22 @@ struct MapCoordinator::Impl
     }
     configure(stop, "  active: true\n");
     confirm_mode(stop, true, true, mapping);
-    stage("WAITING_FOR_LOCALIZATION");
+    stage(stop, "WAITING_FOR_LOCALIZATION");
     wait(stop, 30s, [this] {
         std::lock_guard lock(mutex);
         return usable_grid_locked() && readiness_locked(true).localization_ready;
       }, "MAP_MODE_TIMEOUT");
   }
 
-  void stage(std::string_view value)
+  void check_job_locked(std::stop_token stop) const
+  {
+    if (stop.stop_requested() || !business_available) {throw std::runtime_error("INTERRUPTED");}
+  }
+
+  void stage(std::stop_token stop, std::string_view value)
   {
     std::lock_guard lock(mutex);
+    check_job_locked(stop);
     status.stage = std::string(value);
   }
 
@@ -427,7 +456,7 @@ struct MapCoordinator::Impl
       if (type == "localization_mode") {
         change_session(stop, work);
       } else if (type == "initial_pose") {
-        stage("PUBLISHING_INITIAL_POSE");
+        stage(stop, "PUBLISHING_INITIAL_POSE");
         wait(stop, 5s, [this] {return initial->get_subscription_count() != 0;},
           "INITIAL_POSE_SUBSCRIBER_UNAVAILABLE");
         configure(stop, "  active: false\n  mapping_enabled: false\n");
@@ -446,18 +475,20 @@ struct MapCoordinator::Impl
         covariance[35] = .12;
         {
           std::lock_guard lock(mutex);
+          check_job_locked(stop);
           pose_after = ns(pose.header.stamp);
           samples.clear();
+          initial->publish(pose);
         }
-        initial->publish(pose);
         // Let the Bridge enqueue the Topic callback before resuming scan processing.
         std::this_thread::sleep_for(150ms);
         configure(stop, "  active: true\n");
         {
           std::lock_guard lock(mutex);
+          check_job_locked(stop);
           localized = true;
         }
-        stage("WAITING_FOR_LOCALIZATION");
+        stage(stop, "WAITING_FOR_LOCALIZATION");
         wait(stop, 30s, [this] {
             std::lock_guard lock(mutex);
             return readiness_locked(true).localization_ready;
@@ -471,7 +502,7 @@ struct MapCoordinator::Impl
           }
           restore = localized || live_session_locked();
         }
-        stage(type == "map_load" ? "LOADING_PAIR" : "SAVING_PAIR");
+        stage(stop, type == "map_load" ? "LOADING_PAIR" : "SAVING_PAIR");
         configure(stop, "  active: false\n");
         const auto started = ros.now().nanoseconds();
         auto value = std::make_shared<Version::Request>();
@@ -479,17 +510,18 @@ struct MapCoordinator::Impl
         value->version = work.version;
         if (type == "map_load") {
           configure(stop, "  mapping_enabled: false\n  generate_simplemap: false\n");
-          const auto loaded = request_response(*load, value, stop);
+          const auto loaded = request_response(mutex, *load, value, stop);
           if (!loaded->success) {
             throw std::runtime_error("MAP_LOAD_FAILED");
           }
-          stage("WAITING_FOR_GRID");
+          stage(stop, "WAITING_FOR_GRID");
           const auto activation_stamp = loaded->map_load_stamp_ns;
           wait(stop, 7s, [this, started, activation_stamp] {
               std::lock_guard lock(mutex);
               return grid && activation_stamp >= started && ns(grid->info.map_load_time) == activation_stamp;
             }, "GRID_UNCONFIRMED");
           std::lock_guard lock(mutex);
+          check_job_locked(stop);
           binding.kind = Binding::SAVED_MAP;
           binding.map_id = value->map_id;
           binding.version = value->version;
@@ -500,7 +532,7 @@ struct MapCoordinator::Impl
         } else {
           bool saved = false;
           try {
-            saved = request(*save, value, stop);
+            saved = request(mutex, *save, value, stop);
           } catch (...) {
             if (restore && !stop.stop_requested()) {
               configure(stop, "  active: true\n");
@@ -531,6 +563,14 @@ struct MapCoordinator::Impl
       }
     }
     std::lock_guard lock(mutex);
+    // A restored business group is a new session. Never mutate its binding or mode.
+    if (stop.stop_requested() || !business_available) {
+      status.binding = Binding{};
+      status.status = "FAILED";
+      status.error_code = mode_job ? "MAP_MODE_FAILED" : "INTERRUPTED";
+      running = false;
+      return;
+    }
     if (outcome == "FAILED" && type != "map_save") {
       localized = false;
       if (mode_job) {
@@ -642,6 +682,10 @@ void MapCoordinator::set_business_available(bool available)
   if (impl_->business_available == available) {
     return;
   }
+  if (!available && impl_->running) {
+    // The worker checks this token even if services recover before a late reply.
+    impl_->worker.request_stop();
+  }
   impl_->business_available = available;
   impl_->localized = false;
   impl_->session_closed = true;
@@ -661,6 +705,7 @@ void MapCoordinator::set_business_available(bool available)
 
 std::string MapCoordinator::begin(const msg::MapJob & job)
 {
+  std::uint64_t admitted_epoch{};
   const bool mode_job = job.type == "localization_mode";
   const bool load_job = job.type == "map_load" || (mode_job && job.requested_mode == "saved_map");
   {
@@ -671,6 +716,7 @@ std::string MapCoordinator::begin(const msg::MapJob & job)
     if (impl_->running) {
       return "TASK_BUSY";
     }
+    admitted_epoch = impl_->binding.coordinate_epoch;
     if (job.job_id.size() != 36) {
       return "INVALID_ARGUMENT";
     }
@@ -724,6 +770,9 @@ std::string MapCoordinator::begin(const msg::MapJob & job)
   }
   {
     std::lock_guard lock(impl_->mutex);
+    if (!impl_->business_available || admitted_epoch != impl_->binding.coordinate_epoch) {
+      return "NOT_READY";
+    }
     if (job.type != "map_save") {
       impl_->localized = false;
       ++impl_->binding.coordinate_epoch;
@@ -746,9 +795,9 @@ std::string MapCoordinator::begin(const msg::MapJob & job)
     impl_->status.status = "ACCEPTED";
     impl_->status.stage = "QUEUED";
     impl_->status.error_code.clear();
+    impl_->worker = std::jthread([this, job](std::stop_token stop) {impl_->run(stop, job);});
     impl_->running = true;
   }
-  impl_->worker = std::jthread([this, job](std::stop_token stop) {impl_->run(stop, job);});
   return {};
 }
 

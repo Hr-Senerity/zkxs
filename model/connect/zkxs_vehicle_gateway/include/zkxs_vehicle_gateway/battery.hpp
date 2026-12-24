@@ -6,21 +6,23 @@
 #include <cstdint>
 #include <optional>
 
-#include <diagnostic_msgs/msg/diagnostic_status.hpp>
+#include "zkxs_vehicle_gateway/diagnostic_source.hpp"
 
 namespace zkxs_vehicle_gateway
 {
-// The SDK supplies SOC in percent on its 1 Hz serial diagnostic. Voltage is independent.
+// The selected SDK supplies SOC in percent on its feedback diagnostic. Voltage is independent.
 class BatteryReading
 {
 public:
   using Clock = std::chrono::steady_clock;
   using Status = diagnostic_msgs::msg::DiagnosticStatus;
 
+  explicit BatteryReading(const DiagnosticSource & source) : source_(source) {}
+
   void update(const Status & status, std::int64_t stamp_ns, std::int64_t now_ns,
     Clock::time_point received)
   {
-    if (status.name != "track_sdk/serial" || status.hardware_id != "STM32") {
+    if (!source_.matches(status)) {
       return;
     }
     if (stamp_ns <= 0 || stamp_ns > now_ns) {
@@ -66,6 +68,7 @@ public:
 
 private:
   static constexpr auto lifetime = std::chrono::seconds(2);
+  const DiagnosticSource source_;
   std::int64_t stamp_ns_{};
   Clock::time_point received_{};
   std::optional<double> percent_;

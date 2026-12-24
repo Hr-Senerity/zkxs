@@ -1,84 +1,51 @@
 planner_server:
   ros__parameters:
     expected_planner_frequency: 2.0
-    planner_plugins: [GridBased]
+    planner_plugins: [GridBased, ReverseExit, SingleExit]
     GridBased:
       plugin: zkxs_cost_aware_smac::CostAwareSmacLattice
       tolerance: 0.10
       allow_unknown: true
-      # Two searches (including clearance passes) and a 0.65 s wait must
+      # Two searches (including clearance passes) and a 0.30 s wait must
       # leave time for a guarded recovery before the first-command timeout.
       max_planning_time: 1.35
       terminal_checking_interval: 256
       lattice_filepath: "$(find-pkg-share nav2_smac_planner)/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
       allow_reverse_expansion: false
+      # Prefer a wider corridor when one is available; retain the narrow-route fallback.
+      cost_penalty: 2.4
       lookup_table_size: 5.0
       smooth_path: false
 
-controller_server:
-  ros__parameters:
-    controller_frequency: 15.0
-    # Publish zero speed while waiting briefly for a legal control trajectory.
-    failure_tolerance: 1.30
-    odom_topic: /odom
-    enable_stamped_cmd_vel: true
-    controller_plugins: [FollowPath]
-    progress_checker_plugins: [progress_checker]
-    goal_checker_plugins: [goal_checker]
-    progress_checker:
-      plugin: zkxs_dwb_hot::HotProgressChecker
-      required_movement_radius: 0.10
-      required_movement_angle: 0.5
-      movement_time_allowance: 25.0
-    goal_checker:
-      plugin: zkxs_dwb_hot::HotGoalChecker
-      xy_goal_tolerance: 0.15
-      yaw_goal_tolerance: 0.20
-    FollowPath:
-      plugin: zkxs_dwb_hot::HotDwbLocalPlanner
-      obstacle_resume_scan_topic: /rslidar_points_filtered
-      trajectory_generator_name: zkxs_dwb_hot::TranslationFirstTrajectoryGenerator
-      min_vel_x: 0.0
-      max_vel_x: 0.50
-      min_vel_y: 0.0
-      max_vel_y: 0.0
-      max_vel_theta: 2.0
-      max_vel_theta_moving: 1.0
-      min_speed_xy: 0.0
-      max_speed_xy: 0.50
-      min_speed_theta: 0.0
-      acc_lim_x: 0.50
-      acc_lim_y: 0.0
-      acc_lim_theta: 1.60
-      decel_lim_x: -0.50
-      decel_lim_y: 0.0
-      decel_lim_theta: -1.60
-      vx_samples: 20
-      vy_samples: 1
-      vtheta_samples: 59
-      sim_time: 1.7
-      linear_granularity: 0.05
-      angular_granularity: 0.025
-      prune_distance: 1.0
-      forward_prune_distance: 1.0
-      transform_tolerance: 0.2
-      xy_goal_tolerance: 0.15
-      trans_stopped_velocity: 0.05
-      short_circuit_trajectory_evaluation: true
-      critics: [RotateToGoal, Oscillation, BaseObstacle, PathDist, GoalDist, PathAlign, GoalAlign, ObstacleFootprint]
-      BaseObstacle.scale: 0.02
-      # BaseObstacle checks the trajectory center. Reject a collision at the
-      # edge of the rectangular track footprint before the vehicle gets there.
-      ObstacleFootprint.scale: 0.02
-      PathAlign.scale: 6.0
-      PathAlign.forward_point_distance: 0.1
-      GoalAlign.scale: 8.0
-      GoalAlign.forward_point_distance: 0.1
-      PathDist.scale: 6.0
-      GoalDist.scale: 20.0
-      RotateToGoal.scale: 24.0
-      RotateToGoal.slowing_factor: 5.0
-      RotateToGoal.lookahead_time: -1.0
+    # Only the dedicated BT branch consumes this reverse-first candidate.
+    ReverseExit:
+      plugin: zkxs_cost_aware_smac::ReverseExit
+      tolerance: 0.10
+      allow_unknown: true
+      # Budget the extra search inside the existing navigation watchdogs.
+      max_planning_time: 0.35
+      terminal_checking_interval: 256
+      lattice_filepath: "$(find-pkg-share nav2_smac_planner)/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
+      allow_reverse_expansion: false
+      # Prefer a wider corridor when one is available; retain the narrow-route fallback.
+      cost_penalty: 2.4
+      lookup_table_size: 5.0
+      smooth_path: false
+
+    # Only for the guarded single-goal recovery tree.
+    SingleExit:
+      plugin: zkxs_cost_aware_smac::SingleExit
+      tolerance: 0.10
+      allow_unknown: true
+      # Budget the extra search inside the existing navigation watchdogs.
+      max_planning_time: 0.22
+      terminal_checking_interval: 256
+      lattice_filepath: "$(find-pkg-share nav2_smac_planner)/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
+      allow_reverse_expansion: false
+      # Prefer a wider corridor when one is available; retain the narrow-route fallback.
+      cost_penalty: 2.4
+      lookup_table_size: 5.0
+      smooth_path: false
 
 local_costmap:
   local_costmap:
@@ -89,8 +56,9 @@ local_costmap:
       width: 5
       height: 5
       resolution: 0.05
-      footprint: "[[0.270,0.185],[0.270,-0.185],[-0.270,-0.185],[-0.270,0.185]]"
-      footprint_padding: 0.050
+      # Track envelope relative to base_link, shared by both costmaps and motion guards.
+      footprint: &track_footprint "[[0.270,0.185],[0.270,-0.185],[-0.270,-0.185],[-0.270,0.185]]"
+      footprint_padding: &track_padding 0.050
       update_frequency: 5.0
       publish_frequency: 2.0
       # Gateway readiness needs stamped publications even when a stationary grid is unchanged.
@@ -98,52 +66,10 @@ local_costmap:
       plugins: [obstacle_layer, inflation_layer]
       obstacle_layer:
         plugin: nav2_costmap_2d::ObstacleLayer
-        observation_sources: airy
-        airy:
-          # Use the self-filtered Airy scan before the localization pipeline.
-          topic: /rslidar_points_filtered
-          sensor_frame: rslidar
-          data_type: PointCloud2
-          expected_update_rate: 0.45
-          marking: true
-          clearing: true
-          obstacle_max_range: 6.0
-          raytrace_max_range: 8.0
-          min_obstacle_height: 0.05
-          max_obstacle_height: 0.50
-      inflation_layer:
-        plugin: nav2_costmap_2d::InflationLayer
-        inflation_radius: 0.25
-        cost_scaling_factor: 3.0
-
-global_costmap:
-  global_costmap:
-    ros__parameters:
-      global_frame: map
-      robot_base_frame: base_link
-      # 固定规划栅格分辨率，兼容 10 cm 的旧地图和 5 cm 的差速原语。
-      rolling_window: true
-      width: 20
-      height: 20
-      resolution: 0.05
-      track_unknown_space: true
-      footprint: "[[0.270,0.185],[0.270,-0.185],[-0.270,-0.185],[-0.270,0.185]]"
-      footprint_padding: 0.050
-      update_frequency: 4.0
-      publish_frequency: 1.0
-      always_send_full_costmap: true
-      plugins: [static_layer, obstacle_layer, inflation_layer]
-      static_layer:
-        plugin: nav2_costmap_2d::StaticLayer
-        map_topic: /map
-        map_subscribe_transient_local: true
-      obstacle_layer:
-        plugin: nav2_costmap_2d::ObstacleLayer
-        # 实时障碍覆盖已观测的未知格，静态占据格仍保留。
-        combination_method: 1
-        observation_sources: airy
-        airy:
-          topic: /lidar_odometry/deskewed_scan_points
+        observation_sources: lidar
+        lidar:
+          # Use the self-filtered LiDAR scan before the localization pipeline.
+          topic: /lidar/points_filtered
           sensor_frame: rslidar
           data_type: PointCloud2
           expected_update_rate: 0.45
@@ -158,8 +84,179 @@ global_costmap:
         inflation_radius: 0.50
         cost_scaling_factor: 3.0
 
+controller_server:
+  ros__parameters:
+    guard_footprint: *track_footprint
+    guard_padding: *track_padding
+    controller_frequency: 15.0
+    # Publish zero speed while waiting briefly for a legal control trajectory.
+    # Let a fresh scan and the 600 ms stopped confirmation finish before recovery.
+    failure_tolerance: 1.80
+    odom_topic: /odom
+    enable_stamped_cmd_vel: true
+    controller_plugins: [FollowPath, ArcRetreat]
+    progress_checker_plugins: [progress_checker]
+    goal_checker_plugins: [goal_checker, arc_goal]
+    progress_checker:
+      plugin: zkxs_dwb_hot::HotProgressChecker
+      required_movement_radius: 0.10
+      required_movement_angle: 0.5
+      movement_time_allowance: 5.0
+    goal_checker:
+      plugin: zkxs_dwb_hot::HotGoalChecker
+      xy_goal_tolerance: 0.15
+      yaw_goal_tolerance: 0.20
+    # ArcRetreat runs only after a failed forward replan.
+    arc_goal:
+      plugin: zkxs_dwb_hot::HotGoalChecker
+      xy_goal_tolerance: 0.030
+      yaw_goal_tolerance: 0.15
+      stateful: false
+    ArcRetreat:
+      plugin: zkxs_mppi_planner::ArcRetreat
+      require_low_ray_coverage: true
+      closed_site_recent_track: false
+      motion_model: DiffDrive
+      batch_size: 500
+      time_steps: 19
+      model_dt: 0.06666666666666667
+      iteration_count: 1
+      temperature: 0.08
+      gamma: 0.015
+      vx_min: -0.12  # Reverse ceiling, further limited by remaining braking distance.
+      vx_max: 0.06
+      vy_max: 0.0
+      wz_max: 0.18
+      vx_std: 0.055
+      wz_std: 0.16
+      ax_max: 0.30
+      ax_min: -0.30
+      az_max: 0.80
+      max_robot_pose_search_dist: 0.10
+      prune_distance: 0.25
+      transform_tolerance: 0.20
+      critics: [ConstraintCritic, RetreatCritic, GoalCritic, GoalAngleCritic, PathFollowCritic]
+      ConstraintCritic:
+        cost_weight: 4.0
+      RetreatCritic:
+        consider_footprint: true
+        repulsion_weight: 1.5
+        critical_weight: 25.0
+        collision_cost: 100000.0
+        collision_margin_distance: 0.08
+        near_goal_distance: 0.20
+      GoalCritic:
+        threshold_to_consider: 0.25
+        cost_weight: 14.0
+      GoalAngleCritic:
+        threshold_to_consider: 0.25
+        cost_weight: 1.6
+      PathFollowCritic:
+        threshold_to_consider: 0.04
+        cost_weight: 8.0
+        offset_from_furthest: 3
+    FollowPath:
+      plugin: zkxs_mppi_planner::TrackMppi
+      obstacle_resume_scan_topic: /lidar/points_filtered
+      motion_model: DiffDrive
+      batch_size: 600
+      time_steps: 19
+      model_dt: 0.06666666666666667
+      iteration_count: 1
+      visualize: false
+      regenerate_noises: false
+      temperature: 0.17
+      gamma: 0.015
+      vx_max: 0.40
+      # Only the dedicated recovery action may request reverse motion.
+      vx_min: 0.0
+      vy_max: 0.0
+      wz_max: 1.20
+      ax_max: 0.50
+      ax_min: -0.80
+      az_max: 1.60
+      vx_std: 0.20
+      wz_std: 0.8
+      max_robot_pose_search_dist: 0.14
+      prune_distance: 0.45
+      transform_tolerance: 0.20
+      critics: [ConstraintCritic, ObstaclesCritic, GoalCritic, GoalAngleCritic, PathAlignCritic, PathFollowCritic, PathAngleCritic]
+      ConstraintCritic:
+        cost_weight: 4.0
+      ObstaclesCritic:
+        consider_footprint: true
+        repulsion_weight: 2.0
+        critical_weight: 25.0
+        collision_cost: 100000.0
+        collision_margin_distance: 0.08
+        near_goal_distance: 0.25
+      GoalCritic:
+        cost_weight: 5.0
+        threshold_to_consider: 0.23
+      GoalAngleCritic:
+        cost_weight: 4.0
+        threshold_to_consider: 0.16
+      PathAlignCritic:
+        cost_weight: 6.0
+        threshold_to_consider: 0.25
+        offset_from_furthest: 3
+        max_path_occupancy_ratio: 0.07
+      PathFollowCritic:
+        cost_weight: 10.0
+        threshold_to_consider: 0.18
+        offset_from_furthest: 2
+      PathAngleCritic:
+        cost_weight: 4.0
+        threshold_to_consider: 0.16
+        offset_from_furthest: 2
+        mode: 0
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      global_frame: map
+      robot_base_frame: base_link
+      # 固定规划栅格分辨率，兼容 10 cm 的旧地图和 5 cm 的差速原语。
+      rolling_window: true
+      width: 20
+      height: 20
+      resolution: 0.05
+      track_unknown_space: true
+      footprint: *track_footprint
+      footprint_padding: *track_padding
+      update_frequency: 4.0
+      publish_frequency: 1.0
+      always_send_full_costmap: true
+      plugins: [static_layer, obstacle_layer, inflation_layer]
+      static_layer:
+        plugin: nav2_costmap_2d::StaticLayer
+        map_topic: /map
+        map_subscribe_transient_local: true
+      obstacle_layer:
+        plugin: nav2_costmap_2d::ObstacleLayer
+        # 实时障碍覆盖已观测的未知格，静态占据格仍保留。
+        combination_method: 1
+        observation_sources: lidar
+        lidar:
+          topic: /lidar_odometry/deskewed_scan_points
+          sensor_frame: rslidar
+          data_type: PointCloud2
+          expected_update_rate: 0.45
+          marking: true
+          clearing: true
+          obstacle_max_range: 6.0
+          raytrace_max_range: 8.0
+          min_obstacle_height: 0.05
+          max_obstacle_height: 0.50
+      inflation_layer:
+        plugin: nav2_costmap_2d::InflationLayer
+        inflation_radius: 0.60
+        cost_scaling_factor: 3.0
+
 behavior_server:
   ros__parameters:
+    guard_footprint: *track_footprint
+    guard_padding: *track_padding
     global_frame: map
     local_frame: map
     robot_base_frame: base_link
@@ -174,8 +271,11 @@ bt_navigator:
   ros__parameters:
     default_nav_to_pose_bt_xml: "$(find-pkg-share track_launch)/robot_core/config/function/track_navigate_to_pose.xml"
     default_nav_through_poses_bt_xml: "$(find-pkg-share track_launch)/robot_core/config/function/track_navigate_through_poses.xml"
-    error_code_names: [follow_path_error_code, compute_path_error_code, backup_error_code]
-    default_server_timeout: 100
+    error_code_names: [follow_path_error_code, compute_path_error_code, backup_error_code, exit_error]
+    plugin_lib_names: [zkxs_track_navigation_bt]
+    # BT request response and subsequent cancellation result, in milliseconds.
+    default_server_timeout: 1000
+    default_cancel_timeout: 1000
     global_frame: map
     robot_base_frame: base_link
     odom_topic: /odom

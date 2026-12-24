@@ -16,6 +16,7 @@ services:
     network_mode: host
     environment:
       ZKXS_VEHICLE_TYPE: "${ZKXS_VEHICLE_TYPE-track}"
+      ZKXS_LIDAR_HOST_INTERFACE: "${ZKXS_LIDAR_HOST_INTERFACE:-}"
       ZKXS_LIDAR_MODEL: "${ZKXS_LIDAR_MODEL-rs_airy}"
       ZKXS_IMU_MODEL: "${ZKXS_IMU_MODEL-rs_airy}"
       ZKXS_CAMERA_MODEL: "${ZKXS_CAMERA_MODEL-orbbec_gemini_345lg}"

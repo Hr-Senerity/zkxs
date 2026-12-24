@@ -170,8 +170,13 @@ class Simulation:
             costmap_ready=True, navigation_ready=self.localization_ready,
             localization_method=self.localization_method))
         if self.drive_enabled:
+            board = dict(board_feedback=True, board_online=True, state_fresh=True,
+                         mode_valid=True, automatic_mode=True, standstill_valid=True,
+                         remote_estop_valid=True, remote_estop=self.estop,
+                         body_estop_config_known=True, chassis_fault_valid=True)
+            board.update(self.chassis)
             self.pubs['safety'].publish(DriveSafety(stamp=stamp, healthy=self.drive_healthy,
-                standstill=self.standstill, emergency_stop=self.estop, **self.chassis))
+                standstill=self.standstill, emergency_stop=self.estop, **board))
         odom = Odometry()
         odom.header.stamp = stamp
         odom.header.frame_id = 'odom'
@@ -294,7 +299,7 @@ def test(client, identity, args, sim, gateway):
         assert int(record['revision']) > int(start_cursor['revision'])
         stream.until(lambda e: e.get('type') == 'heartbeat')
         reconnect = {'epoch': record['epoch'], 'revision': record['revision']}
-    renewed = client.request('POST', base + '/renew', 200, write(rev, **fields), a)
+    renewed = client.request('POST', base + '/renew', 200, write(rev, renew_seq='1', **fields), a)
     assert renewed['control_revision'] == rev
     with EventStream(client, observer, vehicle, reconnect) as stream:
         record = stream.until(lambda e: e.get('replace', {}).get('control', {}).get(
@@ -336,7 +341,7 @@ def test(client, identity, args, sim, gateway):
     assert correct['coordinate_epoch'] == '2'
     assert client.request('POST', '/tasks', 409, navigation(rev, correct, fields), b)['error']['code'] == 'STALE_REVISION'
     rev = state['control']['revision']
-    client.request('POST', base + '/renew', 200, write(rev, **fields), b)
+    client.request('POST', base + '/renew', 200, write(rev, renew_seq='1', **fields), b)
     submit = navigation(rev, correct, fields)
     accepted = client.request('POST', '/tasks', 202, submit, b)
     task = accepted['task']['task_id']
@@ -357,7 +362,7 @@ def test(client, identity, args, sim, gateway):
         assert run['replace']['active_task']['task_id'] == task
         assert run['task_update']['feedback']['distance_remaining_m'] > 0
         running = client.request('GET', task_uri, 200, token=observer)['task']
-        client.request('POST', base + '/renew', 200, write(rev, **fields), b)
+        client.request('POST', base + '/renew', 200, write(rev, renew_seq='2', **fields), b)
         cancel = write(running['revision'], **fields)
         out = client.request('POST', task_uri + '/cancel', 202, cancel, b)
         assert out['task']['status'] == 'CANCELING'
@@ -434,7 +439,7 @@ def main():
     parser.add_argument('--vehicle', default='zkxs-gw-check')
     parser.add_argument('--hold-after-s', type=int, default=0)
     parser.add_argument('--scenario', choices=('v1', '2b', 'fleet', 'fleet_follow', 'private_follow', 'serve', 'parameters',
-                                               'lease_renew_quota', 'self_unpair'),
+                                               'lease_renew_quota', 'self_unpair', 'vision_input'),
                         default='v1')
     args = parser.parse_args()
     assert os.environ.get('ROS_DOMAIN_ID') in ('187', '189', '191')
@@ -532,6 +537,9 @@ def run(args, cleanup, stopping):
     elif args.scenario == 'lease_renew_quota':
         from lease_renew_quota import exercise
         exercise(client, identity, args, sim, gateway)
+    elif args.scenario == 'vision_input':
+        from vision_input import exercise
+        exercise(client, identity, args, node, fixture_session)
     elif args.scenario == 'self_unpair':
         from self_unpair import exercise
         exercise(client, identity, args, node, gateway)

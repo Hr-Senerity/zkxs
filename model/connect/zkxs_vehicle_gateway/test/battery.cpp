@@ -7,8 +7,9 @@ int main()
 {
   using namespace std::chrono_literals;
   using zkxs_vehicle_gateway::BatteryReading;
+  using zkxs_vehicle_gateway::DiagnosticSource;
   using Status = BatteryReading::Status;
-  BatteryReading reading;
+  BatteryReading reading({"track_sdk/serial", "STM32"});
   BatteryReading::Clock::time_point received{};
   std::int64_t stamp = 10000000000LL;
   Status status;
@@ -68,4 +69,44 @@ int main()
   set("81", 81);
   reading.update(status, 0, stamp, received);
   if (reading.read(stamp, received)) {throw std::runtime_error("missing timestamp");}
+
+  const DiagnosticSource alternate{"ranger_mini_sdk/can", "ranger_mini_v3"};
+  BatteryReading selected(alternate);
+  status.level = Status::OK;
+  status.message = "FEEDBACK_READY";
+  status.values[0].value = "0";
+  auto report = [&](const std::string & name, const std::string & id, std::optional<double> expected) {
+      status.name = name;
+      status.hardware_id = id;
+      ++stamp;
+      selected.update(status, stamp, stamp, received);
+      if (selected.read(stamp, received) != expected) {
+        throw std::runtime_error("unexpected battery source " + name + "/" + id);
+      }
+    };
+  report("track_sdk/serial", "STM32", std::nullopt);
+  report("track_sdk/serial", alternate.hardware_id, std::nullopt);
+  report(alternate.name, "STM32", std::nullopt);
+  report(alternate.name, alternate.hardware_id, 0);
+  status.values[0].value = "90";
+  report("track_sdk/serial", "STM32", 0);
+  report(alternate.name, alternate.hardware_id, 90);
+  status.level = Status::ERROR;
+  report(alternate.name, alternate.hardware_id, std::nullopt);
+
+  const DiagnosticSource lidar{"zkxs/lidar_pipeline", "livox_mid360s"};
+  status.name = lidar.name;
+  status.hardware_id = "airy_lidar";
+  if (lidar.matches(status)) {throw std::runtime_error("incorrect lidar accepted");}
+  status.hardware_id = lidar.hardware_id;
+  if (!lidar.matches(status)) {throw std::runtime_error("selected lidar rejected");}
+  status.name = "unrelated";
+  if (lidar.matches(status)) {throw std::runtime_error("incorrect pipeline accepted");}
+  for (const auto & source : {DiagnosticSource{"", "controller-2"},
+    DiagnosticSource{"drive/feedback", ""}, DiagnosticSource{"zkxs/lidar_pipeline", " "}})
+  {
+    status.name = source.name;
+    status.hardware_id = source.hardware_id;
+    if (source.matches(status)) {throw std::runtime_error("empty source accepted");}
+  }
 }

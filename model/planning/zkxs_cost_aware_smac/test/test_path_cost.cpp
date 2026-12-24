@@ -1,3 +1,4 @@
+#include "zkxs_cost_aware_smac/retreat_window.hpp"
 #include <chrono>
 #include <initializer_list>
 #include <utility>
@@ -95,4 +96,79 @@ TEST(PathCost, RefusesExpiredBudgetAndPropagatesCancellation)
     nav2_core::PlannerCancelled);
 }
 
+}  // namespace
+
+namespace {
+using namespace zkxs_cost_aware_smac::retreat;
+const Point start{0., 0., 0.};
+const std::vector<Point> fp{{.275,.230,0.},{.275,-.250,0.},{-.320,-.250,0.},{-.320,.230,0.}};
+
+TEST(RetreatWindow, RequiresKnownFrontGapAndMonotoneSeparation)
+{
+  nav2_costmap_2d::Costmap2D map(100, 100, .05, -2.5, -2.5, 0);
+  map.setCost(56, 50, 255);
+  EXPECT_FALSE(Window(map, start, fp).clear(start));
+  map.setCost(56, 50, 254);
+  Window window(map, start, fp);
+  ASSERT_TRUE(window.engaged());
+  double support = 0.;
+  EXPECT_FALSE(window.advance(Point{-.001, 0., .04}, support));
+  EXPECT_TRUE(window.advance(Point{-.02, 0., 0.}, support));
+  EXPECT_FALSE(window.advance(Point{-.01, 0., 0.}, support));
+  EXPECT_TRUE(window.advance(Point{-.18, 0., 0.}, support));
+  map.setCost(41, 50, 254);
+  EXPECT_FALSE(Window(map, start, fp).clear(Point{-.18, 0., 0.}));
+}
+
+TEST(RetreatWindow, RotatedCornerAndFrontContact)
+{
+  nav2_costmap_2d::Costmap2D map(100, 100, .05, -2.5, -2.5, 0);
+  const Point diagonal{0.,0.,.7853981633974483};
+  map.setCost(54, 54, 254);
+  EXPECT_TRUE(Window(map, diagonal, fp).clear(diagonal));
+  map.setCost(54, 53, 254);
+  EXPECT_FALSE(Window(map, diagonal, fp).clear(diagonal));
+  map.setCost(55, 50, 254);
+  EXPECT_FALSE(Window(map, start, fp).clear(start));
+}
+
+TEST(RetreatWindow, ExteriorToggleDoesNotExemptRearOrSides)
+{
+  nav2_costmap_2d::Costmap2D map(100,100,.05,-2.5,-2.5,0);
+  for (int value : {0,254,0,254}) {
+    map.setCost(57,48,value);
+    EXPECT_TRUE(Window(map, start, fp).clear(start));
+  }
+  for (int value : {254,255}) {
+    for (auto ij : {std::pair{43,50},std::pair{50,54},std::pair{50,45},std::pair{55,50}}) {
+      map.setCost(ij.first,ij.second,value);
+      EXPECT_FALSE(Window(map, start, fp).clear(start));
+      map.setCost(ij.first,ij.second,0);
+    }
+  }
+}
+
+TEST(RetreatWindow, AsymmetricEnvelopeIsRotatedAroundBaseLink)
+{
+  nav2_costmap_2d::Costmap2D map(500,500,.01,-2.5,-2.5,0);
+  const Point turn{0.,0.,1.5707963267948966};
+  map.setCost(279,250,254);
+  EXPECT_TRUE(Window(map,start,fp).clear(start));
+  map.setCost(220,250,254);
+  EXPECT_FALSE(Window(map,start,fp).clear(start));
+  EXPECT_TRUE(Window(map,turn,fp).clear(turn));
+  map.setCost(250,220,254);
+  EXPECT_FALSE(Window(map,turn,fp).clear(turn));
+}
+
+TEST(RetreatWindow, InteriorAndUnknownRemainBlocking)
+{
+  nav2_costmap_2d::Costmap2D map(100,100,.05,-2.5,-2.5,0);
+  map.setCost(51,51,254);
+  EXPECT_FALSE(Window(map,start,fp).clear(start));
+  map.setCost(51,51,0);
+  map.setCost(42,50,255);
+  EXPECT_FALSE(Window(map,start,fp).clear(start));
+  EXPECT_FALSE(Window(map,start,std::vector<Point>{}).clear(start));
+}
 }  // namespace

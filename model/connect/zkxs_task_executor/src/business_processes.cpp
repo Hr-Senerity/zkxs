@@ -235,7 +235,7 @@ ProgramResult BusinessProcesses::start()
     RCLCPP_ERROR(node_.get_logger(), "Nav2 lifecycle activation was not confirmed");
     return start_failure();
   }
-  return observe() == "RUNNING" ? ProgramResult{"RUNNING", {}} : start_failure();
+  return observe() == ProgramObservation::running ? ProgramResult{"RUNNING", {}} : start_failure();
 }
 
 ProgramResult BusinessProcesses::stop()
@@ -249,15 +249,20 @@ ProgramResult BusinessProcesses::stop()
   return {"STOPPED", {}};
 }
 
-std::string BusinessProcesses::observe()
+ProgramObservation BusinessProcesses::observe()
 {
-  bool all = true;
+  bool alive = true;
   bool any = false;
   for (auto & process : processes_) {
-    const bool running = reap(process) && services_ready(process);
-    all = all && running;
+    if (!reap(process)) {alive = false;}
     any = any || process.group != 0;
   }
-  return all ? "RUNNING" : any ? "UNKNOWN" : "STOPPED";
+  if (!alive) {
+    return any ? ProgramObservation::partial_exit : ProgramObservation::stopped;
+  }
+  for (const auto & process : processes_) {
+    if (!services_ready(process)) {return ProgramObservation::missing_services;}
+  }
+  return ProgramObservation::running;
 }
 }
