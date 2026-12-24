@@ -7,13 +7,6 @@
 
 namespace zkxs_velocity_arbiter
 {
-namespace
-{
-constexpr Nanoseconds navigation_pause_limit = 6000000000LL;
-constexpr Nanoseconds retreat_limit = 5500000000LL;
-constexpr double retreat_speed_limit = 0.06;
-}
-
 void Limits::validate() const
 {
   if (authorization_timeout <= 0 || health_timeout <= 0 || command_timeout <= 0 ||
@@ -21,12 +14,6 @@ void Limits::validate() const
     navigation_first_command_timeout <= 0 || vision_first_command_timeout <= 0)
   {
     throw std::invalid_argument("Invalid timing limits");
-  }
-  for (const auto speed : {planned_reverse_speed, planned_reverse_yaw})
-  {
-    if (!std::isfinite(speed) || speed < 0) {
-      throw std::invalid_argument("Velocity limits must be finite and nonnegative");
-    }
   }
 }
 
@@ -57,23 +44,10 @@ void Arbiter::revoke(const char * reason)
   reason_ = reason;
   authorization_.reset();
   command_.reset();
-  navigation_stop_at_.reset();
-  recovery_started_at_.reset();
   armed_.reset();
   zero_.reset();
   stopped_since_.reset();
   velocity_ = {};
-}
-
-void Arbiter::wait_after_navigation_stop()
-{
-  command_.reset();
-  armed_.reset();
-  zero_.reset();
-  stopped_since_.reset();
-  velocity_ = {};
-  state_ = State::waiting_for_stop;
-  reason_ = "WAITING_FOR_POST_ZERO_STANDSTILL";
 }
 
 void Arbiter::check(Time now)
@@ -92,24 +66,11 @@ void Arbiter::check(Time now)
     revoke(parking_healthy_ ? "NO_AUTHORIZATION" : "DRIVE_FAULT");
   } else if (authorization_ && !fresh(*authorization_, now, limits_.authorization_timeout)) {
     revoke("AUTHORIZATION_TIMEOUT");
-  } else if (navigation_stop_at_ && now.steady - *navigation_stop_at_ >= navigation_pause_limit)
-  {
-    revoke("NAVIGATION_STOP_TIMEOUT");
-  } else if (recovery_started_at_ && !navigation_stop_at_ &&
-    now.steady - *recovery_started_at_ >= retreat_limit)
-  {
-    revoke("NAVIGATION_RETREAT_TIMEOUT");
   } else if (command_) {
     if (!fresh(*command_, now, limits_.command_timeout)) {
-      if (source_ != Source::navigation || !navigation_stop_at_) {
-        revoke("COMMAND_TIMEOUT");
-        return;
-      }
-      // Nav2 publishes zero before waiting for a recovery action or replanning.
-      // Reuse the stop-confirmation handshake before accepting another velocity.
-      wait_after_navigation_stop();
+      revoke("COMMAND_TIMEOUT");
     }
-  } else if (armed_ && !navigation_stop_at_) {
+  } else if (armed_) {
     if (source_ == Source::teleop) {
       if (!fresh(*armed_, now, limits_.command_timeout)) {
         revoke("COMMAND_TIMEOUT");
@@ -249,13 +210,11 @@ void Arbiter::authorize(Time now, Nanoseconds stamp, uint64_t epoch, Source sour
   seen_sequence_ = false;
 }
 
-void Arbiter::command(Time now, Source source, const Command & input, NavigationCommand navigation)
+void Arbiter::command(Time now, Source source, const Command & input)
 {
   check(now);
-  const bool recovery = navigation == NavigationCommand::recovery;
-  const bool planned = navigation == NavigationCommand::planned;
   const Sample sample{input.stamp, now.steady};
-  if (!armed_ || source_ != source || ((recovery || planned) && source != Source::navigation) ||
+  if (!armed_ || source_ != source ||
     !fresh(sample, now, limits_.command_timeout) || input.stamp <= armed_->stamp ||
     (command_ && input.stamp <= command_->stamp))
   {
@@ -274,58 +233,9 @@ void Arbiter::command(Time now, Source source, const Command & input, Navigation
     revoke("INVALID_COMMAND_OR_DEADMAN_RELEASED");
     return;
   }
-  const bool zero = input.twist[0] == 0.0 && input.twist[1] == 0.0 && input.twist[5] == 0.0;
-  if (source == Source::navigation) {
-    if (recovery && zero && state_ == State::waiting_for_command) {
-      // The guarded action can publish zero while confirming its starting pose.
-      return;
-    }
-    if (recovery && !zero) {
-      if (input.twist[0] >= 0.0 || input.twist[0] < -retreat_speed_limit ||
-        input.twist[1] != 0.0 || input.twist[5] != 0.0)
-      {
-        revoke("INVALID_NAVIGATION_RETREAT");
-        return;
-      }
-      if (!recovery_started_at_ && (state_ != State::waiting_for_command || !stopped(now))) {
-        return;
-      }
-      recovery_started_at_ = recovery_started_at_.value_or(sample.received);
-    } else if (!recovery && !zero) {
-      if (input.twist[0] < 0.0 && !planned) {
-        revoke("UNGUARDED_NAVIGATION_REVERSE");
-        return;
-      }
-      if (recovery_started_at_) {
-        return;
-      }
-      if (planned && input.twist[0] < 0.0 &&
-        (input.twist[1] != 0.0 || input.twist[0] < -limits_.planned_reverse_speed - 1e-6 ||
-        std::abs(input.twist[5]) > limits_.planned_reverse_yaw + 1e-6))
-      {
-        revoke("INVALID_PLANNED_NAVIGATION_REVERSE");
-        return;
-      }
-      if (planned && velocity_.forward * input.twist[0] < 0.0) {
-        revoke("NAVIGATION_DIRECTION_CHANGE_WITHOUT_ZERO");
-        return;
-      }
-    }
-  }
   seen_sequence_ = true;
   last_sequence_ = input.sequence;
   command_ = sample;
-  if (source == Source::navigation) {
-    if (zero) {
-      navigation_stop_at_ = navigation_stop_at_.value_or(sample.received);
-      if (recovery_started_at_ || (recovery && state_ == State::driving)) {
-        wait_after_navigation_stop();
-        return;
-      }
-    } else {
-      navigation_stop_at_.reset();
-    }
-  }
   velocity_ = {input.twist[0], input.twist[5], input.twist[1]};
   state_ = State::driving;
   reason_ = "COMMAND_VALID";
@@ -382,7 +292,6 @@ Output Arbiter::tick(Time now)
       health_->stamp - stopped_since_->stamp >= limits_.stop_dwell)
     {
       armed_ = Sample{now.ros, now.steady};
-      recovery_started_at_.reset();
       state_ = State::waiting_for_command;
       reason_ = "WAITING_FOR_FRESH_COMMAND";
     }

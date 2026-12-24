@@ -18,7 +18,7 @@ MotionLimits::MotionLimits(
     }
   }
   if (forward > 1.0 || reverse > 0.60 || yaw > 2.0 || rpm > 450.0) {
-    throw std::invalid_argument("Motion limits exceed D6 hardware limits");
+    throw std::invalid_argument("Motion limits exceed track hardware limits");
   }
 }
 
@@ -39,7 +39,7 @@ std::optional<SerialVelocity> MotionLimits::apply(double forward, double yaw) co
     yaw = w / demand;
   }
 
-  // D6 transmits floats. Round inward only when nearest rounding crosses a boundary.
+  // track transmits floats. Round inward only when nearest rounding crosses a boundary.
   float x = static_cast<float>(forward), z = static_cast<float>(yaw);
   if (std::abs(x) > axis || std::abs(z) > yaw_ ||
     std::abs(x) + half_track_ * std::abs(z) > wheel_speed_)

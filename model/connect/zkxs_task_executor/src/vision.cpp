@@ -73,9 +73,7 @@ const char * TaskExecutor::vision_safety_error() const
     return "STORAGE_FAILED";
   }
   if (!fresh(drive_, drive_timeout_) || !drive_->message.healthy ||
-    (drive_->message.board_feedback &&
-    (!drive_->message.board_online || drive_->message.parking_mode || !drive_->message.state_fresh ||
-      !drive_->message.mode_valid || !drive_->message.automatic_mode)) ||
+    !automatic_drive(drive_->message) ||
     !fresh(arbiter_, drive_timeout_) || !arbiter_->message.health_fresh || !arbiter_->message.drive_healthy)
   {
     return "DRIVE_UNAVAILABLE";
@@ -336,6 +334,18 @@ void TaskExecutor::publish_vision()
       case VisionPhase::WAITING_STANDSTILL: vision_view_.phase = "WAITING_STANDSTILL"; break;
       case VisionPhase::STARTING: vision_view_.phase = "STARTING"; break;
       case VisionPhase::RUNNING: vision_view_.phase = "RUNNING"; break;
+    }
+  }
+  // An input lock is run-local telemetry, never an operation failure or a new grant.
+  vision_view_.input_error_code.clear();
+  if (vision_ && vision_->phase == VisionPhase::RUNNING && endpoint_fresh) {
+    const auto & input = vision_endpoint_->message;
+    if (input.input_locked && input.status == msg::VisionEndpoint::READY &&
+      input.endpoint_id == vision_->endpoint_id && input.controller_id == vision_command_.controller_id &&
+      input.generation == vision_command_.generation && input.vision_id == vision_->current &&
+      input.vision_id == vision_->target && input.vision_id == vision_command_.vision_id)
+    {
+      vision_view_.input_error_code = "INPUT_TIMEOUT";
     }
   }
   vision_view_.stamp = now();

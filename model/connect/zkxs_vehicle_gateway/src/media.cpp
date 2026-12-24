@@ -238,7 +238,7 @@ struct VehicleMedia::Impl
           if (stream < 2) {
             image = std::exchange(images[stream],nullptr);
           } else {
-            cloud = std::exchange(raw,nullptr);
+            cloud = std::exchange(pending_cloud,nullptr);
           }
         }
         if (!image && !cloud) {
@@ -289,7 +289,7 @@ struct VehicleMedia::Impl
   std::array<std::uint64_t,3> sequences{},generations{};
   std::array<std::shared_ptr<const Frame>,3> frames;
   std::array<Img::ConstSharedPtr,2> images;
-  Cloud::ConstSharedPtr raw;
+  Cloud::ConstSharedPtr pending_cloud;
   std::array<rclcpp::Subscription<Img>::SharedPtr,2> image_subs;
   rclcpp::Subscription<Cloud>::SharedPtr cloud_sub;
   std::shared_ptr<tf2_ros::Buffer> tf;
@@ -304,7 +304,7 @@ Json VehicleMedia::profiles() const
   const auto & profiles = impl_->profiles;
   // Resolve the same remap as retain() without creating a reader.
   return profiles.describe(profiles.cloud ?
-    impl_->ros.get_node_topics_interface()->resolve_topic_name("/rslidar_points") : std::string{});
+    impl_->ros.get_node_topics_interface()->resolve_topic_name(cloud_preview_topic) : std::string{});
 }
 
 void VehicleMedia::retain(std::size_t stream, [[maybe_unused]] bool recognition)
@@ -331,11 +331,12 @@ void VehicleMedia::retain(std::size_t stream, [[maybe_unused]] bool recognition)
         }
       });
   } else {
-    impl_->cloud_sub = impl_->ros.create_subscription<Cloud>("/rslidar_points",rclcpp::SensorDataQoS(),
+    impl_->cloud_sub = impl_->ros.create_subscription<Cloud>(
+      cloud_preview_topic, rclcpp::SensorDataQoS().keep_last(1),
       [instance,profile](Cloud::ConstSharedPtr msg) {
         std::lock_guard lock(instance->mutex);
         if (instance->refs[2] && instance->generations[2] == profile) {
-          instance->raw = std::move(msg);
+          instance->pending_cloud = std::move(msg);
         }
       });
   }
@@ -356,7 +357,7 @@ void VehicleMedia::release(std::size_t stream, [[maybe_unused]] bool recognition
     impl_->images[stream].reset();
     impl_->image_subs[stream].reset();
   } else {
-    impl_->raw.reset();
+    impl_->pending_cloud.reset();
     impl_->cloud_sub.reset();
   }
 }

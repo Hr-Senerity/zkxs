@@ -18,7 +18,7 @@ from std_msgs.msg import String
 
 def supervised_adapter(executable, name, params, fault_topic, owner, attempt=1):
     adapter = Node(package='date_adapter', executable=executable,
-                   name=name, parameters=[params],
+                   name=name, parameters=params if isinstance(params, list) else [params],
                    remappings=[('~/output_pulse', f'/lidar_pipeline/s{owner.session}/{name}')]
                    if owner else [], output='screen')
 
@@ -61,7 +61,12 @@ def start_adapters(context):
     Owner('airy_imu_adapter')
     if owner or LaunchConfiguration('start_filter').perform(context) == 'true':
         Owner('pointcloud_filter')
-    actions = supervised_adapter(hw['imu']['adapter'], 'airy_imu_adapter', params, topic, owner)
+    imu_params = [params]
+    if hw['lidar']['network'] == 'livox_ipv4':
+        # Already in the LiDAR axes. Never reuse the Airy DIFOP transform or bias.
+        imu_params.append({'calibration.rotation_xyzw': hw['imu']['rotation_xyzw'],
+                           'calibration.angular_velocity_bias_rad_s': [0.0, 0.0, 0.0]})
+    actions = supervised_adapter(hw['imu']['adapter'], 'airy_imu_adapter', imu_params, topic, owner)
     if LaunchConfiguration('start_filter').perform(context) == 'true':
         actions.extend(supervised_adapter('pointcloud_filter_node', 'pointcloud_filter', params, topic, owner))
     return actions

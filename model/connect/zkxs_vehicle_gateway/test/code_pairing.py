@@ -216,7 +216,7 @@ def main(args):
         token = a_panel['access_token']
         control = car_a.request('GET', '/state', 200, token=token)['control']
         car_a.request('POST', f"/control/leases/{held['lease_id']}/renew", 200, {
-            'vehicle_id': vehicle_a, 'request_id': str(uuid.uuid4()),
+            'renew_seq': '1', 'vehicle_id': vehicle_a, 'request_id': str(uuid.uuid4()),
             'expected_revision': control['revision'], 'lease_id': held['lease_id'],
             'lease_epoch': held['lease_epoch'],
         }, token)

@@ -9,7 +9,7 @@ find_package(Threads REQUIRED)
 find_package(nlohmann_json REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rcl_interfaces REQUIRED)
-find_package(orbbec_camera_msgs REQUIRED)
+find_package(zkxs_camera_interfaces REQUIRED)
 find_package(zkxs_nv12_frame REQUIRED)
 find_package(mola_msgs REQUIRED)
 find_package(yaml-cpp REQUIRED)
@@ -57,7 +57,7 @@ else()
 endif()
 target_compile_options(vehicle_gateway_node PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(vehicle_gateway_node PRIVATE include)
-ament_target_dependencies(vehicle_gateway_node rclcpp rcl_interfaces orbbec_camera_msgs mola_msgs nav_msgs geometry_msgs sensor_msgs std_msgs diagnostic_msgs tf2_ros
+ament_target_dependencies(vehicle_gateway_node rclcpp rcl_interfaces zkxs_camera_interfaces mola_msgs nav_msgs geometry_msgs sensor_msgs std_msgs diagnostic_msgs tf2_ros
   zkxs_task_executor zkxs_velocity_arbiter zkxs_mola_grid)
 target_link_libraries(vehicle_gateway_node Boost::boost OpenSSL::SSL OpenSSL::Crypto
   SQLite::SQLite3 Threads::Threads nlohmann_json::nlohmann_json yaml-cpp ${OpenCV_LIBS} ${ZSTD_LIBRARY}

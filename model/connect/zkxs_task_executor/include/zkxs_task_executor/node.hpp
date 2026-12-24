@@ -83,6 +83,7 @@ private:
     Clock::time_point started{Clock::now()}, sent_at{}, granted_at{}, stopped_at{}, cancel_at{};
     int64_t last_feedback_ns{-1}, zero_confirm_ns{0};
     ActiveGoal goal;
+    std::optional<rclcpp_action::GoalUUID> goal_id;
     std::size_t first_goal{};
     uint64_t grant{0}, revoke{0};
     uint64_t continue_generation{0};
@@ -121,7 +122,8 @@ private:
   void goal_reply(const std::string & id, uint64_t generation, ActiveGoal goal);
   template<class Feedback>
   void feedback(const std::string & id, uint64_t generation, const Feedback & fb);
-  void result(const std::string & id, uint64_t generation, rclcpp_action::ResultCode code,
+  void result(const std::string & id, uint64_t generation, const rclcpp_action::GoalUUID & uuid,
+    rclcpp_action::ResultCode code,
     bool has_result, uint16_t error, std::string message);
   void start_stop(uint8_t outcome, const char * reason, bool record = true);
   void observe_estop();
@@ -136,6 +138,7 @@ private:
   bool accepted_arbiter(uint64_t epoch) const;
   bool matches(const std::string & id, uint64_t generation) const;
   bool estop() const;
+  static bool automatic_drive(const Drive & drive);
   bool stopped() const;
   std::optional<std::string> prepare_program(const srv::ProgramAction::Request & request);
   const char * readiness_error(const msg::MapBinding & binding, bool through, bool follow) const;

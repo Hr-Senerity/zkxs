@@ -1,49 +1,110 @@
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <RecoveryNode number_of_retries="1" name="NavigateWithRearRecovery">
-      <RecoveryNode number_of_retries="1" name="ReplanBeforeRetreat">
-        <PipelineSequence name="Navigate">
-          <Script code="compute_path_error_code:=0; follow_path_error_code:=0"/>
-          <ControllerSelector selected_controller="{selected_controller}" default_controller="FollowPath" topic_name="controller_selector"/>
-          <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
-          <RateController hz="1.0">
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}" _onSuccess="backup_error_code:=0"/>
-          </RateController>
-          <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
-        </PipelineSequence>
-        <ReactiveFallback name="WaitForFreshObstacleObservations">
-          <GoalUpdated/>
-          <Sequence>
-            <!-- After a blocked retreat, spend the outer retry on one fresh plan. -->
-            <Inverter>
-              <AreErrorCodesPresent error_code="{backup_error_code}" error_codes_to_check="714"/>
-            </Inverter>
+    <Sequence name="SingleGoalSession">
+      <Script code="post_stop:=false; spent:=false; had_plan:=false; exit_checked:=false; retry_in_place:=false; backup_error_code:=0; exit_error:=0"/>
+      <RecoveryNode number_of_retries="2" name="NavigateWithRearRecovery">
+        <RecoveryNode number_of_retries="1" name="ReplanBeforeRetreat">
+          <Sequence name="StartWithFreshPlan">
+            <!-- Keep the last planner error through waits and the retry timeout. -->
+            <Script code="retreat_due:=false; exhausted:=false; compute_path_error_code:=0; follow_path_error_code:=0"/>
+            <PipelineSequence name="Navigate">
+              <ControllerSelector selected_controller="{selected_controller}" default_controller="FollowPath" topic_name="controller_selector"/>
+              <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
+              <TrackRoute goal="{goal}" candidate="{candidate}" path="{path}"
+                          plan_error="{compute_path_error_code}" motion_error="{follow_path_error_code}"
+                          exhausted="{exhausted}" spent="{spent}" post_stop="{post_stop}" retreat_due="{retreat_due}">
+                <IfThenElse>
+                  <Sequence>
+                    <ScriptCondition code="had_plan"/>
+                    <ScriptCondition code="retry_in_place"/>
+                  </Sequence>
+                  <!-- After a denied retreat, leave time for a fresh plan
+                       within the original stop watchdog. Preserve the planner
+                       reason when a long search is cancelled at the timeout. -->
+                  <Timeout msec="1350" _onFailure="compute_path_error_code:=(compute_path_error_code==0 ? 208 : compute_path_error_code)">
+                    <RecoveryNode number_of_retries="4" name="ReplanWithoutRetreat">
+                      <ComputePathToPose goal="{goal}" path="{candidate}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}" _onSuccess="backup_error_code:=0; exit_error:=0; retry_in_place:=false; had_plan:=true"/>
+                      <Sequence>
+                        <AreErrorCodesPresent error_code="{compute_path_error_code}" error_codes_to_check="205;206;208"/>
+                        <Wait wait_duration="0.35"/>
+                      </Sequence>
+                    </RecoveryNode>
+                  </Timeout>
+                  <ComputePathToPose goal="{goal}" path="{candidate}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}" _onSuccess="backup_error_code:=0; exit_error:=0; retry_in_place:=false; had_plan:=true"/>
+                </IfThenElse>
+                <IsPathValid path="{candidate}" server_timeout="60"/>
+                <Sequence>
+                  <GetCurrentPose current_pose="{progress_pose}"/>
+                  <TrackProgress pose="{progress_pose}" path="{path}"/>
+                  <IsPathValid path="{path}" server_timeout="30"/>
+                </Sequence>
+                <FollowPath path="{path}" controller_id="{selected_controller}"
+                            goal_checker_id="goal_checker" progress_checker_id="progress_checker" error_code_id="{follow_path_error_code}"/>
+              </TrackRoute>
+            </PipelineSequence>
+          </Sequence>
+          <ReactiveFallback name="WaitForFreshObstacleObservations">
+            <GoalUpdated/>
+            <Sequence>
+              <ScriptCondition code="!exhausted"/>
+              <ScriptCondition code="!retreat_due"/>
+              <Inverter>
+                <ScriptCondition code="retry_in_place"/>
+              </Inverter>
+              <Fallback>
+                <AreErrorCodesPresent error_code="{compute_path_error_code}" error_codes_to_check="205;206;208"/>
+                <AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="104;105;106"/>
+              </Fallback>
+              <!-- After a retreat check, a later blocked start
+                   can still use the bounded stationary retry on fresh maps. -->
+              <!-- Allow for the 200 ms command gap, 150 ms standstill
+                   confirmation and a fresh arbiter tick before tracking. -->
+              <Wait wait_duration="0.45"
+                    _onSuccess="retry_in_place:=had_plan &amp;&amp; exit_checked &amp;&amp; (compute_path_error_code==205)"/>
+            </Sequence>
+          </ReactiveFallback>
+        </RecoveryNode>
+        <ReactiveFallback name="RetreatOnlyIfReplanIsBlocked">
+          <GoalUpdated _onSuccess="backup_error_code:=0"/>
+          <Sequence name="RetreatWhenBlocked">
+            <ScriptCondition code="!exhausted"/>
             <Fallback>
               <AreErrorCodesPresent error_code="{compute_path_error_code}" error_codes_to_check="205;206;208"/>
               <AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="104;105;106"/>
             </Fallback>
-            <Wait wait_duration="0.65"/>
+            <GetCurrentPose current_pose="{check_pose}"/>
+            <RetreatChange checked="{exit_checked}" pose="{check_pose}" previous="{after_exit}"/>
+            <!-- A failed exit never turns into a blind backup. Replan at the measured pose. -->
+            <Script code="compute_path_error_code:=0; follow_path_error_code:=0; backup_error_code:=0; spent:=exit_checked; exit_checked:=true; retry_in_place:=true"/>
+            <IfThenElse>
+              <Sequence>
+                <ComputePathToPose goal="{goal}" path="{exit_candidate}" planner_id="SingleExit" error_code_id="{exit_error}"/>
+                <!-- A padded start may fail the generic test. Require a fresh
+                     locked sweep including the checked stop before dispatch. -->
+                <Fallback>
+                  <IsPathValid path="{exit_candidate}" server_timeout="100"/>
+                  <ComputePathToPose goal="{goal}" path="{exit_candidate}" planner_id="SingleExit" error_code_id="{exit_error}"/>
+                </Fallback>
+              </Sequence>
+              <Fallback>
+                <FollowPath path="{exit_candidate}" controller_id="ArcRetreat"
+                            goal_checker_id="arc_goal" progress_checker_id="progress_checker"
+                            error_code_id="{backup_error_code}" _onSuccess="post_stop:=true; retry_in_place:=false"/>
+                <Sequence>
+                  <AreErrorCodesPresent error_code="{backup_error_code}" error_codes_to_check="103"/>
+                  <Script code="backup_error_code:=714"/>
+                  <Wait wait_duration="0.30"/>
+                </Sequence>
+              </Fallback>
+              <Sequence>
+                <Script code="backup_error_code:=714"/>
+                <Wait wait_duration="0.30"/>
+              </Sequence>
+            </IfThenElse>
+            <GetCurrentPose current_pose="{after_exit}"/>
           </Sequence>
         </ReactiveFallback>
       </RecoveryNode>
-      <ReactiveFallback name="RetreatOnlyIfReplanIsBlocked">
-        <GoalUpdated _onSuccess="backup_error_code:=0"/>
-        <Sequence name="RetreatWhenBlocked">
-          <Fallback>
-            <AreErrorCodesPresent error_code="{compute_path_error_code}" error_codes_to_check="205;208"/>
-            <AreErrorCodesPresent error_code="{follow_path_error_code}" error_codes_to_check="104;105;106"/>
-          </Fallback>
-          <!-- Preserve the reason the guarded recovery failed if it cannot back up. -->
-          <Script code="compute_path_error_code:=0; follow_path_error_code:=0"/>
-          <Fallback name="RetreatOrWaitForClearance">
-            <BackUp backup_dist="0.18" backup_speed="0.06" time_allowance="5.0" error_code_id="{backup_error_code}"/>
-            <Sequence>
-              <AreErrorCodesPresent error_code="{backup_error_code}" error_codes_to_check="714"/>
-              <Wait wait_duration="1.25"/>
-            </Sequence>
-          </Fallback>
-        </Sequence>
-      </ReactiveFallback>
-    </RecoveryNode>
+    </Sequence>
   </BehaviorTree>
 </root>

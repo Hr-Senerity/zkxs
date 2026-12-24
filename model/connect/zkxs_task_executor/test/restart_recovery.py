@@ -132,6 +132,8 @@ def run(root):
                                       board_online=True, state_fresh=True, mode_valid=True,
                                       automatic_mode=not parked, parking_mode=parked,
                                       standstill=not moving, standstill_valid=True,
+                                      remote_estop_valid=True, remote_estop=emergency,
+                                      body_estop_config_known=True, chassis_fault_valid=True,
                                       emergency_stop=emergency))
         if not no_ack:
             if grants:

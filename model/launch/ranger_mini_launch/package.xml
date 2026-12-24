@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>ranger_mini_launch</name>
+  <version>0.1.2</version>
+  <description>Shared launch resources for Ranger Mini core and vision.</description>
+  <maintainer email="dev@zkxs.local">zkxs developers</maintainer>
+  <license>LicenseRef-zkxs</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>diagnostic_msgs</exec_depend>
+  <exec_depend>zkxs_device_launch</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>ros2launch</exec_depend>
+  <export><zkxs_hardware profile="ranger_mini"/><build_type>ament_cmake</build_type></export>
+</package>

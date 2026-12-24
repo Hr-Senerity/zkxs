@@ -1,5 +1,11 @@
 # date_adapter
 
+### Track vehicle pipeline
+
+The [vehicle launch](../../launch/track_launch/robot_core/launch/devices/lidar.launch.py) starts `date_adapter/lidar_pipeline` with the point cloud filter and one selected driver in a shared process. It loads the plugins directly without a ROS `LoadNode` round trip. Keep the separate buffered IMU adapter running. Airy and MID-360S both provide SI samples. Only Airy uses the vehicle DIFOP rotation. The vehicle performs Box and voxel filtering here and deskews once in MOLA.
+
+### Standalone tools
+
 The package provides Airy IMU correction, Box filtering, Voxel filtering and lidar deskew. Both nodes use the installed [date_adapter.yaml](config/date_adapter.yaml). ROS 2 selects the matching node section and flattens nested keys under `ros__parameters` into dotted parameters, such as `voxel_filter.leaf_size_m`.
 
 | ROS node name | Executable | Parameter groups |
@@ -26,29 +32,29 @@ ros2 launch date_adapter date_adapter.launch.py enable_box_filter:=true enable_v
 The standalone launch can be included by a parent launch. The cloud launch switches set startup values for the stages below. With both `start_pointcloud_filter` and `enable_deskew` false the cloud node is skipped. There is one raw cloud subscription and one point cloud publisher.
 
 ```text
-/rslidar_imu_data -> airy_imu_adapter -> /rslidar_imu_data_corrected
-/rslidar_points   -> pointcloud_filter [Deskew -> Box -> Voxel] -> /rslidar_points_filtered
+/lidar/imu_raw -> airy_imu_adapter -> /lidar/imu
+/lidar/points_raw   -> pointcloud_filter [Deskew -> Box -> Voxel] -> /lidar/points_filtered
 ```
 
-### Airy IMU
+### LiDAR IMU (historical executable name: airy_imu_adapter)
 
-`topics.input_imu` defaults to `/rslidar_imu_data` and `topics.output_imu` to `/rslidar_imu_data_corrected`, both `sensor_msgs/msg/Imu`. Use one executable for a given output topic. The buffered executable also accepts `topics.legacy_output_imu` for an optional second output.
+`topics.input_imu` defaults to `/lidar/imu_raw` and `topics.output_imu` to `/lidar/imu`, both `sensor_msgs/msg/Imu`. Use one executable for a given output topic.
 
 `frames.output_imu` defaults to `rslidar`. The defaults are identity XYZW rotation, acceleration scale `1.0`, and zero XYZ gyro bias in rad/s. `calibration.enabled` defaults to `true`. With correction disabled, the node keeps publishing on the same topic and forwards the original stamp, frame, orientation, measurements and covariance. The startup option `timestamp_checks.drop_non_increasing` is off by default and applies in both modes when enabled. With correction active, the buffered executable transforms measurement covariance. The plain executable retains its historical covariance behavior. [The historical OmniFleet 104 calibration](config/reference/omnifleet_104_airy_imu.yaml) is installed as a separate reference file. The default launch loads only `config/date_adapter.yaml`. Confirm calibration on this vehicle before applying it.
 
 ### Lidar deskew
 
-The first pipeline stage uses the raw cloud on `topics.input_cloud` (default `/rslidar_points`) and writes XYZ in the **lidar coordinate system at the scan midpoint**. This midpoint is also the output header stamp when deskew is enabled. The original `frame_id` and all other point fields are preserved for surviving points, including original per-point `timestamp` values. Input XYZ and `timestamp` must be scalar FLOAT32 or FLOAT64. The timestamps are absolute seconds in the motion input's clock. The stage drops invalid points and compacts organized input using its row layout, including padding. With deskew off, the pipeline retains the original header.
+The first pipeline stage uses the raw cloud on `topics.input_cloud` (default `/lidar/points_raw`) and writes XYZ in the **lidar coordinate system at the scan midpoint**. This midpoint is also the output header stamp when deskew is enabled. The original `frame_id` and all other point fields are preserved for surviving points, including original per-point `timestamp` values. Input XYZ and `timestamp` must be scalar FLOAT32 or FLOAT64. The timestamps are absolute seconds in the motion input's clock. The stage drops invalid points and compacts organized input using its row layout, including padding. With deskew off, the pipeline retains the original header.
 
-In `deskew.motion.source: imu` mode (default), the node listens to vehicle base-to-lidar TF and reads `deskew.topics.input_imu` (default `/rslidar_imu_data_corrected`) and `deskew.topics.input_odometry` (default `/lidar_odometry/pose`). In `tf` mode it interpolates existing map-to-lidar TF at the scan endpoints, including the reference pose. The frame names are under `deskew.frames`. TF is receive-only.
+In `deskew.motion.source: imu` mode (default), the node listens to vehicle base-to-lidar TF and reads `deskew.topics.input_imu` (default `/lidar/imu`) and `deskew.topics.input_odometry` (default `/lidar_odometry/pose`). In `tf` mode it interpolates existing map-to-lidar TF at the scan endpoints, including the reference pose. The frame names are under `deskew.frames`. TF is receive-only.
 
 Deskew uses a three-frame FIFO that drops the oldest on overflow, a 200 ms maximum scan duration, and a 500 ms cloud-age limit measured from the first point. Defaults and non-increasing timestamp checks are under `deskew.timestamp_checks`. Missing IMU/odometry/extrinsic coverage can wait up to `deskew.motion.imu_wait_timeout_sec` from receipt (default 0.50 s), subject to the age limit. Missing TF is capped by `deskew.motion.tf_wait_timeout_sec` (default 0.30 s), using both receipt time and midpoint age. `deskew.topics.output_status` (default `/navigation/deskew_status`) is a diagnostic string published only when deskew is enabled. Its processing time measures a successful processing attempt, including the final filters and publish.
 
-The pipeline publishes the final cloud on `topics.output_cloud` (default `/rslidar_points_filtered`). The former map-frame, XYZ-only `/navigation/deskewed_points` output is removed. MOLA uses raw `/rslidar_points` with its own deskew.
+The pipeline publishes the final cloud on `topics.output_cloud` (default `/lidar/points_filtered`). The former map-frame, XYZ-only `/navigation/deskewed_points` output is removed. Track sends `/lidar/points_filtered` to MOLA for deskew.
 
 ### Box and Voxel
 
-`topics.input_cloud` defaults to `/rslidar_points` and `topics.output_cloud` to `/rslidar_points_filtered`, both `sensor_msgs/msg/PointCloud2`. Both filters default to off. Set `box_filter.enabled` and `voxel_filter.enabled` independently. When both are enabled, Box runs first. Box uses inclusive bounds in the input frame, with meter-suffixed `min_x_m` through `max_z_m` keys and `keep_inside` (default) or `exclude_inside` mode. Voxel uses a positive leaf size in meters (default `0.10`) and retains the first point in each voxel in source row order.
+`topics.input_cloud` defaults to `/lidar/points_raw` and `topics.output_cloud` to `/lidar/points_filtered`, both `sensor_msgs/msg/PointCloud2`. Both filters default to off. Set `box_filter.enabled` and `voxel_filter.enabled` independently. When both are enabled, Box runs first. Box uses inclusive bounds in the input frame, with meter-suffixed `min_x_m` through `max_z_m` keys and `keep_inside` (default) or `exclude_inside` mode. Voxel uses a positive leaf size in meters (default `0.10`) and retains the first point in each voxel in source row order.
 
 The filter handles organized and unorganized clouds including row padding. XYZ must be scalar FLOAT32 or FLOAT64. With either filter enabled it removes non-finite XYZ, emits a packed unorganized cloud, and copies each surviving point record verbatim, including ring, intensity, time and per-record padding. It preserves the header, field layout, byte order and density flag. With both off, the node forwards the full message without parsing points. With either pass on, the node compacts its owned data buffer in place. Malformed clouds encountered while filtering are dropped with a throttled warning.
 

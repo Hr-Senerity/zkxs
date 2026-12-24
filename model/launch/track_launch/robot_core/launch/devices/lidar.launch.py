@@ -5,51 +5,49 @@ from std_msgs.msg import String
 from zkxs_device_launch import enabled, Owner, hardware
 from time import monotonic
 
-from composition_interfaces.srv import ListNodes, LoadNode
 from launch import LaunchDescription
 from launch.actions import (
     EmitEvent, IncludeLaunchDescription, LogInfo, OpaqueFunction,
     RegisterEventHandler, TimerAction,
 )
-from launch.event_handlers import OnProcessExit, OnShutdown
+from launch.event_handlers import OnProcessExit, OnProcessIO
 from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
-from launch_ros.actions.load_composable_nodes import get_composable_node_load_request
-from launch_ros.descriptions import ComposableNode
-from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.ros_adapters import get_ros_node
 
 
 def generate_launch_description():
     core = get_package_share_path('track_launch') / 'robot_core'
     enabled(core / 'config/startup.yaml', 'lidar')
-    config = core / 'config/function/date_adapter.yaml'
-    params_file = str(config)
-    selected = hardware(core.parent)['lidar']
-    driver_config = ParameterValue(str(core / 'config/devices' / selected['config']), value_type=str)
-    intra_process = [{'use_intra_process_comms': True}]
-    raw_topic = selected['raw']
+    params_file = str(core / 'config/function/date_adapter.yaml')
+    hw = hardware(core.parent)
+    selected = hw['lidar']
+    driver_args = [
+        selected['package'], selected['plugin'], selected['node'],
+        str(core / 'config/devices' / selected['config']), selected['raw'],
+    ]
+    if selected['network'] == 'livox_ipv4':
+        if not hw['host_interface']:
+            raise ValueError('MID-360S requires ZKXS_LIDAR_HOST_INTERFACE')
+        driver_args.extend([hw['host_interface'], hw['imu']['raw']])
 
     owner = None
     loaded = False
+    started = None
+    last = dict.fromkeys(('pointcloud_filter', 'airy_imu_adapter'))
 
     def begin(context):
         nonlocal owner
         owner = Owner('lidar')
         context._zkxs_lidar = owner
         node = get_ros_node(context)
-        started = monotonic()
-        last = dict.fromkeys(('pointcloud_filter', 'airy_imu_adapter'))
 
-        def pulse(name):
-            def receive(message):
-                last[name] = (monotonic(), message.data)
-            return receive
+        def imu_pulse(message):
+            last['airy_imu_adapter'] = (monotonic(), message.data)
 
-        for name in last:
-            node.create_subscription(String, f'/lidar_pipeline/s{owner.session}/{name}',
-                                     pulse(name), qos_profile_sensor_data)
+        node.create_subscription(String, f'/lidar_pipeline/s{owner.session}/airy_imu_adapter',
+                                 imu_pulse, qos_profile_sensor_data)
 
         def report():
             now = monotonic()
@@ -65,118 +63,68 @@ def generate_launch_description():
                 owner.report('READY' if all(x[1] == 'READY' for x in last.values()) else 'STARTING')
 
         node.create_timer(0.5, report, clock=Clock(clock_type=ClockType.STEADY_TIME))
-        return start_pipeline(1)
+        return start_pipeline(context, 1)
 
-    def start_pipeline(attempt):
-        # Pending load requests from a failed attempt must never reach its replacement.
-        container_name = 'lidar_pipeline' if attempt == 1 else f'lidar_pipeline_retry_{attempt - 1}'
+    def start_pipeline(context, attempt):
+        nonlocal started, loaded
+        if context.is_shutdown:
+            return []
+        started = monotonic()
+        loaded = False
+        last['pointcloud_filter'] = None
         exited = False
+        pending = b''
+        node = get_ros_node(context)
+        topic = f'/lidar_pipeline/s{owner.session}/a{attempt}/pointcloud_filter'
 
-        container = Node(
-            name=container_name,
-            namespace='',
-            package='rclcpp_components',
-            executable='component_container_isolated',
-            output='screen',
-        )
-        components = [
-            ComposableNode(
-                package='date_adapter',
-                plugin='date_adapter::PointCloudFilterNode',
-                name='pointcloud_filter',
-                remappings=[('~/output_pulse', f'/lidar_pipeline/s{owner.session}/pointcloud_filter')],
-                parameters=[params_file, {'topics.input_cloud': raw_topic}],
-                extra_arguments=intra_process,
-            ),
-            ComposableNode(
-                package=selected['package'],
-                plugin=selected['plugin'],
-                name=selected['node'],
-                parameters=[{
-                    'config_path': driver_config,
-                    'point_cloud_topic': raw_topic,
-                }],
-                extra_arguments=intra_process,
-            ),
-        ]
+        def filter_pulse(message):
+            if not exited:
+                last['pointcloud_filter'] = (monotonic(), message.data)
 
-        # Launch's background loader can keep waiting on a dead manager during retry.
-        # Own one cancellable async service request per attempt, in filter/SDK/list order.
-        node = None
-        client = None
-        future = None
-        deadline = None
-        index = 0
+        subscription = node.create_subscription(String, topic, filter_pulse, qos_profile_sensor_data)
+        pipeline = Node(package='date_adapter', executable='lidar_pipeline', output='screen',
+                        arguments=[params_file, topic, *driver_args])
 
-        def close_client(*args):
-            nonlocal client, future
-            if future is not None and not future.done():
-                future.cancel()
-            future = None
-            if client is not None:
-                node.destroy_client(client)
-                client = None
+        def on_stdout(event):
+            # The child acknowledges both constructors locally, without DDS discovery.
+            nonlocal loaded, pending
+            if not exited and not loaded:
+                pending += event.text
+                if b'ZKXS_LIDAR_LOADED\n' in pending:
+                    loaded = True
+                pending = pending[-32:]
 
-        def fail(reason):
-            close_client()
+        def deadline(context):
+            if loaded or exited or context.is_shutdown:
+                return []
+            reason = 'lidar_pipeline did not load both LiDAR components within 20 seconds'
             owner.report('NOT_READY: ' + reason)
             return [LogInfo(msg=f'LiDAR NOT_READY: {reason}'), EmitEvent(event=Shutdown(reason=reason))]
 
-        def check_components(context):
-            nonlocal node, client, future, deadline, index, loaded
-            if exited or context.is_shutdown:
-                return []
-            if node is None:
-                node = get_ros_node(context)
-                deadline = monotonic() + 20.0
-            if monotonic() >= deadline:
-                return fail(f'{container_name} did not load both LiDAR components within 20 seconds')
-            if future is not None and future.done():
-                if future.cancelled() or future.exception() is not None:
-                    return fail(f'{container_name}: component service failed')
-                result = future.result()
-                close_client()
-                if index < len(components):
-                    if not result.success:
-                        return fail(f'{container_name}: {result.error_message}')
-                    index += 1
-                elif {'/pointcloud_filter', '/' + selected['node']}.issubset(result.full_node_names):
-                    loaded = True
-                    return []
-            loading = index < len(components)
-            if client is None:
-                kind, action = (LoadNode, 'load_node') if loading else (ListNodes, 'list_nodes')
-                client = node.create_client(kind, f'/{container_name}/_container/{action}')
-            if future is None and client.service_is_ready():
-                request = (get_composable_node_load_request(components[index], context)
-                           if loading else ListNodes.Request())
-                future = client.call_async(request)
-            return [TimerAction(period=0.1, actions=[OpaqueFunction(function=check_components)])]
-
         def on_exit(event, context):
             nonlocal exited, loaded
-            loaded = False
             exited = True
+            loaded = False
             if context.is_shutdown:
                 return []
-            close_client()
+            node.destroy_subscription(subscription)
+            reason = f'lidar_pipeline exited (code {event.returncode})'
             if attempt == 3:
-                reason = f'{container_name} exited (code {event.returncode}); both retries exhausted'
-                owner.report("NOT_READY: " + reason)
-                return [
-                    LogInfo(msg=f'LiDAR NOT_READY: {reason}'),
-                    EmitEvent(event=Shutdown(reason=reason)),
-                ]
+                reason += ', both retries exhausted'
+                owner.report('NOT_READY: ' + reason)
+                return [LogInfo(msg=f'LiDAR NOT_READY: {reason}'), EmitEvent(event=Shutdown(reason=reason))]
+            owner.report('STARTING')
             return [
-                LogInfo(msg=f'{container_name} exited (code {event.returncode}), retry {attempt}/2'),
-                TimerAction(period=2.0, actions=start_pipeline(attempt + 1)),
+                LogInfo(msg=f'{reason}, retry {attempt}/2 in 2 seconds'),
+                TimerAction(period=2.0, actions=[
+                    OpaqueFunction(function=start_pipeline, args=[attempt + 1])]),
             ]
 
         return [
-            RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=close_client)])),
-            RegisterEventHandler(OnProcessExit(target_action=container, on_exit=on_exit)),
-            container,
-            OpaqueFunction(function=check_components),
+            RegisterEventHandler(OnProcessIO(target_action=pipeline, on_stdout=on_stdout)),
+            RegisterEventHandler(OnProcessExit(target_action=pipeline, on_exit=on_exit)),
+            pipeline,
+            TimerAction(period=20.0, actions=[OpaqueFunction(function=deadline)]),
         ]
 
     return LaunchDescription([

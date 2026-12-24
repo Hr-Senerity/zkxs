@@ -1,5 +1,6 @@
 """P1 real TLS gateway and real Box node with an isolated RGB service fixture."""
 
+import itertools
 import json
 import struct
 import threading
@@ -9,7 +10,7 @@ import uuid
 import rclpy
 import yaml
 from mola_msgs.srv import MolaRuntimeParamGet, MolaRuntimeParamSet
-from orbbec_camera_msgs.srv import GetString, SetString
+from zkxs_camera_interfaces.srv import GetRgbState, ApplyRgb
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import Image, PointCloud2, PointField
 from zkxs_task_executor.msg import ProgramState
@@ -41,11 +42,13 @@ def exercise(client, identity, args, node, fixture_session, task_executor, execu
     lease = acquire()
     lease_fields = dict(lease_id=lease['lease_id'], lease_epoch=lease['lease_epoch'])
 
+    renewals = itertools.count(1)
     def renew():
         current = client.request('GET', '/state', 200, token=operator)['control']
         client.request('POST', '/control/leases/' + lease['lease_id'] + '/renew', 200,
                        dict(vehicle_id=args.vehicle, request_id=str(uuid.uuid4()),
-                            expected_revision=current['revision'], **lease_fields), operator)
+                            expected_revision=current['revision'], renew_seq=str(next(renewals)),
+                            **lease_fields), operator)
 
     request = dict(vehicle_id=args.vehicle, group='box', lease_id=lease['lease_id'],
                    lease_epoch=lease['lease_epoch'], expected_group_revision=values['group_revision'])
@@ -78,8 +81,8 @@ def exercise(client, identity, args, node, fixture_session, task_executor, execu
     renew()
 
     output = []
-    node.create_subscription(PointCloud2, '/rslidar_points_filtered', output.append, qos_profile_sensor_data)
-    publisher = node.create_publisher(PointCloud2, '/rslidar_points', qos_profile_sensor_data)
+    node.create_subscription(PointCloud2, '/lidar/points_filtered', output.append, qos_profile_sensor_data)
+    publisher = node.create_publisher(PointCloud2, '/lidar/points_raw', qos_profile_sensor_data)
     cloud = PointCloud2(height=1, width=4, is_dense=True, point_step=12, row_step=48)
     cloud.fields = [PointField(name=axis, offset=4 * i, datatype=PointField.FLOAT32, count=1)
                     for i, axis in enumerate('xyz')]
@@ -265,8 +268,8 @@ def exercise(client, identity, args, node, fixture_session, task_executor, execu
         exited.set()
         return response
 
-    node.create_service(GetString, '/camera/p1_rgb_state', rgb_state)
-    node.create_service(SetString, '/camera/p1_rgb_apply', rgb_write)
+    node.create_service(GetRgbState, '/camera/p1_rgb_state', rgb_state)
+    node.create_service(ApplyRgb, '/camera/p1_rgb_apply', rgb_write)
 
     def camera(preview_only):
         view = group('camera_rgb')

@@ -14,6 +14,8 @@
 
 namespace zkxs_task_executor
 {
+enum class ProgramObservation {running, missing_services, partial_exit, stopped};
+
 struct ProgramResult
 {
   std::string confirmed_state;
@@ -27,12 +29,14 @@ public:
   using Handler = std::function<ProgramResult()>;
   using CheckLease = std::function<bool(const Action::Request &)>;
   using Prepare = std::function<std::optional<std::string>(const Action::Request &)>;
-  using Observe = std::function<std::string()>;
+  using Observe = std::function<ProgramObservation()>;
   using StateChanged = std::function<void(bool)>;
 
   ProgramManager(rclcpp::Node & node, std::string vehicle_id, CheckLease check_lease);
   void register_handlers(Handler start, Handler stop);
   void supervise(Prepare prepare, Observe observe, StateChanged changed);
+  bool running() const {return !observe_ || state_.state == "RUNNING";}
+  bool admits_task() const {return running() && !missing_services_;}
   bool busy() const {return state_.status == "ACCEPTED";}
 
 private:
@@ -62,6 +66,7 @@ private:
   Key active_;
   Clock::time_point next_observation_{};
   std::future<ProgramResult> result_;
+  unsigned missing_services_{};
   bool dispatch_{false};
   rclcpp::Publisher<msg::ProgramState>::SharedPtr status_;
   rclcpp::Service<Action>::SharedPtr service_;

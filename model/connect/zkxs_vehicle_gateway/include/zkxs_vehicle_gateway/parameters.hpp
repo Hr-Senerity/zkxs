@@ -14,8 +14,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rcl_interfaces/srv/get_parameters.hpp>
 #include <rcl_interfaces/srv/set_parameters_atomically.hpp>
-#include <orbbec_camera_msgs/srv/get_string.hpp>
-#include <orbbec_camera_msgs/srv/set_string.hpp>
+#include <zkxs_camera_interfaces/srv/get_rgb_state.hpp>
+#include <zkxs_camera_interfaces/srv/apply_rgb.hpp>
 #include <mola_msgs/srv/mola_runtime_param_get.hpp>
 #include <mola_msgs/srv/mola_runtime_param_set.hpp>
 
@@ -40,8 +40,8 @@ public:
 private:
   using Get = rcl_interfaces::srv::GetParameters;
   using Set = rcl_interfaces::srv::SetParametersAtomically;
-  using CameraRead = orbbec_camera_msgs::srv::GetString;
-  using CameraWrite = orbbec_camera_msgs::srv::SetString;
+  using CameraRead = zkxs_camera_interfaces::srv::GetRgbState;
+  using CameraWrite = zkxs_camera_interfaces::srv::ApplyRgb;
   using MolaRead = mola_msgs::srv::MolaRuntimeParamGet;
   using MolaWrite = mola_msgs::srv::MolaRuntimeParamSet;
   struct Field

@@ -2,7 +2,12 @@
 /docker/**/*.sh text eol=lf
 /scripts/**/*.sh text eol=lf
 /docker/**/zkxs.env text eol=lf
+/docker/zkxs.service text eol=lf
 /docker/robot_core/**/*.service text eol=lf
 /docker/robot_core/**/*.timer text eol=lf
 /docker/robot_core/**/*.patch text eol=lf whitespace=-blank-at-eol
 /docker/vision/**/jetson-runtime.sha256 text eol=lf
+/model/drivers/livox_sdk/cmake/*.patch text eol=lf whitespace=-blank-at-eol
+/model/drivers/livox_sdk/vendor/*.tar.gz binary
+/model/utils/foxglove_bridge/vendor/*.zip binary
+/model/utils/foxglove_bridge/vendor/SHA256SUMS text eol=lf

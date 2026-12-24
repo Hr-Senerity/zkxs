@@ -45,15 +45,58 @@ import time
 action, state = sys.argv[1], Path(sys.argv[2])
 lock = (state / 'lock').open('a')
 fcntl.flock(lock, fcntl.LOCK_EX)
-binary = '/opt/zkxs/foxglove/foxglove_bridge'
+root = Path('/workspace/zkxs')
+installed = root / 'install/robot_core/foxglove_bridge/lib/foxglove_bridge'
+built = root / 'build/robot_core/foxglove_bridge'
+binary = installed / 'foxglove_bridge'
 marker = 'zkxs-foxglove-readonly'
-topics = (
-    '/camera/color/image_raw/compressed',
-    '/rslidar_points_filtered', '/lidar_odometry/deskewed_scan_points',
-    '/rslidar_imu_data_corrected', '/state_estimation/pose',
-    '/plan', '/local_plan', '/global_costmap/costmap', '/local_costmap/costmap',
-    '/odom', '/track_sdk/imu', '/map', '/tf', '/tf_static', '/diagnostics',
-)
+version = 'zkxs-readonly-1/3.6.3/0.30.2'
+libraries = ('libzkxs_foxglove_readonly.so', 'libzkxs_foxglove_sdk.so')
+
+
+def verify_files():
+    import hashlib
+    directory = binary.resolve().parent
+    if directory not in (installed, built):
+        raise SystemExit('Unexpected read-only bridge directory')
+    def checked(name):
+        item = installed / name
+        if not item.is_file() or item.resolve() != directory / name:
+            raise SystemExit(f'Missing or misplaced {name}; rebuild the Core workspace.')
+        return item
+    expected = ''.join(hashlib.sha256(checked(name).read_bytes()).hexdigest() + '  ' + name + '\n'
+                       for name in (binary.name, *libraries))
+    if checked('bridge.sha256').read_text() != expected:
+        raise SystemExit('Read-only bridge build checksum mismatch')
+    if not os.access(binary, os.X_OK):
+        raise SystemExit('Read-only bridge is not executable')
+
+
+def verify_linkage():
+    verify_files()
+    if os.getenv('LD_PRELOAD') or os.getenv('LD_AUDIT'):
+        raise SystemExit('Unexpected dynamic loader override')
+    links = subprocess.check_output(['ldd', binary], text=True)
+    if 'not found' in links:
+        raise SystemExit('Incomplete read-only bridge dependencies')
+    for name in libraries:
+        paths = [line.split()[2] for line in links.splitlines() if line.strip().startswith(name + ' => ')]
+        if len(paths) != 1 or Path(paths[0]).resolve() != (installed / name).resolve():
+            raise SystemExit(f'Wrong read-only bridge library: {name}')
+    if subprocess.check_output([binary, '--build-id'], text=True).strip() != version:
+        raise SystemExit('Incompatible read-only bridge build')
+
+
+def verify_loaded(pid):
+    verify_files()
+    maps = Path(f'/proc/{pid}/maps').read_text().splitlines()
+    for name in (binary.name, *libraries):
+        path = (installed / name).resolve()
+        info = path.stat()
+        if not any(line.endswith(' ' + str(path)) and int(line.split()[4]) == info.st_ino
+                   for line in maps):
+            raise SystemExit(f'Bridge is not running the installed {name}')
+
 
 def running():
     for proc in Path('/proc').glob('[0-9]*'):
@@ -62,7 +105,8 @@ def running():
                 continue
             pid = int(proc.name)
             handle = os.pidfd_open(pid)
-            if os.readlink(proc / 'exe') == binary and (proc / 'cmdline').read_bytes().startswith(marker.encode() + b'\0'):
+            if os.readlink(proc / 'exe').removesuffix(' (deleted)') in (
+                    str(binary), str(built / binary.name), '/opt/zkxs/foxglove/foxglove_bridge') and (proc / 'cmdline').read_bytes().startswith(marker.encode() + b'\0'):
                 return pid, handle
             os.close(handle)
         except (FileNotFoundError, ProcessLookupError, PermissionError):
@@ -109,28 +153,15 @@ if action == 'stop':
 elif current:
     if not ready(current[0]):
         raise SystemExit('Bridge process exists without an exclusive loopback listener. Stop it first.')
+    verify_loaded(current[0])
     print(f'Foxglove running pid={current[0]} ws://127.0.0.1:8765')
 elif listeners():
     raise SystemExit('TCP 8765 is occupied by another process.')
 elif action == 'status':
     print('Foxglove stopped')
 else:
-    if not os.access(binary, os.X_OK):
-        raise SystemExit('Missing strict bridge. Rebuild the Core image with scripts/deploy.sh --build-images robot_core.')
-    version = subprocess.check_output(['dpkg-query', '-W', '-f=${Version}', 'ros-jazzy-foxglove-bridge'], text=True)
-    if not version.startswith('3.6.3-'):
-        raise SystemExit(f'Unverified Foxglove version {version}. Revalidate the read-only profile first.')
-    args = [marker, '--ros-args', '--log-level', 'warn']
-    for param in (
-        'address:=127.0.0.1', 'port:=8765', 'capabilities:=[connectionGraph]',
-        'remote_access:=false', 'sysinfo:=false', 'publish_client_count:=false',
-        'include_hidden:=false', 'num_threads:=2',
-        'topic_whitelist:=[' + ','.join(f"'^{topic}$'" for topic in topics) + ']',
-        "client_topic_whitelist:=['(?!)']", "service_whitelist:=['(?!)']",
-        "param_whitelist:=['(?!)']", "asset_uri_allowlist:=['(?!)']",
-        "video_transcode_topic_denylist:=['.*']", "point_cloud_compression_topic_denylist:=['.*']",
-    ):
-        args.extend(['-p', param])
+    verify_linkage()
+    args = [marker]
     log = state / 'bridge.log'
     with log.open('w') as output:
         child = subprocess.Popen(args, executable=binary, start_new_session=True,
@@ -139,6 +170,11 @@ else:
         if child.poll() is not None:
             break
         if ready(child.pid):
+            try:
+                verify_loaded(child.pid)
+            except BaseException:
+                stop(os.pidfd_open(child.pid))
+                raise
             print(f'Foxglove running pid={child.pid} ws://127.0.0.1:8765 version={version}')
             sys.exit(0)
         time.sleep(0.1)

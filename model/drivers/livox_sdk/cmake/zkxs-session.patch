@@ -1,0 +1,188 @@
+--- a/sdk_core/device_manager.cpp
++++ b/sdk_core/device_manager.cpp
+@@ -41,4 +41,6 @@
+ #include "debug_point_cloud_handler/debug_point_cloud_manager.h"
+ 
++extern "C" bool zkxs_livox_accept(uint32_t handle, uint16_t port, const char *data, int size);
++
+ namespace livox {
+ namespace lidar {
+@@ -49,6 +51,6 @@
+       custom_lidars_cfg_ptr_(nullptr),
+       lidar_logger_cfg_ptr_(nullptr),
+-      detection_socket_(0),
+-      detection_broadcast_socket_(0),
++      detection_socket_(-1),
++      detection_broadcast_socket_(-1),
+       cmd_io_thread_(nullptr),
+       data_io_thread_(nullptr),
+@@ -109,6 +111,6 @@
+   }
+ 
++  is_stop_detection_.store(false);
+   detection_thread_ = std::make_shared<std::thread>(&DeviceManager::DetectionLidars, this);
+-  is_stop_detection_.store(false);
+   return true;
+ }
+@@ -172,6 +174,6 @@
+ 
+   if (!(lidars_cfg_ptr_->empty()) || !(custom_lidars_cfg_ptr->empty())) {
++    is_stop_detection_.store(false);
+     detection_thread_ = std::make_shared<std::thread>(&DeviceManager::DetectionLidars, this);
+-    is_stop_detection_.store(false);
+   }
+ 
+@@ -466,4 +468,5 @@
+   uint16_t port = ntohs(((struct sockaddr_in *)&addr)->sin_port);
+ 
++  if (!zkxs_livox_accept(handle, port, buf.get(), size)) return;
+   struct in_addr tmp_addr;
+   tmp_addr.s_addr = handle;
+@@ -823,34 +826,16 @@
+ 
+ void DeviceManager::Destory() {
+-  detection_host_ip_ = "";
+-
+-  if (detection_socket_ > 0) {
+-    detection_io_thread_->GetLoop().lock()->RemoveDelegate(detection_socket_, this);
+-  }
+-
+-  if (detection_broadcast_socket_ > 0) {
+-    detection_io_thread_->GetLoop().lock()->RemoveDelegate(detection_broadcast_socket_, this);
+-  }
+-
+-  for (auto it = command_channel_.begin(); it != command_channel_.end(); ++it) {
+-    socket_t sock = *it;
+-    if (sock > 0) {
+-      cmd_io_thread_->GetLoop().lock()->RemoveDelegate(sock, this);
+-    }
+-  }
+-
+-  for (auto it = vec_broadcast_socket_.begin(); it != vec_broadcast_socket_.end(); ++it) {
+-    socket_t sock = *it;
+-    if (sock > 0) {
+-      cmd_io_thread_->GetLoop().lock()->RemoveDelegate(sock, this);
+-    }
+-  }
+-  
+-  for (auto it = data_channel_.begin(); it != data_channel_.end(); ++it) {
+-    socket_t sock = *it;
+-    if (sock > 0) {
+-      data_io_thread_->GetLoop().lock()->RemoveDelegate(sock, this);
+-    }
+-  }
++  // Join all SDK callbacks before freeing descriptors or clearing ownership.
++  is_stop_detection_.store(true);
++  if (detection_thread_) {
++    detection_thread_->join();
++    detection_thread_.reset();
++  }
++  detection_io_thread_.reset();
++  cmd_io_thread_.reset();
++  data_io_thread_.reset();
++  if (detection_socket_ >= 0) util::CloseSock(detection_socket_);
++  if (detection_broadcast_socket_ >= 0) util::CloseSock(detection_broadcast_socket_);
++  detection_socket_ = detection_broadcast_socket_ = -1;
+ 
+   for (socket_t& sock : socket_vec_) {
+@@ -865,20 +850,4 @@
+   }
+   vec_broadcast_socket_.clear();
+-
+-  if (detection_thread_) {
+-    is_stop_detection_.store(true);
+-    detection_thread_->join();
+-    detection_thread_ = nullptr;
+-
+-    if (detection_socket_ > 0) {
+-      util::CloseSock(detection_socket_);
+-      detection_socket_ = -1;
+-    }
+-
+-    if (detection_broadcast_socket_ > 0) {
+-      util::CloseSock(detection_broadcast_socket_);
+-      detection_broadcast_socket_ = -1;
+-    }
+-  }
+ 
+   lidars_cfg_ptr_ = nullptr;
+--- a/sdk_core/base/network/unix/network_util.cpp
++++ b/sdk_core/base/network/unix/network_util.cpp
+@@ -31,4 +31,6 @@
+ #include <netdb.h>
+ 
++extern "C" bool zkxs_livox_bind(int fd);
++
+ namespace livox {
+ namespace lidar {
+@@ -48,4 +50,8 @@
+   }
+ 
++  if (!zkxs_livox_bind(sock)) {
++    close(sock);
++    return -1;
++  }
+   if (nonblock) {
+     status = ioctl(sock, FIONBIO, (char*)&on);
+--- a/sdk_core/command_handler/general_command_handler.cpp
++++ b/sdk_core/command_handler/general_command_handler.cpp
+@@ -123,6 +123,7 @@
+ 
+   {
+-    std::mutex commands_mutex_;
+-    std::map<uint32_t, std::pair<Command, TimePoint> > commands_;
++    std::lock_guard<std::mutex> lock(commands_mutex_);
++    commands_.clear();
++    custom_lidars_cfg_map_.clear();
+   }
+ 
+--- a/sdk_core/base/thread_base.cpp
++++ b/sdk_core/base/thread_base.cpp
+@@ -48,5 +48,6 @@
+ void ThreadBase::Join() {
+   quit_ = true;
+-  if (thread_ && thread_->joinable()) {
++  if (!thread_) return;
++  if (thread_->joinable()) {
+     thread_->join();
+     thread_ = nullptr;
+--- a/sdk_core/livox_lidar_sdk.cpp
++++ b/sdk_core/livox_lidar_sdk.cpp
+@@ -74,4 +74,16 @@
+ 
+   InitLogger();
++  // Roll back partial initialization (e.g. address unavailable after discovery).
++  struct Rollback {
++    ~Rollback() {
++      if (!is_initialized) {
++        DeviceManager::GetInstance().Destory();
++        LoggerManager::GetInstance().Destory();
++        DataHandler::GetInstance().Destory();
++        GeneralCommandHandler::GetInstance().Destory();
++        UninitLogger();
++      }
++    }
++  } rollback;
+ 
+   if (path == NULL && host_ip == NULL) {
+@@ -111,4 +123,5 @@
+   }
+ 
++  DeviceManager::GetInstance().Destory();
+   LoggerManager::GetInstance().Destory();
+   // The reason for using WSACleanup() after previous statement is that Destory() still needs to send socket messages.
+@@ -116,5 +129,4 @@
+     WSACleanup();
+ #endif // WIN32
+-  DeviceManager::GetInstance().Destory();
+   DataHandler::GetInstance().Destory();
+   GeneralCommandHandler::GetInstance().Destory();
+--- a/3rdparty/FastCRC/FastCRCsw.cpp
++++ b/3rdparty/FastCRC/FastCRCsw.cpp
+@@ -46,5 +46,5 @@
+ template <typename T>
+ static constexpr unsigned long pgm_read_dword(T addr) noexcept {
+-	return *(const unsigned long *)(addr);
++	return *addr;
+ };
+ #endif

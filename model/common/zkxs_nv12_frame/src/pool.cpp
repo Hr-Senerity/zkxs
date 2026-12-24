@@ -329,11 +329,12 @@ Producer::Producer(const std::string & path, const Format & f, const std::vector
 
 Producer::~Producer() = default;
 
-void Producer::service()
+uint32_t Producer::service()
 {
   auto & x = *impl_;
   std::lock_guard guard(x.mutex);
   const auto now = Clock::now();
+  const auto before = x.counts.quarantined;
   std::erase_if(x.clients, [&](Client & c) {
     // Drain releases before checking timeout/HUP; cap work per peer per service round.
     for (unsigned i = 0; i < 32; ++i) {
@@ -359,6 +360,7 @@ void Producer::service()
     }
   }
   x.counts.readers = x.clients.size();
+  return x.counts.quarantined == before ? 0u : static_cast<uint32_t>(x.counts.quarantined);
 }
 
 std::optional<uint32_t> Producer::reserve()

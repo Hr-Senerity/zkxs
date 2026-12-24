@@ -19,8 +19,7 @@ launch_vision() {
         local index="$trial/share/ament_index/resource_index/packages"
         mkdir -p "$index" "$trial/share/track_launch"
         touch "$index/track_launch"
-        cp -rL "$(ros2 pkg prefix --share track_launch)/robot_core" "$trial/share/track_launch/"
-        cp -rL "$(ros2 pkg prefix --share track_launch)/vision" "$trial/share/track_launch/"
+        cp -rL "$(ros2 pkg prefix --share track_launch)/." "$trial/share/track_launch/"
         if [[ -v P0_TEST_IDS ]]; then
             printf 'vision:\n  allowed_features: %s\n' "$P0_TEST_IDS" \
                 > "$trial/share/track_launch/vision/config/capabilities.yaml"

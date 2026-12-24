@@ -40,10 +40,10 @@ def start_navigation(context):
     ]
     actions = [
         Node(package=package, executable=executable, name=name, output='screen',
-             parameters=[params], remappings=[
-                 ('cmd_vel', '/navigation/recovery_cmd_vel' if name == 'behavior_server'
-                  else '/navigation/cmd_vel'),
-             ])
+             parameters=[params], remappings=(
+                 [('cmd_vel', '/navigation/internal/controller')] if name == 'controller_server'
+                 else [('cmd_vel', '/navigation/internal/behavior')] if name == 'behavior_server'
+                 else []))
         for package, executable, name in servers
     ]
     names = [name for _, _, name in servers]

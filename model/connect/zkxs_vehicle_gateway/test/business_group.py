@@ -47,6 +47,7 @@ def isolated_track_launch(prefix, board, env):
     }}))
     (config / 'devices/track_sdk.yaml').write_text(yaml.safe_dump({'track_sdk': {'ros__parameters': {
         'serial_device': str(serial), 'model_code': MODEL, 'wheel_radius_m': RADIUS,
+        'chassis_type': 'diff_t', 'control_modes': ['steering'],
         'wheel_track_m': TRACK, 'body_estop_configured': 1,
     }}}))
     env['AMENT_PREFIX_PATH'] = os.pathsep.join([str(prefix), env['AMENT_PREFIX_PATH']])

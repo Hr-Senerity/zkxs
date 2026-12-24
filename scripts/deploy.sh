@@ -34,14 +34,13 @@ fi
 report() {
     local level=$1 color=
     shift
-    if [[ "$report_colors" == true ]]; then
-        case "$level" in
-            PASS) color=32 ;;
-            INFO) color=97 ;;
-            WARN) color=33 ;;
-        esac
-    fi
-    if [[ -n "$color" ]]; then
+    case "$level" in
+        PASS) color=32 ;;
+        INFO) color=97 ;;
+        WARN) color=33 ;;
+        DEFAULT_ENV) level=WARN; color=31 ;;
+    esac
+    if [[ "$report_colors" == true && -n "$color" ]]; then
         printf '\033[%sm[%s] %s\033[0m\n' "$color" "$level" "$*"
     else
         printf '[%s] %s\n' "$level" "$*"
@@ -51,21 +50,80 @@ block() {
     printf '[BLOCK] %s\n' "$*" >&2
     exit 2
 }
+
+# nmcli prints either a numeric enum (e.g. "2 (disable)") or its name.
+wifi_power_save_disabled() {
+    case "${1%% *}" in
+        2|disable) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Keep the SSH link up. NetworkManager persists the profile, iw updates the live radio.
+wifi_power_save() {
+    local action=$1 active uuid type iface mode saved live found=false
+    local -x LC_ALL=C
+    if ! command -v nmcli >/dev/null || ! active=$(nmcli -t -f UUID,TYPE,DEVICE connection show --active); then
+        report WARN 'Cannot inspect NetworkManager Wi-Fi profiles. Skipping Wi-Fi power saving.'
+        return 0
+    fi
+    while IFS=: read -r uuid type iface; do
+        [[ "$type" == 802-11-wireless || "$type" == wifi ]] || continue
+        [[ -n "$uuid" && "$iface" =~ ^[[:alnum:]_][[:alnum:]_.-]{0,14}$ ]] || continue
+        if ! mode=$(nmcli -g 802-11-wireless.mode connection show uuid "$uuid"); then
+            report WARN "Wi-Fi $iface: cannot read connection mode."
+            continue
+        fi
+        [[ "$mode" == infrastructure || -z "$mode" || "$mode" == -- ]] || continue
+        found=true
+        if ! saved=$(nmcli -g 802-11-wireless.powersave connection show uuid "$uuid"); then
+            report WARN "Wi-Fi $iface: cannot read profile power saving."
+            continue
+        fi
+        live=$(iw dev "$iface" get power_save 2>/dev/null) || live=unknown
+        if [[ "$action" == check ]]; then
+            if wifi_power_save_disabled "$saved" && [[ "$live" == 'Power save: off' ]]; then
+                report PASS "Wi-Fi $iface: power saving disabled (profile and radio)."
+            else
+                report INFO "Wi-Fi $iface: profile=$saved, radio=$live. Full deployment will disable power saving."
+                if [[ "$live" == unknown ]]; then
+                    report WARN "Wi-Fi $iface: cannot verify live power saving. Check iw and driver support."
+                fi
+            fi
+            continue
+        fi
+        if [[ $(nmcli -g GENERAL.CON-UUID device show "$iface") != "$uuid" ]]; then
+            report WARN "Wi-Fi $iface: connection changed. Skipping power saving."
+            continue
+        fi
+        if ! wifi_power_save_disabled "$saved"; then
+            if ! nmcli connection modify uuid "$uuid" 802-11-wireless.powersave 2 ||
+               ! saved=$(nmcli -g 802-11-wireless.powersave connection show uuid "$uuid") ||
+               ! wifi_power_save_disabled "$saved"; then
+                report WARN "Wi-Fi $iface: could not persist the power saving setting."
+                continue
+            fi
+        fi
+        if [[ "$live" != 'Power save: off' ]]; then
+            if ! command -v iw >/dev/null || ! iw dev "$iface" set power_save off ||
+               [[ $(iw dev "$iface" get power_save 2>/dev/null) != 'Power save: off' ]]; then
+                report WARN "Wi-Fi $iface: profile saved, live setting unconfirmed. Check iw and driver support."
+                continue
+            fi
+        fi
+        report PASS "Wi-Fi $iface: power saving disabled (profile and radio)."
+    done <<< "$active"
+    if [[ "$found" == false ]]; then report INFO 'No active Wi-Fi client profile to configure.'; fi
+}
+
 for tool in uname python3 docker systemctl ip ss flock git runuser; do
     command -v "$tool" >/dev/null || block "Required dependency missing: $tool"
 done
 if [[ "$mode" == prepare ]]; then
     command -v udevadm >/dev/null || block 'Required dependency missing: udevadm'
 fi
-if (( EUID != 0 )) || [[ $(uname -m) != aarch64 || ! -r /etc/nv_tegra_release ]]; then
-    block 'Run on the ARM64 Jetson as root.'
-fi
-read -r tegra < /etc/nv_tegra_release
-if [[ "$tegra" =~ ^#[[:space:]]R36[[:space:]] ]] && grep -qx 'VERSION_ID="22.04"' /etc/os-release; then
-    report PASS 'ARM64 Jetson Linux R36, Ubuntu 22.04'
-else
-    report WARN 'ARM64 Jetson differs from the validated Jetson Linux R36 / Ubuntu 22.04 baseline.'
-fi
+(( EUID == 0 )) || block 'Run deployment as root.'
+/usr/bin/python3 -B -c 'import yaml' || block 'Install python3-yaml on the host.'
 test -r "$settings" || block "Cannot read $settings. Restore it from the checkout."
 if [[ "$mode" == prepare ]]; then
     report INFO "Configuration file: $settings"
@@ -79,37 +137,92 @@ if [[ "$check_only" == false ]]; then
     flock 9
 fi
 
+# The project identity is pinned by the dotenv, never by the invoking shell.
+unset COMPOSE_PROJECT_NAME ROBOT_COMPOSE_PROJECT
 source "$root/docker/deploy-compose.sh"
 
 runtime_assets=(
     config/fastdds/profiles.xml config/fastdds/shm/profiles.xml
-    docker/deploy.sh docker/deploy-compose.sh docker/compose.deploy.yaml docker/compose.dds-shm.yaml
+    scripts/start.sh docker/deploy-compose.sh docker/compose.deploy.yaml docker/compose.dds-shm.yaml
     docker/robot_core/compose.yaml docker/vision/compose.yaml
     docker/robot_core/deploy/project-usb-devices.sh
-    scripts/connect.sh scripts/connect_identity.py scripts/preflight_deploy.py scripts/vehicle_config.py
+    scripts/compute_backend.py scripts/jetson_vic.py
+    scripts/deployment.py scripts/vehicle_identity.py scripts/connect.sh scripts/connect_identity.py scripts/preflight_deploy.py scripts/vehicle_config.py
     model/connect/zkxs_vehicle_gateway/scripts/publish_discovery.sh
     model/connect/zkxs_vehicle_gateway/scripts/publish_bound_addresses.py
 )
 if [[ "$mode" == update ]]; then
     check_runtime_assets "${runtime_assets[@]}"
+    cmp -s "$root/docker/zkxs.service" /etc/systemd/system/zkxs.service ||
+        block 'Installed zkxs.service differs. Run sudo bash scripts/deploy.sh.'
 fi
 
 config=$(mktemp)
 generated_env=$(mktemp)
 resolved_sources=$(mktemp)
 generated_usb_rule=$(mktemp)
-trap 'rm -f -- "$config" "$generated_env" "$resolved_sources" "$generated_usb_rule"' EXIT
-if [[ "$mode" == update ]]; then
-    test -r "$runtime_env" || block 'Run a full deploy before using --update.'
+target_connect=$(mktemp)
+old_config=$(mktemp)
+build_config=$(mktemp)
+installed_connect=$connect_env
+batch=$(cat /proc/sys/kernel/random/uuid)
+transaction=false
+state() { /usr/bin/python3 -B "$root/scripts/deployment.py" "$@" <"$config"; }
+stage() { state stage "$batch" "$1"; }
+cleanup() {
+    local rc=$?
+    trap - INT TERM HUP
+    if [[ $transaction == true ]]; then
+        state fail "$batch" "$rc" || true
+        echo '[BLOCK] Deployment interrupted. Start disabled; repair and rerun sudo bash scripts/deploy.sh.' >&2
+    fi
+    rm -f -- "$config" "$generated_env" "$resolved_sources" "$generated_usb_rule" "$target_connect" "$old_config" "$build_config"
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+# Always resolve the current template, even for --update.
+env_file=$generated_env
+[[ "$root" != *$'\n'* && "$root" != *$'\r'* ]] || block 'The checkout path must fit on one line.'
+cat -- "$settings" >"$env_file"
+printf "\nZKXS_WORKTREE='%s'\n" "${root//\'/\\\'}" >>"$env_file"
+installed_model() (
+    root=${1:-$runtime}
     env_file=$runtime_env
-else
-    env_file=$generated_env
-    [[ "$root" != *$'\n'* && "$root" != *$'\r'* ]] || block 'The checkout path must fit on one line.'
-    cat -- "$settings" >"$env_file"
-    printf "\nZKXS_WORKTREE='%s'\n" "${root//\'/\\\'}" >>"$env_file"
+    connect_env=$installed_connect
+    unset ZKXS_WORKTREE COMPOSE_PROJECT_NAME ROBOT_COMPOSE_PROJECT
+    if [[ ${2:-} == previous && $mode != update ]]; then
+        # Keep the checkout's Compose helpers, already sourced by deploy.sh.
+        # Read only the previous files/dotenv: old helpers may predate compose_base
+        # or require a backend that is no longer installed.
+        select_dds_mode
+        compose_base config --format json
+    else
+        source "$root/docker/deploy-compose.sh"
+        select_dds_mode
+        compose config --format json
+    fi
+)
+previous=
+if [[ -r "$runtime_env" ]]; then
+    # An interrupted first installation may have written the environment
+    # before copying Compose assets. Resolve the old project using the same
+    # installed dotenv, never the new template, in that recovery case.
+    if [[ ! -s "$runtime/docker/deploy-compose.sh" || ! -s "$runtime/docker/robot_core/compose.yaml" ||
+          ! -s "$runtime/docker/vision/compose.yaml" || ! -s "$runtime/docker/compose.deploy.yaml" ||
+          ! -s "$runtime/docker/compose.dds-shm.yaml" ]]; then
+        installed_model "$root" previous >"$old_config"
+    else
+        installed_model "$runtime" previous >"$old_config"
+    fi
+    previous=$(/usr/bin/python3 -B "$root/scripts/deployment.py" old <"$old_config")
+elif [[ $mode == update ]]; then
+    block 'Run a full deploy before using --update.'
 fi
+connect_env=$target_connect
 export ZKXS_WORKTREE="$root"
-/usr/bin/python3 -B -c 'import yaml' || block 'Install python3-yaml on the host.'
 # Use Compose dotenv expansion, never source user configuration as shell code.
 compose_cli -f - config --format json <<'YAML' | /usr/bin/python3 -B "$root/scripts/vehicle_config.py" --retired
 services:
@@ -130,6 +243,8 @@ services:
 YAML
 select_dds_mode
 compose config --format json >"$config" || block 'Compose configuration could not be resolved.'
+state bootstrap >"$target_connect"
+compose config --format json >"$config" || block 'Cannot resolve the target vehicle identity.'
 running=$(compose ps --status running -q robot_core) || block 'Could not identify the running Core for this deployment.'
 running_core=()
 if [[ -n "$running" ]]; then mapfile -t running_core <<< "$running"; fi
@@ -142,8 +257,8 @@ service = json.load(open(sys.argv[1]))["services"][sys.argv[2]]
 key = sys.argv[3]
 if key == "workspace":
     value = next(v["source"] for v in service["volumes"] if v["target"] == "/workspace/zkxs")
-elif key == "image":
-    value = service["image"]
+elif key in ("image", "platform"):
+    value = service[key]
 elif key == "usb_access_gid":
     # The first supplemental group is ROBOT_USB_SERIAL_GID in Core Compose.
     value = service["group_add"][0]
@@ -152,6 +267,27 @@ else:
 print(value)
 ' "$config" "$1" "$2"
 }
+
+deploy_user=$(service_value robot_core ZKXS_DEPLOY_USER)
+workspace_git=(runuser -u "$deploy_user" -- git -C "$root")
+using_defaults=false
+if [[ "$mode" == prepare ]] && GIT_OPTIONAL_LOCKS=0 "${workspace_git[@]}" diff --quiet HEAD -- docker/zkxs.env; then
+    using_defaults=true
+    report DEFAULT_ENV 'Using the default configuration file. Edit docker/zkxs.env if these values need changing.'
+fi
+if [[ "$check_only" == true ]]; then wifi_power_save check; fi
+
+backend() { /usr/bin/python3 -B "$root/scripts/compute_backend.py" "$@" <"$config"; }
+vic_required=$(backend required)
+if [[ "$vic_required" == on ]]; then
+    if [[ "$check_only" == true ]]; then
+        backend check
+    elif [[ "$mode" == update ]]; then
+        backend update
+    fi
+else
+    report INFO 'Selected platform/camera does not require an NV12 writer.'
+fi
 
 # Never move outputs: running symlink installs may still depend on them.
 core_tree=$(service_value robot_core workspace)
@@ -165,15 +301,12 @@ for legacy in _mola_build _p1_orbbec; do
     fi
 done
 
-deploy_user=$(service_value robot_core ZKXS_DEPLOY_USER)
 vehicle=$(service_value robot_core ZKXS_VEHICLE_ID)
-workspace_git=(runuser -u "$deploy_user" -- git -C "$root")
-using_defaults=false
 if [[ "$mode" == prepare ]]; then
-    airy_config() { /usr/bin/python3 -B "$root/scripts/airy_network.py" "$1" "$config"; }
-    airy_file=$(/usr/bin/python3 -B "$root/scripts/vehicle_config.py" --lidar-file < "$config")
-    airy_checksum=$(sha256sum -- "$airy_file")
-    airy_config check
+    lidar_config() { /usr/bin/python3 -B "$root/scripts/lidar_network.py" "$1" "$config"; }
+    lidar_file=$(/usr/bin/python3 -B "$root/scripts/vehicle_config.py" --lidar-file < "$config")
+    lidar_checksum=$(sha256sum -- "$lidar_file")
+    lidar_config check
     report INFO "Checkout: $root"
     report INFO "LiDAR: $(service_value robot_core ZKXS_LIDAR_MODEL) | IMU: $(service_value robot_core ZKXS_IMU_MODEL) | Camera: $(service_value robot_core ZKXS_CAMERA_MODEL) | Compute: $(service_value robot_core ZKXS_COMPUTE_MODEL)"
     report INFO "Type: $(service_value robot_core ZKXS_VEHICLE_TYPE) | User: $deploy_user | Vehicle: $vehicle | Gateway: $(service_value robot_core ZKXS_GATEWAY_ADDRESSES) | Port: $(service_value robot_core ZKXS_GATEWAY_PORT)"
@@ -187,10 +320,6 @@ if [[ "$mode" == prepare ]]; then
     else
         report INFO "Deployment will grant Core device group $usb_gid read/write access to non-hub USB device nodes."
     fi
-    if GIT_OPTIONAL_LOCKS=0 "${workspace_git[@]}" diff --quiet HEAD -- docker/zkxs.env; then
-        using_defaults=true
-        report WARN 'Using the default configuration file. Edit docker/zkxs.env if these values need changing.'
-    fi
 fi
 if [[ "$check_only" == true ]]; then
     submodules=$("${workspace_git[@]}" submodule status --recursive -- model/planning/navigation2) || block 'Could not inspect the Git submodules.'
@@ -199,12 +328,7 @@ if [[ "$check_only" == true ]]; then
     fi
 fi
 
-image_inputs() {
-    local role=$1
-    local inputs=("$root/docker/$role/Dockerfile")
-    if [[ "$role" == vision ]]; then inputs+=("$root/docker/vision/jetson-runtime.sha256"); fi
-    cat "${inputs[@]}" | sha256sum | cut -d ' ' -f 1
-}
+image_inputs() { backend image-inputs "$1"; }
 
 core_image_issues() {
     local image=$1
@@ -214,6 +338,9 @@ core_image_issues() {
     fi
     if [[ $(docker image inspect -f '{{index .Config.Labels "org.zkxs.mola.dependencies"}}' "$image") != system-apt ]]; then
         issues+=('APT-managed MOLA dependencies are required (org.zkxs.mola.dependencies=system-apt)')
+    fi
+    if [[ $(docker image inspect -f '{{index .Config.Labels "org.zkxs.foxglove.source"}}' "$image") != colcon-v1 ]]; then
+        issues+=('Core must support the workspace-built read-only Foxglove bridge (org.zkxs.foxglove.source=colcon-v1)')
     fi
 }
 
@@ -243,8 +370,13 @@ for role in robot_core vision; do
         reasons+=("configured image $image is missing")
         if [[ "$mode" == update ]]; then update_missing=true; fi
     else
+        platform=$(service_value "$role" platform)
+        if [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" != "$platform" ]]; then
+            reasons+=("configured image $image does not target $platform")
+        fi
         stamp="$runtime/.image-inputs-$role"
-        if [[ -r "$stamp" && "$(<"$stamp")" != "$(image_inputs "$role")" ]]; then
+        fingerprint=$(image_inputs "$role")
+        if [[ -r "$stamp" && "$(<"$stamp")" != "$fingerprint" ]]; then
             reasons+=('image build inputs have changed')
         fi
         if [[ "$role" == robot_core ]]; then core_image_issues "$image" reasons; fi
@@ -265,15 +397,24 @@ if [[ "$requires_rebuild" == true ]]; then
 fi
 if [[ "$update_missing" == true ]]; then block 'A configured image is unavailable. Run a full deploy.'; fi
 for role in "${build_roles[@]}"; do report PASS "$role image is scheduled to build"; done
+expected=$(state snapshot)
+if [[ -s "$old_config" ]]; then
+    python3 -c 'import json,sys
+if json.load(open(sys.argv[1]))["name"] != json.load(open(sys.argv[2]))["name"]:
+    sys.exit("Compose project changed; retire the previous project explicitly before switching.")' "$old_config" "$config"
+else
+    cp "$config" "$old_config"
+fi
+# Use the deployed DDS mount location when comparing long-lived containers.
+for role in robot_core vision; do
+    state report "$role"
+done
 if [[ "$mode" == update ]]; then
+    cmp -s "$target_connect" "$installed_connect" || block 'Connection settings changed. Run a full deploy.'
+    state check
+    /usr/bin/python3 -B "$root/scripts/deployment.py" check <"$old_config"
     for role in robot_core vision; do
-        desired=$(docker image inspect --format '{{.Id}}' "$(service_value "$role" image)")
-        container=$(compose ps --status running -q "$role")
-        [[ -n "$container" ]] || block "$role is not running. Run a full deploy."
-        actual_image=$(docker inspect -f '{{.Image}}' "$container")
-        actual_workspace=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace/zkxs"}}{{.Source}}{{end}}{{end}}' "$container")
-        [[ "$actual_image" == "$desired" && "$actual_workspace" == "$(service_value "$role" workspace)" ]] ||
-            block "$role is not running on the configured image and checkout. Run a full deploy."
+        /usr/bin/python3 -B "$root/scripts/deployment.py" before "$role" <"$old_config" >/dev/null
     done
 fi
 if ((${#build_roles[@]})) || [[ "$check_only" == true ]]; then
@@ -290,20 +431,14 @@ if [[ "$using_defaults" == true ]]; then
         block 'Deployment canceled. The default configuration was not confirmed.'
     fi
 fi
-"${workspace_git[@]}" submodule update --init --recursive -- model/planning/navigation2 || block 'Could not prepare the pinned Git submodules.'
-
 units=(zkxs.service zkxs-discovery.service zkxs-nx-resources.service zkxs-robot-core-usb.service zkxs-robot-core-usb.timer)
-discovery_changed=false
 if [[ "$mode" == prepare ]]; then
-    if ! cmp -s "$root/docker/zkxs-discovery.service" /etc/systemd/system/zkxs-discovery.service ||
-       ! cmp -s "$env_file" "$runtime_env"; then
-        discovery_changed=true
-    fi
     install -d -m 0700 /var/backups/zkxs
     backup=$(mktemp -d /var/backups/zkxs/deploy.XXXXXX)
     paths=()
+    [[ ! -f "$runtime/docker/deploy.sh" ]] || paths+=(opt/zkxs/docker/deploy.sh)
     [[ ! -r "$runtime_env" ]] || paths+=("${runtime_env#/}")
-    [[ ! -r "$connect_env" ]] || paths+=(etc/zkxs/connect-runtime.env)
+    [[ ! -r "$installed_connect" ]] || paths+=(etc/zkxs/connect-runtime.env)
     [[ ! -e "$usb_rule" ]] || paths+=("${usb_rule#/}")
     [[ ! -x "$runtime/bin/nx_resource_sampler" ]] || paths+=(opt/zkxs/bin/nx_resource_sampler)
     for asset in "${runtime_assets[@]}"; do
@@ -347,14 +482,22 @@ for role in "${build_roles[@]}"; do
     while IFS=$'\t' read -r source_role key reference; do
         if [[ "$source_role" == "$role" ]]; then build_args+=(--build-arg "$key=$reference"); fi
     done < "$resolved_sources"
-    compose build "${build_args[@]}" "$role"
+    if [[ "$role" == robot_core ]]; then
+        ROBOT_CORE_IMAGE="zkxs/deploy-$role:$batch" compose build "${build_args[@]}" "$role"
+    else
+        ROBOT_VISION_IMAGE="zkxs/deploy-$role:$batch" compose build "${build_args[@]}" "$role"
+    fi
 done
+declare -A candidate
+for role in robot_core vision; do candidate[$role]=$(service_value "$role" image); done
+for role in "${build_roles[@]}"; do candidate[$role]="zkxs/deploy-$role:$batch"; done
 for role in robot_core vision; do
-    docker image inspect "$(service_value "$role" image)" >/dev/null
+    docker image inspect "${candidate[$role]}" >/dev/null
 done
 
 reasons=()
-core_image_issues "$(service_value robot_core image)" reasons
+backend images "${candidate[robot_core]}" "${candidate[vision]}"
+core_image_issues "${candidate[robot_core]}" reasons
 if ((${#reasons[@]})); then
     printf '[BLOCK] robot_core: %s\n' "${reasons[@]}" >&2
     block 'The built Core image does not meet the deployment requirements.'
@@ -364,6 +507,83 @@ if [[ ! "$deploy_user" =~ ^[a-z_][a-z0-9_-]*$ || ! "$vehicle" =~ ^[A-Za-z0-9_.-]
       "$vehicle" == . || "$vehicle" == .. ]]; then
     echo 'Invalid deployment user or vehicle ID.' >&2
     exit 2
+fi
+# Serialize against boot-time ExecStart independently of the public CLI.
+exec 8>/run/lock/zkxs-activation.lock
+flock 8
+old_state() { /usr/bin/python3 -B "$root/scripts/deployment.py" "$@" <"$old_config"; }
+maintenance() {
+    local active rc answer
+    active=$(old_state active)
+    [[ -n "$active" ]] || return 0
+    [[ "$active" != vision ]] || block 'Vision without a running Core: verify shutdown and stop it before deployment.'
+    if timeout 15 docker exec -i "$active" bash -ec \
+        'source /opt/ros/jazzy/setup.bash; source /workspace/zkxs/install/robot_core/setup.bash; exec python3 -B - maintenance' \
+        <"$root/scripts/deployment.py"; then
+        return 0
+    else
+        rc=$?
+    fi
+    [[ "$rc" == 75 && -t 0 ]] || block 'Cannot confirm a stopped vehicle and idle Task. No deployment changes applied.'
+    echo 'No chassis publisher. Physically verify standstill and disabled drive. Type STANDSTILL to confirm:' >&2
+    IFS= read -r answer && [[ $answer == STANDSTILL ]] || block 'Standstill not confirmed.'
+    # Recheck Task after the interactive pause.
+    timeout 15 docker exec -i "$active" bash -ec \
+        'source /opt/ros/jazzy/setup.bash; source /workspace/zkxs/install/robot_core/setup.bash; exec python3 -B - maintenance' \
+        <"$root/scripts/deployment.py" || [[ $? == 75 ]] || block 'Vehicle state changed.'
+}
+[[ "$(state snapshot)" == "$expected" ]] || block 'Configuration changed during image preparation.'
+revision=$("${workspace_git[@]}" rev-parse HEAD)
+maintenance
+# A durable systemd override protects even a legacy ExecStart after power loss.
+# Guard the installed CLI too. The stop branch still uses the old Compose
+# assets and dotenv, without requiring a receipt or the new Python helper.
+if [[ "$root" != "$runtime" && ( -f "$runtime/scripts/start.sh" || -f "$runtime/docker/deploy.sh" ) ]]; then
+    install -d -m 0755 "$runtime/scripts"
+    guarded=$(mktemp "$runtime/scripts/.start.XXXXXX")
+    install -m 0644 "$root/scripts/start.sh" "$guarded"
+    mv -fT "$guarded" "$runtime/scripts/start.sh"
+    sync -f "$runtime/scripts/start.sh"
+fi
+# Older units and active CLI wrappers could call docker/deploy.sh directly.
+# Keep only their stop verb until the systemd unit has been replaced.
+legacy_entry="$runtime/docker/deploy.sh"
+if [[ -f "$legacy_entry" ]]; then
+    guarded=$(mktemp "$runtime/docker/.stop.XXXXXX")
+    cat >"$guarded" <<'SH'
+#!/usr/bin/env bash
+[[ ${1:-} == stop ]] || exit 2
+exec bash /opt/zkxs/scripts/start.sh --runtime stop
+SH
+    mv -fT "$guarded" "$legacy_entry"
+    sync -f "$legacy_entry"
+fi
+gate=/etc/systemd/system/zkxs.service.d/90-zkxs-deploy.conf
+install -d -m 0755 "${gate%/*}"
+tmp_gate=$(mktemp "${gate%/*}/.gate.XXXXXX")
+printf '[Service]\nExecStart=\nExecStart=/bin/false\n' >"$tmp_gate"
+mv -fT "$tmp_gate" "$gate"
+sync -f "$gate"
+systemctl daemon-reload
+state begin "$previous" "$batch" "$revision"
+transaction=true
+if systemctl is-active --quiet zkxs.service; then systemctl stop zkxs.service; fi
+if [[ -n "$(old_state active)" ]]; then
+    old_state compile-model >"$build_config"
+    docker compose -f "$build_config" stop vision
+    docker compose -f "$build_config" stop robot_core
+fi
+for role in robot_core vision; do old_state stopped "$role"; done
+stage dependencies
+"${workspace_git[@]}" submodule update --init --recursive -- model/planning/navigation2 || block 'Could not prepare the pinned Git submodules.'
+for role in "${build_roles[@]}"; do
+    docker tag "zkxs/deploy-$role:$batch" "$(service_value "$role" image)"
+done
+if [[ "$vic_required" == on && "$mode" == prepare ]]; then
+    # Only a confirmed full deployment may install host packages.
+    backend prepare
+    compose config --format json >"$config" || block 'Failed to refresh VIC mounts.'
+    expected=$(state refresh-vic "$expected")
 fi
 IFS=: read -r _ _ deploy_uid deploy_gid _ deploy_home _ < <(getent passwd "$deploy_user")
 [[ "$deploy_uid" =~ ^[1-9][0-9]*$ && "$deploy_gid" =~ ^[0-9]+$ &&
@@ -379,6 +599,23 @@ if [[ -z "$legacy" ]]; then
 else
     connect+=(--legacy-dir "$legacy")
 fi
+# Use a one-shot container from the validated target, never exec a running service.
+# Recheck selection after installing prerequisites. Only VIC mounts may appear.
+[[ "$(state snapshot)" == "$expected" ]] || block 'Deployment inputs changed during preparation.'
+state build "$batch"
+state compile-model >"$build_config"
+for role in robot_core vision; do
+    stage "$role"
+    docker compose -f "$build_config" run -T --rm --no-deps --pull never --entrypoint /bin/bash "$role" \
+        /workspace/zkxs/scripts/build-workspace.sh "$role" "$vic_required" "$batch"
+    state verified "$batch" "$role"
+done
+stage verification
+compose config --format json >"$config"
+[[ "$(state snapshot)" == "$expected" ]] || block 'Configuration changed during deployment.'
+/usr/bin/python3 -B "$root/scripts/preflight_deploy.py" --runtime "$dds_mode" <"$config"
+for role in robot_core vision; do state verified "$batch" "$role"; done
+stage identity
 "${connect[@]}" init
 if [[ "$mode" == prepare ]]; then
     install -d -m 0755 /etc/zkxs
@@ -386,20 +623,16 @@ if [[ "$mode" == prepare ]]; then
     install -m 0644 "$env_file" "$runtime_tmp"
     mv -f -- "$runtime_tmp" "$runtime_env"
 fi
+connect_env=$installed_connect
 connect_tmp=$(mktemp /etc/zkxs/connect-runtime.XXXXXX)
-printf 'ZKXS_CONNECT_HOST_DIR=%s/connect/%s\nZKXS_CONNECT_UID=%s\nZKXS_CONNECT_GID=%s\n' \
-    "$deploy_home" "$vehicle" "$deploy_uid" "$deploy_gid" >"$connect_tmp"
-if cmp -s "$connect_tmp" "$connect_env"; then
-    rm -f -- "$connect_tmp"
-else
-    mv -f -- "$connect_tmp" "$connect_env"
-    compose config --format json >"$config"
-fi
-
+install -m 0600 "$target_connect" "$connect_tmp"
+mv -fT "$connect_tmp" "$connect_env"
+stage runtime
 if [[ "$mode" == prepare ]]; then
     for asset in "${runtime_assets[@]}"; do
         if [[ "$root" != "$runtime" ]]; then
-            install -D -m 0644 "$root/$asset" "$runtime/$asset"
+            install -D -m 0644 "$root/$asset" "$runtime/$asset.new"
+            mv -fT "$runtime/$asset.new" "$runtime/$asset"
         fi
     done
     install -m 0644 "$root/docker/zkxs.service" /etc/systemd/system/
@@ -418,36 +651,7 @@ if [[ "$mode" == prepare ]]; then
     systemctl start zkxs-robot-core-usb.service zkxs-robot-core-usb.timer
 fi
 
-prepare_camera_directory
-for role in robot_core vision; do
-    workspace=$(service_value "$role" workspace)
-    image=$(service_value "$role" image)
-    desired=$(docker image inspect --format '{{.Id}}' "$image")
-    container=$(compose ps --status running -q "$role")
-    if [[ -n "$container" ]]; then
-        actual_workspace=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace/zkxs"}}{{.Source}}{{end}}{{end}}' "$container")
-        [[ "$actual_workspace" == "$workspace" ]] || { echo "$role workspace mismatch" >&2; exit 1; }
-        actual_image=$(docker inspect -f '{{.Image}}' "$container")
-    else
-        actual_image=
-    fi
-    if [[ "$role" == robot_core && "$actual_image" == "$desired" ]] &&
-        ! docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' "$container" | grep -Fx /run/zkxs-camera >/dev/null; then
-        # A full deploy can still be building alongside a pre-upgrade container.
-        actual_image=
-    fi
-    if [[ "$actual_image" == "$desired" ]]; then
-        compose exec -T "$role" bash /workspace/zkxs/scripts/build-workspace.sh "$role"
-    elif [[ "$mode" == update ]]; then
-        echo "$role is not running on the configured image. Run a full deploy." >&2
-        exit 1
-    else
-        # The Core projects /dev read-only, so runc cannot mount a TTY console there.
-        compose run -T --rm --no-deps --pull never --entrypoint /bin/bash "$role" \
-            /workspace/zkxs/scripts/build-workspace.sh "$role"
-    fi
-done
-
+stage resources
 # Read the build output directly because symlink-install uses container paths.
 workspace=$(service_value robot_core workspace)
 install -D -m 0755 "$workspace/build/robot_core/zkxs_vehicle_gateway/nx_resource_sampler" \
@@ -458,13 +662,27 @@ if [[ -f /etc/systemd/system/zkxs-nx-resources.service ]]; then
 fi
 
 if [[ "$mode" == prepare ]]; then
-    for role in robot_core vision; do image_inputs "$role" >"$runtime/.image-inputs-$role"; done
+    for role in robot_core vision; do
+        fingerprint=$(image_inputs "$role")
+        printf '%s\n' "$fingerprint" >"$runtime/.image-inputs-$role"
+    done
+    stage network
+    wifi_power_save apply
     systemctl enable zkxs.service
-    if [[ "$discovery_changed" == true ]] && systemctl is-active --quiet zkxs.service; then
-        systemctl restart zkxs-discovery.service
-    fi
-    [[ "$(sha256sum -- "$airy_file")" == "$airy_checksum" ]] ||
-        block 'Airy configuration changed during deployment. Check and deploy again.'
-    airy_config apply
+    [[ "$(sha256sum -- "$lidar_file")" == "$lidar_checksum" ]] ||
+        block 'LiDAR configuration changed during deployment. Check and deploy again.'
+    lidar_config apply
 fi
+stage activation
+installed_model >"$config"
+check_runtime_assets "${runtime_assets[@]}"
+cmp -s "$root/docker/zkxs.service" /etc/systemd/system/zkxs.service
+/usr/bin/python3 -B "$runtime/scripts/preflight_deploy.py" --runtime "$dds_mode" <"$config"
+# The installed entry now checks DEPLOYING independently of the old unit.
+unlink "$gate"
+systemctl daemon-reload
+systemctl show -p ExecStart --value zkxs.service | grep -Fq '/opt/zkxs/scripts/start.sh --runtime start'
+if [[ -f "$legacy_entry" ]]; then unlink "$legacy_entry"; fi
+state success "$batch"
+transaction=false
 echo 'Builds ready. Start business services with sudo bash scripts/start.sh.'

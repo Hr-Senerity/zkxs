@@ -67,7 +67,7 @@ def exercise(c, identity, args, sim, fixture_session, gateway):
     eventually(sim.locked)
     c.request('POST',path+'/reference',409,ref(7),writer)
     upload()
-    c.request('POST',lease_path+'/renew',200,op(lease['control_revision'],**fields),writer)
+    c.request('POST',lease_path+'/renew',200,op(lease['control_revision'],renew_seq='1',**fields),writer)
     ready=eventually(lambda: v if (v:=task())['resume_allowed'] else None)
     resumed=c.request('POST',path+'/resume',202,ref(8,revision=ready['revision']),writer)['task']
     assert resumed['task_id']==blocked['task_id'] and int(resumed['execution_epoch'])>int(blocked['execution_epoch'])

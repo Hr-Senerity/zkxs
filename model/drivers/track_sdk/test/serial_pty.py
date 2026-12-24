@@ -3,6 +3,7 @@ import binascii
 import os
 from pathlib import Path
 import pty
+import select
 import signal
 import struct
 import subprocess
@@ -17,7 +18,7 @@ from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu
-from zkxs_velocity_arbiter.msg import ArbiterStatus, DriveSafety, SpeedAuthorization
+from zkxs_velocity_arbiter.msg import DriveSafety
 
 
 def packet(kind, payload):
@@ -25,8 +26,8 @@ def packet(kind, payload):
     return b'\xa5\x5a' + body + struct.pack('<H', binascii.crc_hqx(body, 65535))
 
 
-def heartbeat():
-    return packet(0x23, struct.pack('<II', 1, 0x5A4B00D6))
+def heartbeat(model=0x5A4B0001):
+    return packet(0x23, struct.pack('<II', 1, model))
 
 
 def state(mode=4, speed=0.0, right=None, valid=5):
@@ -46,7 +47,6 @@ def main():
     rclpy.init()
     node = rclpy.create_node('track_sdk_pty_test')
     safety, odom, imu, diag = [], [], [], []
-    status_pub = node.create_publisher(ArbiterStatus, '/control/arbiter_status', 1)
     velocity_pub = node.create_publisher(TwistStamped, '/control/cmd_vel', 1)
     for topic, message, records in [
         ('/control/drive_safety', DriveSafety, safety),
@@ -72,11 +72,23 @@ def main():
         str(config),
         '-p', 'serial_device:=' + os.ttyname(slave), '-p', 'body_estop_configured:=0'])
     try:
+        # DIFF2 shares diff_t with TRACK, but must never identify as this vehicle.
+        for wrong in (0x5A4B0002, 0x5A4B0006):
+            safety.clear()
+            for _ in range(100):
+                send(heartbeat(wrong) + state(), .02)
+                if safety and safety[-1].state_fresh:
+                    break
+            assert safety and safety[-1].state_fresh and not safety[-1].healthy
+            assert not safety[-1].driver_instance and not safety[-1].control_modes
+            print(f'PASS rejected non-TRACK heartbeat {wrong:#010x}')
         for _ in range(100):
             send(heartbeat() + state(), .02)
             if safety and safety[-1].healthy and odom and imu:
                 break
         assert safety and safety[-1].healthy and odom and imu
+        assert safety[-1].chassis_type == 'diff_t' and safety[-1].driver_instance
+        assert list(safety[-1].control_modes) == ['steering']
         print('PASS heartbeat / STATE / odom / IMU')
         frame = state()
         send(frame[:19], .004)
@@ -125,6 +137,8 @@ def main():
         print('PASS V1 and bad CRC cannot refresh V2 STATE')
         send(state())
         assert safety[-1].healthy
+        assert safety[-1].chassis_type == 'diff_t' and safety[-1].driver_instance
+        assert list(safety[-1].control_modes) == ['steering']
         print('PASS heartbeat alone cannot extend STATE / recovery / CRC')
         send(heartbeat())
         for _ in range(115):
@@ -136,7 +150,7 @@ def main():
             assert int(fields[field]) > 0, field
         assert not int(fields['motion_queue_overflow_events'])
 
-        # D6, 22 mm radius. Reproduce measured vx=0.000179987 and wz=0.00179987.
+        # track, 22 mm radius. Reproduce measured vx=0.000179987 and wz=0.00179987.
         edge = 0.001 / 0.022
         noise = 2 * 0.00017998708412051198 / 0.022
         resting = odom[-1].pose.pose
@@ -196,29 +210,116 @@ def main():
         assert safety[-1].healthy
         print('PASS STATE cannot extend heartbeat / fresh recovery')
         # Isolated PTY only. Two independently timestamped samples with
-        # identical values must yield identical 14-byte CMD frames.
-        assert status_pub.get_subscription_count() and velocity_pub.get_subscription_count()
+        # identical values must yield identical 18-byte CMD frames.
+        assert velocity_pub.get_subscription_count() == 1
+        assert not node.get_subscriptions_info_by_topic('/control/arbiter_status')
+        assert not node.get_publishers_info_by_topic('/control/arbiter_status')
         os.set_blocking(master, False)
-        expected = packet(0x21, struct.pack('<ff', .25, -.50))
-        assert len(expected) == 14 and len(state()) == 40 and len(heartbeat()) == 14
-        for _ in range(2):
-            send(heartbeat() + state())
+        expected = packet(0x24, struct.pack('<fff', .25, 0., -.50))
+        assert len(expected) == 18 and len(state()) == 40 and len(heartbeat()) == 14
+        zero_cmd = packet(0x24, struct.pack('<fff', 0., 0., 0.))
+
+        def read_cmd():
+            try:
+                return os.read(master, 256)
+            except BlockingIOError:
+                return b''
+
+        def sample(vx=.25, vy=0., wz=-.50, offset_ms=0, frame='base_link'):
             twist = TwistStamped()
-            twist.header.stamp = node.get_clock().now().to_msg()
-            twist.header.frame_id = 'base_link'
-            twist.twist.linear.x, twist.twist.angular.z = .25, -.50
-            status = ArbiterStatus(stamp=twist.header.stamp, state=ArbiterStatus.DRIVING,
-                                   lease_epoch=1, source=SpeedAuthorization.NAVIGATION,
-                                   drive_healthy=True, health_fresh=True)
-            status_pub.publish(status)
+            now = node.get_clock().now().nanoseconds
+            stamp = now + offset_ms * 1_000_000
+            twist.header.stamp.sec, twist.header.stamp.nanosec = divmod(stamp, 1_000_000_000)
+            twist.header.frame_id = frame
+            twist.twist.linear.x, twist.twist.linear.y, twist.twist.angular.z = vx, vy, wz
+            return twist
+
+        def check(twist, want):
             velocity_pub.publish(twist)
-            pump(.035)
-            actual = os.read(master, 256)
-            assert actual == expected, actual.hex(' ')
-        for _ in range(10):
+            send(state(), .020)
+            actual = read_cmd()
+            assert actual == want, (actual.hex(' '), want.hex(' '))
+
+        for _ in range(8):
+            check(sample(0., 0., 0.), zero_cmd)
+        check(sample(), expected)
+        old = sample()
+        check(old, expected)
+        check(sample(0., 0., 0.), zero_cmd)
+        check(old, b'')
+        print('PASS cmd_vel only / continuous zero / repeated motion / old motion after zero')
+
+        for bad in (dict(vy=.125), dict(vx=float('nan')), dict(wz=float('inf')),
+                    dict(frame='odom'), dict(offset_ms=35)):
+            check(sample(), expected)
+            check(sample(**bad), zero_cmd)
+            send(state(), .025)
+            assert not read_cmd()  # Future samples must not become valid in the inbox.
+        check(sample(offset_ms=-120), b'')
+        check(sample(), expected)
+        malformed = sample()
+        malformed.header.stamp.sec = -1
+        check(malformed, zero_cmd)
+        print('PASS lateral / nonfinite / frame / future / stale / malformed stamp, fresh recovery')
+
+        for blocked in (0, 8, 5):
+            check(sample(), expected)
+            send(state(mode=blocked), .015)
+            assert read_cmd() == (zero_cmd if blocked == 5 else b'')
+            before_recovery = sample()
+            velocity_pub.publish(before_recovery)
+            pump(.015)
             send(state())
-        assert os.read(master, 256) == packet(0x21, struct.pack('<ff', 0., 0.))
-        print('PASS CMD V2 exact bytes / repeated payload / stale ROS command stops')
+            check(before_recovery, b'')
+            assert safety[-1].healthy and safety[-1].automatic_mode
+        print('PASS manual / park / estop block, require a new sample after recovery')
+
+        for duplicate in (False, True):
+            send(heartbeat() + state())
+            started = time.monotonic()
+            last = sample()
+            check(last, expected)
+            actual = b''
+            while not actual and time.monotonic() - started < .18:
+                if duplicate:
+                    velocity_pub.publish(last)
+                send(state(), 0)
+                if select.select([master], [], [], .008)[0]:
+                    actual = read_cmd()
+            elapsed = time.monotonic() - started
+            assert actual == zero_cmd and .099 <= elapsed < .16, (actual.hex(), elapsed)
+            pump(.005)
+            assert safety[-1].healthy and safety[-1].state_fresh
+            check(last, b'')
+            check(sample(), expected)
+            check(sample(0., 0., 0.), zero_cmd)
+            print(f'PASS 100ms stop duplicate={duplicate} observed={elapsed*1000:.1f}ms / resume')
+        # An otherwise fresh command created before the timeout stop cannot restart motion.
+        for _ in range(7):
+            send(state())
+        assert read_cmd() == zero_cmd
+        check(sample(offset_ms=-65), b'')
+        # Let the next backdated stamp fall strictly AFTER the stop boundary.
+        for _ in range(5):
+            send(state())
+        started = time.monotonic()
+        check(sample(offset_ms=-50), expected)
+        while time.monotonic() - started < .09:
+            send(state(), 0)
+            if select.select([master], [], [], .006)[0]:
+                break
+        elapsed = time.monotonic() - started
+        assert read_cmd() == zero_cmd and .049 <= elapsed < .09, elapsed
+        print(f'PASS 50ms old sample, remaining watchdog observed={elapsed*1000:.1f}ms')
+
+        # A not-yet-delivered command created just before a board restart is still <100 ms old.
+        check(sample(), expected)
+        queued = sample()
+        send(packet(0x23, struct.pack('<II', 2, 0x5A4B0001)) + state(), .02)
+        check(queued, b'')
+        check(sample(), expected)
+        check(sample(0., 0., 0.), zero_cmd)
+        print('PASS board generation change blocks delayed pre-restart motion')
         os.close(master)
         master = -1
         pump(.09)
