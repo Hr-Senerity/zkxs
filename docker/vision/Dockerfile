@@ -7,11 +7,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY jetson-runtime.sha256 /tmp/jetson-runtime.sha256
-RUN --mount=type=cache,id=zkxs-jetson-packages,target=/var/cache/zkxs-jetson,sharing=locked \
+RUN --mount=type=cache,id=aether-jetson-packages,target=/var/cache/aether-jetson,sharing=locked \
     set -eu; \
     mkdir -p /jetson-root; \
     while read -r sha path; do \
-        package="/var/cache/zkxs-jetson/${path##*/}"; \
+        package="/var/cache/aether-jetson/${path##*/}"; \
         if [ ! -f "$package" ] || ! printf '%s  %s\n' "$sha" "$package" | sha256sum -c --status -; then \
             for delay in 1 2 3 4 5 6 7 8; do \
                 if curl --fail --show-error --silent --location --connect-timeout 15 \
@@ -49,7 +49,7 @@ RUN test "$TARGETARCH" = arm64 \
 
 COPY --from=jetson-runtime /jetson-root/usr/ /usr/
 RUN printf '%s\n' /usr/local/cuda-12.6/targets/aarch64-linux/lib \
-        /usr/lib/aarch64-linux-gnu/nvidia > /etc/ld.so.conf.d/zkxs-jetson.conf \
+        /usr/lib/aarch64-linux-gnu/nvidia > /etc/ld.so.conf.d/aether-jetson.conf \
     && ln -sfn libnvinfer.so.10 /usr/lib/aarch64-linux-gnu/libnvinfer.so \
     && ln -sfn libnvinfer_plugin.so.10 /usr/lib/aarch64-linux-gnu/libnvinfer_plugin.so \
     && ldconfig \

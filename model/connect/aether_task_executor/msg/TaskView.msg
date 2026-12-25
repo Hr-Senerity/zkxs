@@ -1,0 +1,6 @@
+aether_task_executor/TaskStatus task
+bool resume_allowed
+string resume_block_reason
+uint64 soft_continue_generation
+string reset_request_id
+int64 eligibility_sample_ns

@@ -26,12 +26,12 @@ ip -details link show dev can1
 
 ## 三包构建与接口兼容
 
-随车型选型构建，复用项目的 `model/common/odom_all_model`、`model/common/zkxs_device_launch` 和 `model/control/zkxs_velocity_arbiter`。SDK 直接使用标准 `DriveSafety`、`ArbiterStatus`、`TwistStamped` 与 `UInt8`。不要求仲裁器增加车型字段、专用来源话题或机械回执。
+随车型选型构建，复用项目的 `model/common/odom_all_model`、`model/common/aether_device_launch` 和 `model/control/aether_velocity_arbiter`。SDK 直接使用标准 `DriveSafety`、`ArbiterStatus`、`TwistStamped` 与 `UInt8`。不要求仲裁器增加车型字段、专用来源话题或机械回执。
 
 加载 ROS 2 环境后，在项目根目录执行以下命令。这里仅构建三包及所需的项目依赖，不会启动节点。
 
 ```bash
-colcon build --base-paths model/common/zkxs_device_launch model/control/zkxs_velocity_arbiter model/drivers/ranger_mini_sdk model/vehicle/ranger_mini_sensor_kit model/launch/ranger_mini_launch --cmake-args -DRM3_REQUIRE_PROJECT=ON -DBUILD_TESTING=ON
+colcon build --base-paths model/common/aether_device_launch model/control/aether_velocity_arbiter model/drivers/ranger_mini_sdk model/vehicle/ranger_mini_sensor_kit model/launch/ranger_mini_launch --cmake-args -DRM3_REQUIRE_PROJECT=ON -DBUILD_TESTING=ON
 source install/setup.bash
 ctest --test-dir build/ranger_mini_sdk --output-on-failure
 ```

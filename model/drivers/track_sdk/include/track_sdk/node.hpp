@@ -18,7 +18,7 @@
 #include "track_sdk/battery.hpp"
 #include "track_sdk/motion_limits.hpp"
 #include "track_sdk/protocol.hpp"
-#include "zkxs_velocity_arbiter/msg/drive_safety.hpp"
+#include "aether_velocity_arbiter/msg/drive_safety.hpp"
 
 namespace track_sdk
 {
@@ -29,7 +29,7 @@ public:
   ~Driver() override;
 
 private:
-  using Safety = zkxs_velocity_arbiter::msg::DriveSafety;
+  using Safety = aether_velocity_arbiter::msg::DriveSafety;
   using Twist = geometry_msgs::msg::TwistStamped;
 
   struct Sample

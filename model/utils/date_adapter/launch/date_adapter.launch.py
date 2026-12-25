@@ -1,6 +1,6 @@
 from launch import LaunchDescription
 from launch.actions import OpaqueFunction
-from zkxs_device_launch import claim
+from aether_device_launch import claim
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, OrSubstitution, PathJoinSubstitution

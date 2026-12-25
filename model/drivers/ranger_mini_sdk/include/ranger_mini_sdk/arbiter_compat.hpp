@@ -2,11 +2,11 @@
 
 #include "ranger_mini_sdk/core.hpp"
 #include <algorithm>
-#include <zkxs_velocity_arbiter/msg/arbiter_status.hpp>
-#include <zkxs_velocity_arbiter/msg/drive_safety.hpp>
+#include <aether_velocity_arbiter/msg/arbiter_status.hpp>
+#include <aether_velocity_arbiter/msg/drive_safety.hpp>
 
 namespace rm3::bridge {
-namespace msg = zkxs_velocity_arbiter::msg;
+namespace msg = aether_velocity_arbiter::msg;
 
 // The single physical body latch occupies the mandatory stop channel. There is
 // no second independent source. Expose the physical inventory in diagnostics.

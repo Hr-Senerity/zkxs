@@ -1,3 +1,0 @@
-bool accepted
-string error_code
-zkxs_task_executor/OrderedTaskStatus task

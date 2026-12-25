@@ -6,7 +6,7 @@ Core 的 colcon 工作区编译本包。镜像只提供 Jazzy、C++20 工具链�
 
 - [Foxglove ROS 3.6.3](https://github.com/foxglove/foxglove-sdk/tree/75c8abe7478a5a265a17d1dbcf0e1b69d2fed540/ros/src/foxglove_bridge)，标签 `ros-v3.6.3`。本次下载 [源码归档](https://codeload.github.com/foxglove/foxglove-sdk/tar.gz/refs/tags/ros-v3.6.3) SHA-256 为 `c3fe5eb142f79cc5c3ed693baeb3f05dd53673ddc1f7eb61967e1974a6201d43`。仅复用上游 `src/message_definition_cache.cpp` 和 `include/foxglove_bridge/` 下的 `message_definition_cache.hpp`、`utils.hpp`，负责 ROS 消息定义解析。
 - [Foxglove C++ SDK 0.30.2](https://github.com/foxglove/foxglove-sdk/releases/tag/sdk%2Fv0.30.2) 的 Linux GNU aarch64、x86_64 原始发行 ZIP 随仓保存。[SHA256SUMS](vendor/SHA256SUMS) 与上游该版 [CMakeLists.txt](https://github.com/foxglove/foxglove-sdk/blob/75c8abe7478a5a265a17d1dbcf0e1b69d2fed540/ros/src/foxglove_bridge/CMakeLists.txt) 一致。两份上游项目均为 Foxglove Technologies Inc 的 [MIT 许可](LICENSE)，随包安装保留。
-- 定制节点、构建与启动管理由本项目维护。配置阶段只校验并展开目标架构原包，在本地将 C++ 包装源码和预编译的静态 C 库链接为 `libzkxs_foxglove_sdk.so`，关闭 Remote Access，不安装或使用压缩包内的通用动态库。构建不下载、打补丁或查找系统 Bridge。
+- 定制节点、构建与启动管理由本项目维护。配置阶段只校验并展开目标架构原包，在本地将 C++ 包装源码和预编译的静态 C 库链接为 `libaether_foxglove_sdk.so`，关闭 Remote Access，不安装或使用压缩包内的通用动态库。构建不下载、打补丁或查找系统 Bridge。
 
 ## 可见范围与验证
 

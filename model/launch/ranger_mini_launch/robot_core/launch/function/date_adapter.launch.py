@@ -4,7 +4,7 @@ import runpy
 from ament_index_python.packages import get_package_share_path
 from launch.actions import EmitEvent
 from launch.events import Shutdown
-from zkxs_device_launch import Owner, hardware
+from aether_device_launch import Owner, hardware
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction, RegisterEventHandler, TimerAction
@@ -55,7 +55,7 @@ def start_adapters(context):
     hw = hardware(package)
     runpy.run_path(str(package / 'vehicle_config.py'))['check_sources'](
         package / 'robot_core/config', hw['lidar'], hw['imu'], Path(params))
-    owner = getattr(context, '_zkxs_lidar', None)
+    owner = getattr(context, '_aether_lidar', None)
     if owner is None:
         Owner('lidar')  # Standalone replay excludes the hardware pipeline.
     Owner('airy_imu_adapter')

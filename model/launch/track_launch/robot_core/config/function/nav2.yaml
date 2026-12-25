@@ -3,7 +3,7 @@ planner_server:
     expected_planner_frequency: 2.0
     planner_plugins: [GridBased, ReverseExit, SingleExit]
     GridBased:
-      plugin: zkxs_cost_aware_smac::CostAwareSmacLattice
+      plugin: aether_cost_aware_smac::CostAwareSmacLattice
       tolerance: 0.10
       allow_unknown: true
       # Two searches (including clearance passes) and a 0.30 s wait must
@@ -19,7 +19,7 @@ planner_server:
 
     # Only the dedicated BT branch consumes this reverse-first candidate.
     ReverseExit:
-      plugin: zkxs_cost_aware_smac::ReverseExit
+      plugin: aether_cost_aware_smac::ReverseExit
       tolerance: 0.10
       allow_unknown: true
       # Budget the extra search inside the existing navigation watchdogs.
@@ -34,7 +34,7 @@ planner_server:
 
     # Only for the guarded single-goal recovery tree.
     SingleExit:
-      plugin: zkxs_cost_aware_smac::SingleExit
+      plugin: aether_cost_aware_smac::SingleExit
       tolerance: 0.10
       allow_unknown: true
       # Budget the extra search inside the existing navigation watchdogs.
@@ -98,22 +98,22 @@ controller_server:
     progress_checker_plugins: [progress_checker]
     goal_checker_plugins: [goal_checker, arc_goal]
     progress_checker:
-      plugin: zkxs_dwb_hot::HotProgressChecker
+      plugin: aether_dwb_hot::HotProgressChecker
       required_movement_radius: 0.10
       required_movement_angle: 0.5
       movement_time_allowance: 5.0
     goal_checker:
-      plugin: zkxs_dwb_hot::HotGoalChecker
+      plugin: aether_dwb_hot::HotGoalChecker
       xy_goal_tolerance: 0.15
       yaw_goal_tolerance: 0.20
     # ArcRetreat runs only after a failed forward replan.
     arc_goal:
-      plugin: zkxs_dwb_hot::HotGoalChecker
+      plugin: aether_dwb_hot::HotGoalChecker
       xy_goal_tolerance: 0.030
       yaw_goal_tolerance: 0.15
       stateful: false
     ArcRetreat:
-      plugin: zkxs_mppi_planner::ArcRetreat
+      plugin: aether_mppi_planner::ArcRetreat
       require_low_ray_coverage: true
       closed_site_recent_track: false
       motion_model: DiffDrive
@@ -156,7 +156,7 @@ controller_server:
         cost_weight: 8.0
         offset_from_furthest: 3
     FollowPath:
-      plugin: zkxs_mppi_planner::TrackMppi
+      plugin: aether_mppi_planner::TrackMppi
       obstacle_resume_scan_topic: /lidar/points_filtered
       motion_model: DiffDrive
       batch_size: 600
@@ -263,7 +263,7 @@ behavior_server:
     enable_stamped_cmd_vel: true
     behavior_plugins: [backup, wait]
     backup:
-      plugin: zkxs_dwb_hot::GuardedBackUp
+      plugin: aether_dwb_hot::GuardedBackUp
     wait:
       plugin: nav2_behaviors::Wait
 
@@ -272,7 +272,7 @@ bt_navigator:
     default_nav_to_pose_bt_xml: "$(find-pkg-share track_launch)/robot_core/config/function/track_navigate_to_pose.xml"
     default_nav_through_poses_bt_xml: "$(find-pkg-share track_launch)/robot_core/config/function/track_navigate_through_poses.xml"
     error_code_names: [follow_path_error_code, compute_path_error_code, backup_error_code, exit_error]
-    plugin_lib_names: [zkxs_track_navigation_bt]
+    plugin_lib_names: [aether_track_navigation_bt]
     # BT request response and subsequent cancellation result, in milliseconds.
     default_server_timeout: 1000
     default_cancel_timeout: 1000

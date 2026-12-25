@@ -6,7 +6,7 @@
 int main(int argc, char ** argv)
 {
   if (argc == 2 && std::string_view(argv[1]) == "--build-id") {
-    std::cout << "zkxs-readonly-1/3.6.3/0.30.2" << std::endl;
+    std::cout << "aether-readonly-1/3.6.3/0.30.2" << std::endl;
     return 0;
   }
   if (argc != 1) return 2;  // No remaps or parameter overrides.
