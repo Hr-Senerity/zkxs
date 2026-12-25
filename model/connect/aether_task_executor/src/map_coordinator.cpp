@@ -387,7 +387,7 @@ struct MapCoordinator::Impl
     for (const auto & stamp : samples) {
       if (ns(stamp) > pose_after && ns(stamp) > last_matching && fresh(stamp, 2000) &&
         tf->canTransform("map", "base_link", rclcpp::Time(stamp)) &&
-        tf->canTransform("map", "rslidar", rclcpp::Time(stamp)))
+        tf->canTransform("map", "lidar_link", rclcpp::Time(stamp)))
       {
         last_matching = ns(stamp);
         newest_fresh |= fresh(stamp, 1300);

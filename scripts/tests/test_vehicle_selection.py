@@ -288,7 +288,7 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(hw['lidar']['diagnostic_id'], 'livox_mid360s')
         device = self.track / 'robot_core/config/devices/mid360s.yaml'
         original = device.read_text()
-        for token in ('192.168.1.50/24', 'host_ip: 192.168.1.50', '56000', '56301', 'rslidar'):
+        for token in ('192.168.1.50/24', 'host_ip: 192.168.1.50', '56000', '56301', 'lidar_link'):
             device.write_text(original.replace(token, token + '1'))
             with self.assertRaises(ValueError):
                 validate(self.services)
@@ -377,7 +377,7 @@ class SelectionTest(unittest.TestCase):
         path = kit / 'urdf/track_sensor_kit.urdf.xacro'
         with patch.object(sys, 'path', [str(self.root / 'model/common/aether_device_launch'), *sys.path]):
             render = runpy.run_path(str(kit / 'launch/track_sensor_kit.launch.py'))['render']
-        frames = ['rslidar', 'imu_link', 'camera_link']
+        frames = ['lidar_link', 'imu_link', 'camera_link']
 
         def mounts(lidar):
             models = dict(lidar_model=lidar, camera_model='orbbec_gemini_345lg')
@@ -392,10 +392,10 @@ class SelectionTest(unittest.TestCase):
         macro = '<xacro:macro name="lidar_livox_mid360s">'
         head, tail = source.split(macro)
         sample = '0.123 0.234 0.345'
-        original_xyz = mid['rslidar']['xyz']
+        original_xyz = mid['lidar_link']['xyz']
         path.write_text(head + macro + tail.replace(original_xyz, sample, 1))
         self.assertEqual(mounts('rs_airy'), airy)
-        mid['rslidar']['xyz'] = sample
+        mid['lidar_link']['xyz'] = sample
         self.assertEqual(mounts('livox_mid360s'), mid)
         for invalid in ('nan 0 0', '0 0', '0 0 0 0'):
             path.write_text(head + macro + tail.replace(original_xyz, invalid, 1))
@@ -835,6 +835,78 @@ class SelectionTest(unittest.TestCase):
         self.check_launch(self.track, 'livox_mid360s')
         self.check_launch(self.mini)
 
+    def test_lidar_box_selection(self):
+        for package, model, limits in [
+                (self.track, 'rs_airy', [-.29, .31, -.20, .20, -.34, .05]),
+                (self.track, 'livox_mid360s', [-.31, .29, -.20, .20, -.34, .05]),
+                (self.mini, 'rs_airy', [-.674, .048, -.264, .25, -.636, .007])]:
+            env = {'AETHER_LIDAR_MODEL': model, 'AETHER_IMU_MODEL': model,
+                   'AETHER_VEHICLE_TYPE': package.name.removesuffix('_launch'),
+                   'AETHER_LIDAR_HOST_INTERFACE': 'enP8p1s0'}
+            hw = source_hardware(self.root, package, env)
+            self.assertEqual(list(hw['box'].values()), limits)
+            self.assertEqual(hw['lidar']['frame'], 'lidar_link')
+            cfg = package / 'robot_core/config/function'
+            self.assertEqual(yaml.safe_load((cfg / 'mola.yaml').read_text())[
+                'environment']['MOLA_TF_FOOTPRINT_LINK'], '')
+            self.assertEqual(yaml.safe_load((cfg / 'date_adapter.yaml').read_text())[
+                'pointcloud_filter']['ros__parameters']['voxel_filter']['leaf_size_m'], 0.05)
+
+    def test_invalid_lidar_box(self):
+        path = self.track / 'robot_core/config/function/date_adapter.yaml'
+        original = path.read_text()
+        for before, after in [('rs_airy:', 'other:'), ('min_x_m:', 'extra:'),
+                              ('min_x_m: -0.29', 'min_x_m: 0.42'),
+                              ('min_x_m: -0.29', 'min_x_m: .nan'),
+                              ('min_x_m: -0.29', 'min_x_m: false'),
+                              ('min_x_m: -0.29', 'min_x_m: -0.29\n          min_x_m: 0.0'),
+                              ('max_z_m: 0.05', 'max_z_m: .inf')]:
+            with self.subTest(after=after):
+                path.write_text(original.replace(before, after, 1))
+                with self.assertRaisesRegex(ValueError, 'box_filter|duplicate'):
+                    source_hardware(self.root, self.track, {})
+        path.write_text(original)
+
+    @unittest.skipUnless(os.getenv('ROS_DISTRO') == 'jazzy', 'needs Jazzy launch_ros')
+    def test_lidar_replay_and_mola_override(self):
+        from launch import LaunchContext
+        from launch.actions import SetEnvironmentVariable
+        with patch.object(sys, 'path', [str(ROOT / 'model/common/aether_device_launch'), *sys.path]):
+            generic = runpy.run_path(str(ROOT / 'model/utils/date_adapter/launch/date_adapter.launch.py'))
+            resolve = generic['selected_parameters']
+            self.assertEqual(resolve(ROOT / 'model/utils/date_adapter/config/date_adapter.yaml'), ({}, {}))
+            for package, model in [(self.track, 'rs_airy'), (self.track, 'livox_mid360s'),
+                                   (self.mini, 'rs_airy')]:
+                env = {'AETHER_VEHICLE_TYPE': package.name.removesuffix('_launch'),
+                       'AETHER_LIDAR_MODEL': model, 'AETHER_IMU_MODEL': model,
+                       'AETHER_LIDAR_HOST_INTERFACE': 'enP8p1s0'}
+                selected = source_hardware(self.root, package, env)
+                shutil.copyfile(ROOT / 'scripts/vehicle_config.py', package / 'vehicle_config.py')
+                cfg = package / 'robot_core/config/function'
+                with patch.dict(os.environ, env), patch.dict(
+                        resolve.__globals__, get_package_share_path=lambda _: package,
+                        hardware=lambda _: selected):
+                    box, imu = resolve(cfg / 'date_adapter.yaml')
+                self.assertEqual(box, selected['box'])
+                self.assertEqual(bool(imu), model == 'livox_mid360s')
+
+                start = runpy.run_path(str(package / 'robot_core/launch/function/mola.launch.py'))['start_mola']
+                custom = yaml.safe_load((cfg / 'mola.yaml').read_text())
+                custom['environment']['MOLA_TF_FOOTPRINT_LINK'] = 'base_footprint'
+                path = self.root / 'override.yaml'
+                path.write_text(yaml.safe_dump(custom))
+                ctx = LaunchContext()
+                ctx.launch_configurations['config_file'] = str(path)
+                with patch.dict(start.__globals__, get_package_share_path=lambda _: package,
+                                hardware=lambda _: selected, fastdds_preload_environment=lambda _: []):
+                    group, = start(ctx)
+                with patch.dict(os.environ, {'MOLA_TF_FOOTPRINT_LINK': 'base_footprint'}):
+                    for action in group.get_sub_entities():
+                        if isinstance(action, SetEnvironmentVariable):
+                            action.execute(ctx)
+                    self.assertEqual(ctx.environment['MOLA_TF_FOOTPRINT_LINK'], '')
+                    self.assertEqual(ctx.environment['MOLA_PUBLISH_MAP_TO_ODOM_TF'], 'True')
+
     @unittest.skipUnless(os.getenv('ROS_DISTRO') == 'jazzy', 'needs Jazzy launch_ros')
     def test_lidar_launch(self):
         from launch import LaunchContext
@@ -869,7 +941,8 @@ class SelectionTest(unittest.TestCase):
             self.assertEqual(args[2:5], [selected['lidar'][k] for k in ('package', 'plugin', 'node')])
             self.assertEqual(Path(args[5]).name, selected['lidar']['config'])
             self.assertEqual(args[6], '/lidar/points_raw')
-            self.assertEqual(args[7:], ['enP8p1s0', '/lidar/imu_raw'] if model == 'livox_mid360s' else [])
+            self.assertEqual(args[-6:], [f'{k}:={v}' for k, v in selected['box'].items()])
+            self.assertEqual(args[7:-6], ['enP8p1s0', '/lidar/imu_raw'] if model == 'livox_mid360s' else [])
 
     def check_launch(self, selected, sensor='rs_airy'):
         from launch_ros.actions import Node

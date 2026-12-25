@@ -269,7 +269,7 @@ st = StaticTransformBroadcaster(n)
 b = TransformStamped()
 b.header.stamp = n.get_clock().now().to_msg()
 b.header.frame_id = "base_link"
-b.child_frame_id = "rslidar"
+b.child_frame_id = "lidar_link"
 b.transform.rotation.w = 1.0
 b.transform.translation.z = 0.33
 st.sendTransform(b)
@@ -315,7 +315,7 @@ def scan():
     if mode == "stale" and x < -0.035:
         return
     c = PointCloud2()
-    c.header.frame_id = "rslidar"
+    c.header.frame_id = "lidar_link"
     c.header.stamp = (n.get_clock().now() - Duration(seconds=0.04)).to_msg()
     c.fields = [PointField(name=a, offset=i * 4, datatype=7, count=1) for i, a in enumerate("xyz")]
     c.height = 1

@@ -406,7 +406,7 @@ public:
     scan_topic_ = parameter("checked_scan_topic", "/lidar/points_raw");
     odom_sub_ = subscribe(node, parameter("checked_odom_topic", "/odom"),
         rclcpp::SensorDataQoS().keep_last(1), inputs_.odom);
-    lidar_frame_ = parameter("lidar_frame", "rslidar");
+    lidar_frame_ = parameter("lidar_frame", "lidar_link");
   }
 
   void onActionCompletion(std::shared_ptr<Action::Result>) override

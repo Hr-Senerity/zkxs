@@ -43,7 +43,7 @@ class StableLocalization:
         self.grid.data = cells
         points = [(-4. + (x + .5) * .05, -4. + (y + .5) * .05, .25) for x, y in edges]
         self.cloud = create_cloud_xyz32(Header(frame_id='map'), points)
-        # The rig owns odom -> base_link and base_link -> rslidar. Keep map and odom aligned.
+        # The rig owns odom -> base_link and base_link -> lidar_link. Keep map and odom aligned.
         rig.static.sendTransform(rig.transform(timestamp.to_msg(), 'map', 'odom', 0., 0., 0., 0.))
         rig.next_scan = math.inf
         node.create_timer(.1, self.publish)
