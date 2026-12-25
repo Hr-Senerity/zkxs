@@ -13,7 +13,7 @@ Core 通过 `livox::Mid360sComponent` 加载 `livox_sdk`。设备 launch 传入 
 ## 数据约定
 
 - [MID-360 系列协议](https://livox-wiki-en.readthedocs.io/en/latest/tutorials/new_product/mid360/livox_eth_protocol_mid360.html) 的类型 1 使用每包 96 个毫米坐标点。组件按约 100 ms 分组，`/lidar/points_raw` 使用 Best Effort，深度 2。小端 XYZIRT 每点 26 字节，XYZ 为米，强度保留反射率。按 [Livox ROS 驱动](https://github.com/Livox-SDK/livox_ros_driver2/blob/master/src/comm/pub_handler.cpp) 的 MID-360S 规则，ring 为包内序号模 4 的逻辑线号，不能作为固定仰角。原始点保留零距离占位，车身 Box 在公共过滤器中处理。
-- 点云 header 取首包首点，timestamp 为 FLOAT64 绝对 ROS 秒。包内第 i 点相对首点的纳秒数为 `time_interval × 100 × i / 95`。IMU 类型 0 每个消息只读一个样本，不应用点间隔。`/lidar/imu_raw` 使用 Reliable，角速度 rad/s，线加速度从 g 乘以 9.80665 转为 m/s²，无姿态估计。两路沿用安装帧 `rslidar`，不套用 Airy 校正。
+- 点云 header 取首包首点，timestamp 为 FLOAT64 绝对 ROS 秒。包内第 i 点相对首点的纳秒数为 `time_interval × 100 × i / 95`。IMU 类型 0 每个消息只读一个样本，不应用点间隔。`/lidar/imu_raw` 使用 Reliable，角速度 rad/s，线加速度从 g 乘以 9.80665 转为 m/s²，无姿态估计。两路沿用安装帧 `lidar_link`，不套用 Airy 校正。
 - 两路共享时基。未同步时以启动计数映射到 ROS 接收时钟，按一秒内最小传输延迟样本缓慢修正偏移。PTP、GPS 同步时直接使用设备纳秒时间。时间源切换或与 ROS 时钟偏差大于 500 ms 触发重连。相同流的倒序、重复样本不发布。
 
 ## 离线验证与实车边界

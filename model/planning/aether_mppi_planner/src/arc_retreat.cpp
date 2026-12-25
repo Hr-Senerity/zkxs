@@ -261,7 +261,7 @@ class ArcRetreat final : public nav2_core::Controller
             samples_.scan_at = now;
             scan_arrived_.notify_one();
             odom = samples_.odom;
-            if (!reuse_ || !odom || samples_.trail.empty() || c->header.frame_id != "rslidar" ||
+            if (!reuse_ || !odom || samples_.trail.empty() || c->header.frame_id != "lidar_link" ||
                 !fresh(c->header.stamp, .25) || !fresh(odom->header.stamp, .20) ||
                 odom->twist.twist.linear.x <= .015 || odom->child_frame_id != "base_link" ||
                 (!samples_.seen.empty() &&
@@ -276,7 +276,7 @@ class ArcRetreat final : public nav2_core::Controller
           {
             const auto q = state(odom->pose.pose);
             tf2::Transform lidar;
-            const auto tf = tf_->lookupTransform(odom->header.frame_id, "rslidar",
+            const auto tf = tf_->lookupTransform(odom->header.frame_id, "lidar_link",
                                                  rclcpp::Time(c->header.stamp))
                                 .transform;
             tf2::fromMsg(tf, lidar);
@@ -459,7 +459,7 @@ class ArcRetreat final : public nav2_core::Controller
                 s.scan->header.stamp.sec > 0 && s.scan->header.stamp.nanosec < 1000000000 &&
                 sampled - s.wheel_at < std::chrono::milliseconds(200) &&
                 s.odom->child_frame_id == "base_link" && !s.odom->header.frame_id.empty() &&
-                s.scan->header.frame_id == "rslidar",
+                s.scan->header.frame_id == "lidar_link",
             "Retreat needs fresh odometry and rear scan");
     const auto & v = s.odom->twist.twist;
     const auto wheel = state(s.odom->pose.pose);
@@ -616,9 +616,9 @@ class ArcRetreat final : public nav2_core::Controller
     try
     {
       const auto tf =
-          tf_->lookupTransform(frame_, "rslidar", rclcpp::Time(s.scan->header.stamp)).transform;
+          tf_->lookupTransform(frame_, "lidar_link", rclcpp::Time(s.scan->header.stamp)).transform;
       tf2::fromMsg(tf, lidar);
-      tf2::fromMsg(tf_->lookupTransform("base_link", "rslidar",
+      tf2::fromMsg(tf_->lookupTransform("base_link", "lidar_link",
         rclcpp::Time(s.scan->header.stamp)).transform, mount);
       require(mount.getOrigin().length() < 1. && std::abs(mount.getRotation().length2()-1.) < .01,
               "Invalid LiDAR mount");

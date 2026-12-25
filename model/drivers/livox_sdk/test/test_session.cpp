@@ -148,7 +148,7 @@ TEST(Session, FullSdkHandshakeStreamingAndReplacement) {
     Session session(cfg, {dev, {}, "lo"}, {
       [] { return 1'800'000'000'000'000'000LL; },
       [](Cloud::UniquePtr cloud) { EXPECT_EQ(cloud->width, 209 * 96U); },
-      [](Imu::UniquePtr msg) { EXPECT_EQ(msg->header.frame_id, "rslidar"); }});
+      [](Imu::UniquePtr msg) { EXPECT_EQ(msg->header.frame_id, "lidar_link"); }});
     EXPECT_EQ(session.health(), Health::waiting);
     ASSERT_NO_FATAL_FAILURE(reply(56000, 0, detection(dev)));
     ASSERT_NO_FATAL_FAILURE(reply(56101, 0x0101, {0, 1, 0, 0x10, 0x80, 1, 0, 1}));

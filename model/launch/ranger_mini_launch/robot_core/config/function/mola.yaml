@@ -20,6 +20,8 @@ launch_arguments:
 
 # GICP pipeline and Smoother settings. Point counts are adaptive targets.
 environment:
+  # Sensor Kit owns the chassis frames. Suppress only the optional identity TF.
+  MOLA_TF_FOOTPRINT_LINK: ""
   MOLA_CLOUD_DECIMATION_VOXEL_SIZE_MAP: 0.15
   MOLA_DECIMATED_POINTS_MAP: 10000
   MOLA_CLOUD_DECIMATION_VOXEL_SIZE_ICP: 0.10

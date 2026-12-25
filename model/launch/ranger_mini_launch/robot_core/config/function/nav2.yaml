@@ -106,7 +106,7 @@ local_costmap:
         lidar:
           # Use the self-filtered Airy scan before the localization pipeline.
           topic: /lidar/points_filtered
-          sensor_frame: rslidar
+          sensor_frame: lidar_link
           data_type: PointCloud2
           expected_update_rate: 0.45
           marking: true
@@ -148,7 +148,7 @@ global_costmap:
         observation_sources: lidar
         lidar:
           topic: /lidar_odometry/deskewed_scan_points
-          sensor_frame: rslidar
+          sensor_frame: lidar_link
           data_type: PointCloud2
           expected_update_rate: 0.45
           marking: true

@@ -13,10 +13,10 @@
     <origin xyz="-0.005 0 0.330" rpy="0 0 0"/>
   </xacro:macro>
 
-  <link name="rslidar"/>
-  <joint name="rslidar_mount" type="fixed">
+  <link name="lidar_link"/>
+  <joint name="lidar_mount" type="fixed">
     <parent link="base_link"/>
-    <child link="rslidar"/>
+    <child link="lidar_link"/>
     <xacro:call macro="lidar_$(arg lidar_model)"/>
   </joint>
 
@@ -28,7 +28,7 @@
     <origin xyz="-0.075 0 0.160" rpy="0 0 0"/>
   </joint>
 
-  <!-- 相机位姿由参考车的 base_link → rslidar → camera_link 两段变换合成。 -->
+  <!-- 相机位姿由参考车的 base_link → lidar_link → camera_link 两段变换合成。 -->
   <xacro:macro name="camera_orbbec_gemini_345lg">
     <origin xyz="0.009 0 0.15" rpy="0 0 0"/>
   </xacro:macro>

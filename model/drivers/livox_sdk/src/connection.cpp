@@ -64,7 +64,7 @@ Config load_config(const std::string &path) {
              options["frame_id"].as<std::string>()};
   if (cfg.host_ip != "192.168.1.50" ||
       root["host_network"]["ipv4_cidr"].as<std::string>() != cfg.host_ip + "/24" ||
-      !valid_serial(cfg.serial) || cfg.frame != "rslidar" ||
+      !valid_serial(cfg.serial) || cfg.frame != "lidar_link" ||
       options["discovery_port"].as<int>() != 56000 || options["control_port"].as<int>() != 56101 ||
       options["state_port"].as<int>() != 56201 || options["point_port"].as<int>() != 56301 ||
       options["imu_port"].as<int>() != 56401 || options["log_port"].as<int>() != 56501)

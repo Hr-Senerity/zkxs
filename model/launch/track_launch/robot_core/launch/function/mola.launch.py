@@ -53,6 +53,8 @@ def start_mola(context):
         raise ValueError(f'{config_path}: MOLA sources do not match selected sensors')
     arguments.setdefault('mola_lo_pipeline', str(share / 'pipelines/lidar3d-gicp.yaml'))
     config_environment = {key: str(value) for key, value in config['environment'].items()}
+    # Even a custom config_file must not reintroduce the optional identity TF.
+    config_environment['MOLA_TF_FOOTPRINT_LINK'] = ''
     environment = [
         SetEnvironmentVariable(
             'MOLA_LO_BLOCK_DESKEW_EARLY',

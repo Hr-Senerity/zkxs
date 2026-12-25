@@ -9,4 +9,4 @@ livox:
   point_port: 56301
   imu_port: 56401
   log_port: 56501
-  frame_id: rslidar
+  frame_id: lidar_link

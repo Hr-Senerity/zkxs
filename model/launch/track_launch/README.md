@@ -103,7 +103,7 @@ Keep replay isolated from live raw publishers.
 
 ## Business functions
 
-The navigation entry uses Nav2 packages, including `nav2_common`, from the core overlay. It consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (default `/map`). Choose one publisher for that topic. Use `mola_grid.launch.py` with the default empty `map_file`, or choose the optional Nav2 map server with `map_file:=/absolute/path/to/map.yaml` inside the core container. Supply `map → odom → base_link`, sensor transforms and `/odom`. The local costmap consumes `/lidar/points_filtered`. The global costmap consumes `/lidar_odometry/deskewed_scan_points` and uses `rslidar` as the clearing ray origin. The default `GridBased` planner is CostAwareSmacLattice. Pass `planner:=smac_2d` to use the official SmacPlanner2D under the same ID. [Cost-checked smoothing](../../planning/aether_cost_aware_smac/README.md)
+The navigation entry uses Nav2 packages, including `nav2_common`, from the core overlay. It consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (default `/map`). Choose one publisher for that topic. Use `mola_grid.launch.py` with the default empty `map_file`, or choose the optional Nav2 map server with `map_file:=/absolute/path/to/map.yaml` inside the core container. Supply `map → odom → base_link`, sensor transforms and `/odom`. The local costmap consumes `/lidar/points_filtered`. The global costmap consumes `/lidar_odometry/deskewed_scan_points` and uses `lidar_link` as the clearing ray origin. The default `GridBased` planner is CostAwareSmacLattice. Pass `planner:=smac_2d` to use the official SmacPlanner2D under the same ID. [Cost-checked smoothing](../../planning/aether_cost_aware_smac/README.md)
 
 ControllerServer sends TrackMppi and ArcRetreat samples on /navigation/internal/controller. Straight backup uses /navigation/internal/behavior. ControllerGuard publishes the single /navigation/cmd_vel stream inside controller_server. [MPPI configuration](../../planning/aether_mppi_planner/README.md) uses the vehicle nav2.yaml rectangle and padding for both costmaps and the motion guards. The progress checker counts translation over 0.10 m or rotation over 0.5 rad within 5 s. Validate the configuration on hardware.
 
@@ -142,7 +142,17 @@ point quality or downstream delivery. Supervisor exit or exhausted adapter retri
 take priority and give `NOT_READY`.
 These diagnostics do not authorize motion or replace the navigation freshness checks.
 
-The Box controls are runtime settings. A new filter instance loads the configured YAML.
+The vehicle resolver selects `box_filter.models[AETHER_LIDAR_MODEL]` from
+[date_adapter.yaml](robot_core/config/function/date_adapter.yaml). Limits use the
+input `lidar_link` axes before the 5 cm voxel pass. The Airy X interval is
+[-0.29, 0.31] m. The forward-facing MID-360S uses [-0.31, 0.29] m with the same
+Y/Z limits. Verify this inferred MID-360S envelope against the physical mount.
+The buffered IMU adapter labels corrected samples `lidar_link`; raw Airy IMU
+retains `airy_imu`. The vehicle MOLA entry forces `MOLA_TF_FOOTPRINT_LINK`
+empty, including for a custom config file. This suppresses only the optional
+identity transform to `base_footprint`.
+
+Online Box edits last only for the current filter instance.
 After a restart, clients should refresh `GET /parameters?group=box` and use the current
 effective values and revision before submitting a new change.
 
@@ -156,7 +166,7 @@ Jetson deployment uses Fast DDS shared memory between compatible local processes
 
 MOLA runs as a separate process and subscribes to filtered clouds with history depth 2 from `mola.yaml`. Its launch preloads the installed Fast DDS library before BridgeROS2 initializes. If the configured Fast DDS package or library is missing, launch reports the dependency and stops.
 
-The core configs are under `robot_core/config/function`. Start the selected LiDAR pipeline and sensor TF before launching MOLA. The adapter excludes the chassis in `rslidar` using the box in `date_adapter.yaml`, then applies a 0.05 m voxel filter and keeps each retained point's original fields. Adapter-side deskew is disabled. MOLA is configured for `/lidar/points_filtered`, `/lidar/imu` and wheel odometry on `/odom`. MOLA starts inactive. Once active, it deskews the near returns separately and adds them to the published scan without a second chassis box. GICP uses the adaptive range filter and targets 3,000 points for matching and 10,000 for insertion into the local map. [MOLA build and TF wiring](../../localization/README.md)
+The core configs are under `robot_core/config/function`. Start the selected LiDAR pipeline and sensor TF before launching MOLA. The adapter excludes the chassis in `lidar_link` using the box in `date_adapter.yaml`, then applies a 0.05 m voxel filter and keeps each retained point's original fields. Adapter-side deskew is disabled. MOLA is configured for `/lidar/points_filtered`, `/lidar/imu` and wheel odometry on `/odom`. MOLA starts inactive. Once active, it deskews the near returns separately and adds them to the published scan without a second chassis box. GICP uses the adaptive range filter and targets 3,000 points for matching and 10,000 for insertion into the local map. [MOLA build and TF wiring](../../localization/README.md)
 
 The [2D grid](../../localization/aether_mola_grid/README.md) marks hits up to 20 m and clears observed rays up to 25 m. Nav2 obstacle layers keep their own ranges in `nav2.yaml`.
 

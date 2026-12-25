@@ -49,9 +49,11 @@ rclcpp_components::NodeInstanceWrapper create(
 
 void run(const std::vector<std::string> & args)
 {
-  if (args.size() != 8 && args.size() != 10) {
+  constexpr std::size_t bounds = 6;
+  if (args.size() != 8 + bounds && args.size() != 10 + bounds) {
     throw std::invalid_argument(
-      "Expected filter_yaml filter_pulse package plugin node driver_yaml raw_topic [interface imu_topic]");
+      "Expected filter_yaml filter_pulse package plugin node driver_yaml raw_topic "
+      "[interface imu_topic] six_box_limits");
   }
   const auto & plugin = args[4];
   const auto & name = args[5];
@@ -60,8 +62,20 @@ void run(const std::vector<std::string> & args)
   class_loader::ClassLoader filter_lib(library_for("date_adapter", filter_plugin));
   class_loader::ClassLoader driver_lib(library_for(args[3], plugin));
   rclcpp::NodeOptions filter_options;
-  filter_options.arguments({"--ros-args", "--params-file", args[1],
-    "-r", "~/output_pulse:=" + args[2]});
+  // Apply the same six validated, model-specific ROS overrides as standalone replay.
+  // Keep them private to the filter: the driver must not inherit any of these arguments.
+  std::vector<std::string> filter_args{"--ros-args", "--params-file", args[1],
+    "-r", "~/output_pulse:=" + args[2]};
+  constexpr const char * keys[] = {
+    "min_x_m", "max_x_m", "min_y_m", "max_y_m", "min_z_m", "max_z_m"};
+  for (std::size_t i = 0; i < bounds; ++i) {
+    const auto & limit = args[args.size() - bounds + i];
+    if (!limit.starts_with(std::string("box_filter.") + keys[i] + ":=")) {
+      throw std::invalid_argument("Missing selected LiDAR Box parameter");
+    }
+    filter_args.insert(filter_args.end(), {"-p", limit});
+  }
+  filter_options.arguments(filter_args);
   filter_options.append_parameter_override("topics.input_cloud", args[7]);
   auto filter = create(filter_lib, filter_plugin, "pointcloud_filter", filter_options);
 
@@ -69,7 +83,7 @@ void run(const std::vector<std::string> & args)
   driver_options.arguments({"--ros-args", "-r", "__node:=" + name});
   driver_options.append_parameter_override("config_path", args[6]);
   driver_options.append_parameter_override("point_cloud_topic", args[7]);
-  if (args.size() == 10) {
+  if (args.size() == 10 + bounds) {
     driver_options.append_parameter_override("host_interface", args[8]);
     driver_options.append_parameter_override("imu_topic", args[9]);
   }
