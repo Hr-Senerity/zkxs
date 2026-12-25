@@ -89,7 +89,7 @@ void run(const std::vector<std::string> & args)
   });
   try {
     // This local pipe acknowledges construction only. Output pulses determine READY.
-    std::cout << "ZKXS_LIDAR_LOADED" << std::endl;
+    std::cout << "AETHER_LIDAR_LOADED" << std::endl;
     driver_exec.spin();
   } catch (...) {
     rclcpp::shutdown();

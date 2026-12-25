@@ -13,7 +13,7 @@ from launch.actions import (
     RegisterEventHandler,
 )
 from launch.event_handlers import OnProcessExit, OnShutdown
-from zkxs_device_launch import claim, policies, lidar_detail, hardware
+from aether_device_launch import claim, policies, lidar_detail, hardware
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.ros_adapters import get_ros_node
@@ -34,7 +34,7 @@ def standby(context):
 
 
 def generate_launch_description():
-    identity = os.environ.get('ZKXS_GATEWAY_IDENTITY')
+    identity = os.environ.get('AETHER_GATEWAY_IDENTITY')
     if not identity:
         return LaunchDescription([OpaqueFunction(function=standby)])
     core = get_package_share_path('track_launch') / 'robot_core'
@@ -45,56 +45,56 @@ def generate_launch_description():
 
     def parameters(package, filename):
         defaults = get_package_share_path(package) / 'config' / filename
-        override = business[package.removeprefix('zkxs_')]
+        override = business[package.removeprefix('aether_')]
         return [str(defaults), override] if override else [str(defaults)]
 
-    gateway_addresses = os.environ.get('ZKXS_GATEWAY_ADDRESSES', 'auto').strip()
+    gateway_addresses = os.environ.get('AETHER_GATEWAY_ADDRESSES', 'auto').strip()
     auto_bind = gateway_addresses == 'auto'
-    interface_setting = os.environ.get('ZKXS_GATEWAY_INTERFACES', '')
+    interface_setting = os.environ.get('AETHER_GATEWAY_INTERFACES', '')
     interfaces = [item.strip() for item in interface_setting.split(',') if item.strip()]
     default_preview = hw['lidar']['filtered']
-    preview_topic = os.environ.get('ZKXS_POINTCLOUD_PREVIEW_TOPIC') or default_preview
+    preview_topic = os.environ.get('AETHER_POINTCLOUD_PREVIEW_TOPIC') or default_preview
     # Same literal ROS topic syntax as the host preflight. Direct launch bypasses deploy.
     warnings = []
     if not re.fullmatch(r'(?:~/|/)?[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*', preview_topic):
-        warnings.append(LogInfo(msg=f'[WARN] Invalid ZKXS_POINTCLOUD_PREVIEW_TOPIC, using {default_preview}'))
+        warnings.append(LogInfo(msg=f'[WARN] Invalid AETHER_POINTCLOUD_PREVIEW_TOPIC, using {default_preview}'))
         preview_topic = default_preview
     gateway = Node(
-        package='zkxs_vehicle_gateway', executable='vehicle_gateway_node',
-        name='zkxs_vehicle_gateway', output='screen',
+        package='aether_vehicle_gateway', executable='vehicle_gateway_node',
+        name='aether_vehicle_gateway', output='screen',
         remappings=[('/lidar/points_filtered', preview_topic)],
-        parameters=[*parameters('zkxs_vehicle_gateway', 'gateway.yaml'), {
+        parameters=[*parameters('aether_vehicle_gateway', 'gateway.yaml'), {
             'identity_directory': identity,
             'lidar_diagnostic_id': hw['lidar']['diagnostic_id'],
             'battery_diagnostic_name': hw['drive']['battery_diagnostic_name'],
             'battery_hardware_id': hw['drive']['battery_hardware_id'],
             **{'hardware.' + k: ParameterValue(v, value_type=str) for k, v in hw['identity'].items()},
-            'vehicle_id': os.environ['ZKXS_VEHICLE_ID'],
-            'vehicle_name': os.environ['ZKXS_GATEWAY_NAME'],
-            'port': int(os.environ['ZKXS_GATEWAY_PORT']),
+            'vehicle_id': os.environ['AETHER_VEHICLE_ID'],
+            'vehicle_name': os.environ['AETHER_GATEWAY_NAME'],
+            'port': int(os.environ['AETHER_GATEWAY_PORT']),
             'bind_addresses': ['127.0.0.1'] if auto_bind else [
                 item.strip() for item in gateway_addresses.split(',')],
             'auto_bind_ipv4': auto_bind,
             'discovery_status': True,
             **({'bind_interfaces': interfaces} if interfaces else {}),
-            'nx_snapshot_path': os.environ.get('ZKXS_NX_SNAPSHOT_PATH', ''),
+            'nx_snapshot_path': os.environ.get('AETHER_NX_SNAPSHOT_PATH', ''),
         }],
     )
     executor = Node(
-        package='zkxs_task_executor', executable='task_executor_node',
-        name='zkxs_task_executor', output='screen',
-        parameters=[*parameters('zkxs_task_executor', 'task_executor.yaml'), {
-            'vehicle_id': os.environ['ZKXS_VEHICLE_ID'],
-            'state_file': os.environ.get('ZKXS_TASK_STATE_FILE',
-                                         '/workspace/zkxs/maps/task_executor/state.cbor'),
+        package='aether_task_executor', executable='task_executor_node',
+        name='aether_task_executor', output='screen',
+        parameters=[*parameters('aether_task_executor', 'task_executor.yaml'), {
+            'vehicle_id': os.environ['AETHER_VEHICLE_ID'],
+            'state_file': os.environ.get('AETHER_TASK_STATE_FILE',
+                                         '/workspace/aether/maps/task_executor/state.cbor'),
             'program_vehicle_package': core.parent.name,
-            'program_navigation_map_topic': os.environ.get('ZKXS_NAVIGATION_MAP_TOPIC', '/map'),
-            'program_navigation_map_file': os.environ.get('ZKXS_NAVIGATION_MAP_FILE', ''),
+            'program_navigation_map_topic': os.environ.get('AETHER_NAVIGATION_MAP_TOPIC', '/map'),
+            'program_navigation_map_file': os.environ.get('AETHER_NAVIGATION_MAP_FILE', ''),
         }],
     )
     arbiter = Node(
-        package='zkxs_velocity_arbiter', executable='velocity_arbiter_node', output='screen',
-        parameters=parameters('zkxs_velocity_arbiter', 'velocity_arbiter.yaml'),
+        package='aether_velocity_arbiter', executable='velocity_arbiter_node', output='screen',
+        parameters=parameters('aether_velocity_arbiter', 'velocity_arbiter.yaml'),
     )
 
     def critical_exit(event, context):
@@ -144,7 +144,7 @@ def generate_launch_description():
                 level = DiagnosticStatus.OK
             else:
                 level = DiagnosticStatus.WARN
-            status = DiagnosticStatus(level=level, name='zkxs/lidar_pipeline',
+            status = DiagnosticStatus(level=level, name='aether/lidar_pipeline',
                                       message=reason, hardware_id=hw['lidar']['diagnostic_id'])
             message = DiagnosticArray(status=[status])
             message.header.stamp = node.get_clock().now().to_msg()

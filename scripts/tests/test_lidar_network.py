@@ -18,9 +18,9 @@ MID = ipaddress.IPv4Interface('192.168.1.50/24')
 
 
 def config_for(model, iface=IFACE):
-    env = dict(ZKXS_VEHICLE_TYPE='track', ZKXS_LIDAR_MODEL=model,
-               ZKXS_IMU_MODEL=model, ZKXS_LIDAR_HOST_INTERFACE=iface)
-    volumes = [dict(target='/workspace/zkxs', source=str(Path(__file__).resolve().parents[2]))]
+    env = dict(AETHER_VEHICLE_TYPE='track', AETHER_LIDAR_MODEL=model,
+               AETHER_IMU_MODEL=model, AETHER_LIDAR_HOST_INTERFACE=iface)
+    volumes = [dict(target='/workspace/aether', source=str(Path(__file__).resolve().parents[2]))]
     return {'services': {'robot_core': dict(environment=env, volumes=volumes)}}
 
 
@@ -30,10 +30,10 @@ class SelectionTest(unittest.TestCase):
             for model in ('rs_airy', 'livox_mid360s'):
                 for value in ('', None, ' ', 'bad/port', 'a' * 16):
                     config = config_for(model, value)
-                    config['services']['robot_core']['environment']['ZKXS_AIRY_HOST_INTERFACE'] = IFACE
+                    config['services']['robot_core']['environment']['AETHER_AIRY_HOST_INTERFACE'] = IFACE
                     for mode in ('check', 'apply'):
                         with self.subTest(model=model, value=value, mode=mode), self.assertRaisesRegex(
-                                ValueError, 'ZKXS_LIDAR_HOST_INTERFACE'):
+                                ValueError, 'AETHER_LIDAR_HOST_INTERFACE'):
                             lidar.configure(mode, config)
             snapshot.assert_not_called()
             nm.assert_not_called()
@@ -44,7 +44,7 @@ class SelectionTest(unittest.TestCase):
             config = config_for(model)
             self.assertEqual(lidar.parse_config(config), (IFACE, address))
             env = config['services']['robot_core']['environment']
-            env['ZKXS_IMU_MODEL'] = 'rs_airy' if model == 'livox_mid360s' else 'livox_mid360s'
+            env['AETHER_IMU_MODEL'] = 'rs_airy' if model == 'livox_mid360s' else 'livox_mid360s'
             with self.assertRaises(ValueError):
                 lidar.parse_config(config)
 
@@ -163,7 +163,7 @@ class LidarNetworkTest(unittest.TestCase):
         for model, address in [('livox_mid360s', ipaddress.IPv4Interface('192.168.1.50/24')),
                                ('rs_airy', ADDRESS)]:
             lidar.parse_config.return_value = (IFACE, address)
-            config = {'services': {'robot_core': {'environment': {'ZKXS_LIDAR_MODEL': model}}}}
+            config = {'services': {'robot_core': {'environment': {'AETHER_LIDAR_MODEL': model}}}}
             count = self.run.call_count
             self.sockets = '0 0 ' + self.links[0]['addr_info'][0]['local'] + ':22 192.168.1.2:50000'
             with self.assertRaisesRegex(ValueError, 'established TCP'):
@@ -226,6 +226,7 @@ class LidarNetworkTest(unittest.TestCase):
 
     def test_ownership_and_extra_settings_conflicts(self):
         for changes in (dict(id=lidar.NAME, uuid='foreign'), dict(id='zkxs-airy', uuid='foreign'),
+                        dict(id='zkxs-lidar', uuid='foreign'),
                         dict(id='user'), {'interface-name': 'eth1'}, dict(master='br0')):
             self.profiles = {'project': self.project}
             self.active = None
@@ -279,6 +280,15 @@ class LidarNetworkTest(unittest.TestCase):
             self.links[0]['addr_info'] = [dict(family='inet', prefixlen=24,
                 local=self.project['ipv4']['address-data'][0]['address'])]
 
+    def test_previous_project_name(self):
+        self.legacy()
+        self.project['connection']['id'] = 'zkxs-lidar'
+        lidar.parse_config.return_value = (IFACE, ADDRESS)
+        lidar.configure('apply', config_for('rs_airy'))
+        self.assertEqual(self.project['connection']['id'], lidar.NAME)
+        self.assertEqual(self.project['connection']['uuid'], lidar.UUID)
+        self.settings.AddConnection.assert_not_called()
+
     def test_legacy_rename_bidirectional_and_idempotent(self):
         self.legacy()
         for model, target in (('rs_airy', ADDRESS), ('livox_mid360s', MID), ('rs_airy', ADDRESS)):
@@ -295,7 +305,7 @@ class LidarNetworkTest(unittest.TestCase):
             lidar.configure('apply', config_for(model))
             lidar.configure('apply', config_for(model))
             self.assertEqual(self.run.call_count, count + 2)
-            self.assertEqual(self.project['connection']['id'], 'zkxs-lidar')
+            self.assertEqual(self.project['connection']['id'], 'aether-lidar')
             self.assertTrue(lidar.same_settings(self.project, target))
             self.assertTrue(lidar.live_address_matches(IFACE, target, self.links, self.routes))
         self.assertEqual(self.project['connection']['uuid'], 'fbfb2c43-9bc8-4270-9eb2-5756d17fa084')

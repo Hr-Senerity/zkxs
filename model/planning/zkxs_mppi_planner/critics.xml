@@ -1,5 +1,0 @@
-<library path="zkxs_retreat_critic">
-  <class type="mppi::critics::RetreatCritic" base_class_type="mppi::critics::CriticFunction">
-    <description>Separating front margin for Track reverse recovery only</description>
-  </class>
-</library>

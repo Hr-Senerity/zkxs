@@ -1,6 +1,6 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
-from zkxs_device_launch import claim
+from aether_device_launch import claim
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 

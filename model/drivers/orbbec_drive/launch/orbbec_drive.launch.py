@@ -6,7 +6,7 @@ from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
-from zkxs_device_launch import Owner
+from aether_device_launch import Owner
 
 
 def start_camera(context):

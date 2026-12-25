@@ -14,7 +14,7 @@ if (( EUID != 0 )); then
     exit 2
 fi
 
-root=/opt/zkxs
+root=/opt/aether
 entry="$root/scripts/start.sh"
 # Only the public CLI owns the deploy lock. systemd runs the installed
 # --runtime branch directly, including while this CLI waits for systemctl.
@@ -24,13 +24,13 @@ if [[ ${1:-} != --runtime ]]; then
         usage >&2
         exit 2
     fi
-    exec 9>/run/lock/zkxs-deploy.lock
+    exec 9>/run/lock/aether-deploy.lock
     flock 9
     if [[ ${1:-} == --stop ]]; then
         failed=0
-        systemctl stop zkxs.service || failed=1
+        systemctl stop aether.service || failed=1
         # Inactive oneshots skip ExecStop. A role may still have been restarted manually.
-        if [[ -r "$entry" && -r /etc/zkxs/robot-core.env ]]; then
+        if [[ -r "$entry" && -r /etc/aether/robot-core.env ]]; then
             bash "$entry" --runtime stop || failed=1
         fi
         exit "$failed"
@@ -43,10 +43,10 @@ if [[ ${1:-} != --runtime ]]; then
         exec bash "$entry" --runtime reload "$2"
     fi
     bash "$entry" --runtime check
-    if systemctl is-active --quiet zkxs.service; then
+    if systemctl is-active --quiet aether.service; then
         bash "$entry" --runtime start
     else
-        systemctl start zkxs.service
+        systemctl start aether.service
     fi
     exit 0
 fi
@@ -58,10 +58,10 @@ case "$mode" in
     reload) [[ $# == 2 && $2 =~ ^(robot_core|vision|all)$ ]] || exit 2 ;;
     *) exit 2 ;;
 esac
-env_file=/etc/zkxs/robot-core.env
-connect_env=/etc/zkxs/connect-runtime.env
+env_file=/etc/aether/robot-core.env
+connect_env=/etc/aether/connect-runtime.env
 test -r "$env_file" || { echo "Missing $env_file. Run scripts/deploy.sh first." >&2; exit 2; }
-unset ZKXS_WORKTREE COMPOSE_PROJECT_NAME ROBOT_COMPOSE_PROJECT
+unset AETHER_WORKTREE COMPOSE_PROJECT_NAME ROBOT_COMPOSE_PROJECT
 source "$root/docker/deploy-compose.sh"
 if [[ "$mode" == stop ]]; then
     failed=0
@@ -71,8 +71,9 @@ if [[ "$mode" == stop ]]; then
 fi
 
 # ExecStart can run independently at boot. Never wait on the public CLI lock.
-exec 8>/run/lock/zkxs-activation.lock
+exec 8>/run/lock/aether-activation.lock
 flock -n 8 || { echo 'Deployment or activation in progress.' >&2; exit 2; }
+guard_legacy
 select_dds_mode
 test -r "$connect_env" || { echo 'Run scripts/deploy.sh to prepare the gateway identity.' >&2; exit 2; }
 roles=(robot_core vision)
@@ -84,7 +85,7 @@ runtime_compose() { compose_base -f - "$@" <<<"$overlay"; }
 configuration=$(runtime_compose config --format json)
 guard() { /usr/bin/python3 -B "$root/scripts/deployment.py" "$@" <<<"$configuration"; }
 guard check
-/usr/bin/python3 -B "$root/scripts/preflight_deploy.py" --runtime "$dds_mode" <<<"$configuration"
+/usr/bin/python3 -B "$root/scripts/preflight_deploy.py" --runtime "$dds_mode" "${roles[@]}" <<<"$configuration"
 if [[ $mode == check ]]; then exit 0; fi
 
 # Re-resolve file and dotenv inputs before and after changes. The backend

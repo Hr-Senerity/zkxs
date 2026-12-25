@@ -1,10 +1,10 @@
-zkxs_mola_grid:
+aether_mola_grid:
   ros__parameters:
     scan_topic: /lidar_odometry/deskewed_scan_points
     map_topic: /map
     map_frame: map
     sensor_frame: rslidar
-    map_root: /workspace/zkxs/maps/mola_grid
+    map_root: /workspace/aether/maps/mola_grid
     mola_save_service: /map_save
     mola_load_service: /map_load
 

@@ -3,7 +3,7 @@
   <name>ranger_mini_sensor_kit</name>
   <version>0.1.2</version>
   <description>Fixed sensor mounts for RM3</description>
-  <maintainer email="dev@zkxs.local">zkxs developers</maintainer>
+  <maintainer email="dev@aether.local">aether developers</maintainer>
   <license>LicenseRef-zkxs</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <exec_depend>ament_index_python</exec_depend>
@@ -12,7 +12,7 @@
   <exec_depend>ros2launch</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>xacro</exec_depend>
-  <exec_depend>zkxs_device_launch</exec_depend>
+  <exec_depend>aether_device_launch</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>

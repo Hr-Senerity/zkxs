@@ -50,7 +50,7 @@ def registered_vehicle(registry, kind):
         for dep in ET.parse(registry).findall('exec_depend'):
             # Vehicle IDs (e.g. s4wd) name ROS packages. 4WD is a chassis class.
             match = re.fullmatch(
-                r"\$ZKXS_VEHICLE_TYPE == '([a-z][a-z0-9_]*)'( or \$ZKXS_VEHICLE_TYPE == '')?",
+                r"\$AETHER_VEHICLE_TYPE == '([a-z][a-z0-9_]*)'( or \$AETHER_VEHICLE_TYPE == '')?",
                 dep.get('condition', ''))
             package = dep.text or ''
             if not match or not re.fullmatch('[a-z][a-z0-9_]*', package):
@@ -67,7 +67,7 @@ def registered_vehicle(registry, kind):
             raise ValueError(f'{registry}: missing default vehicle')
         selected = table.get(default if kind is None else kind)
         if not selected:
-            raise ValueError(f'{registry}: unsupported ZKXS_VEHICLE_TYPE={kind!r}')
+            raise ValueError(f'{registry}: unsupported AETHER_VEHICLE_TYPE={kind!r}')
         return default if kind is None else kind, selected
     except ET.ParseError as exc:
         raise ValueError(f'Invalid vehicle manifest: {exc}') from exc
@@ -75,7 +75,7 @@ def registered_vehicle(registry, kind):
 
 def vehicle_package(root, kind):
     launch = root / 'model/launch'
-    _, selected = registered_vehicle(launch / 'zkxs_vehicle_selection/package.xml', kind)
+    _, selected = registered_vehicle(launch / 'aether_vehicle_selection/package.xml', kind)
     manifest = launch / selected / 'package.xml'
     try:
         name = ET.parse(manifest).findtext('name')
@@ -89,13 +89,13 @@ def vehicle_package(root, kind):
 def model_ids(table, profile, env):
     ids = {}
     for role in ('lidar', 'imu', 'camera', 'compute'):
-        key = 'ZKXS_' + role.upper() + '_MODEL'
+        key = 'AETHER_' + role.upper() + '_MODEL'
         value = env.get(key, profile['defaults'][role])
         if not isinstance(value, str) or not re.fullmatch('[a-z][a-z0-9_]*', value) or value not in table[role]:
             raise ValueError(f'Unsupported {key}={value!r}')
         ids[role + '_model'] = value
     if table['imu'][ids['imu_model']]['integrated_in'] != ids['lidar_model']:
-        raise ValueError('ZKXS_IMU_MODEL is incompatible with ZKXS_LIDAR_MODEL')
+        raise ValueError('AETHER_IMU_MODEL is incompatible with AETHER_LIDAR_MODEL')
     for role in ('lidar', 'imu', 'camera', 'compute'):
         choices = profile['compatible'][role]
         if not isinstance(choices, list) or ids[role + '_model'] not in choices:
@@ -243,7 +243,7 @@ def camera_profile(config, camera, compute, enabled):
     for key in ('enable_color', 'enable_depth', 'depth_registration', 'enable_frame_sync', 'enable_nv12_pool'):
         if type(opts.get(key, False)) is not bool:
             raise ValueError(f'{path}: expected boolean {key}')
-    socket = opts.get('nv12_socket', '/run/zkxs-camera/nv12.sock')
+    socket = opts.get('nv12_socket', '/run/aether-camera/nv12.sock')
     if not isinstance(socket, str) or not socket.startswith('/') or len(socket.encode()) >= 108:
         raise ValueError(f'{path}: invalid nv12_socket')
     pool = opts.get('enable_nv12_pool', False)
@@ -284,7 +284,7 @@ def camera_profile(config, camera, compute, enabled):
 
 def check_camera_mounts(services, socket, path):
     # prepare_camera_directory creates this host directory; the socket need not exist yet.
-    directory = '/run/zkxs-camera'
+    directory = '/run/aether-camera'
     if str(Path(socket).parent) != directory or str(Path(socket)) != socket or '\0' in socket:
         raise ValueError(f'{path}: nv12_socket must be directly under {directory} for joint deployment')
     for role in ('robot_core', 'vision'):
@@ -367,16 +367,16 @@ def check_can(name, tx=False, root=Path('/sys/class/net')):
 
 
 def resolve_hardware(package, env, table_path, registry):
-    kind, expected = registered_vehicle(registry, env.get('ZKXS_VEHICLE_TYPE'))
+    kind, expected = registered_vehicle(registry, env.get('AETHER_VEHICLE_TYPE'))
     if package.name != expected:
-        raise ValueError(f'ZKXS_VEHICLE_TYPE={kind} requires {expected}, got {package.name}')
+        raise ValueError(f'AETHER_VEHICLE_TYPE={kind} requires {expected}, got {package.name}')
     config = package / 'robot_core/config'
     try:
         table = mapping(table_path)
         manifest = ET.parse(package / 'package.xml')
         if manifest.findtext('name') != expected:
             raise ValueError(f'{package}: expected package {expected}')
-        entries = manifest.findall('export/zkxs_hardware')
+        entries = manifest.findall('export/aether_hardware')
         if len(entries) != 1 or entries[0].get('profile') != kind:
             raise ValueError(f'{package}: expected hardware profile {kind}')
         profile = table['profiles'][kind]
@@ -447,7 +447,7 @@ def resolve_hardware(package, env, table_path, registry):
                 hw['drive']['battery_diagnostic_name'], hw['drive']['battery_hardware_id']) != (
                     'track_sdk/serial', 'STM32'):
             raise ValueError('Invalid battery source for track_sdk')
-        hw['host_interface'] = env.get('ZKXS_LIDAR_HOST_INTERFACE', '')
+        hw['host_interface'] = env.get('AETHER_LIDAR_HOST_INTERFACE', '')
         if hw['host_interface'] and not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}', hw['host_interface']):
             raise ValueError('Invalid LiDAR host interface')
         hw['cloud'] = devices['lidar']['startup'] != 'disabled'
@@ -462,8 +462,8 @@ def resolve_hardware(package, env, table_path, registry):
 
 
 def source_hardware(root, package, env):
-    return resolve_hardware(package, env, root / 'model/common/zkxs_device_launch/config/hardware.yaml',
-                            root / 'model/launch/zkxs_vehicle_selection/package.xml')
+    return resolve_hardware(package, env, root / 'model/common/aether_device_launch/config/hardware.yaml',
+                            root / 'model/launch/aether_vehicle_selection/package.xml')
 
 
 def business_parameters(path, hardware=None):
@@ -520,12 +520,12 @@ def business_parameters(path, hardware=None):
 
 
 def role_package(service):
-    return vehicle_package(workspace(service), service['environment']['ZKXS_VEHICLE_TYPE'])
+    return vehicle_package(workspace(service), service['environment']['AETHER_VEHICLE_TYPE'])
 
 
 def workspace(service):
     return Path(next(v['source'] for v in service['volumes']
-                     if v['target'] == '/workspace/zkxs')).resolve(strict=True)
+                     if v['target'] == '/workspace/aether')).resolve(strict=True)
 
 
 def lidar_file(core):
@@ -584,12 +584,12 @@ def vision_features(capabilities):
 def validate(services, installed=False, check_host=False):
     root = workspace(services['robot_core'])
     if root != workspace(services['vision']):
-        raise ValueError('Both roles must use the same ZKXS_WORKTREE')
-    if services['robot_core']['environment']['ZKXS_VEHICLE_ID'] != services['vision']['environment']['ZKXS_VEHICLE_ID']:
-        raise ValueError('ZKXS_VEHICLE_ID mismatch')
+        raise ValueError('Both roles must use the same AETHER_WORKTREE')
+    if services['robot_core']['environment']['AETHER_VEHICLE_ID'] != services['vision']['environment']['AETHER_VEHICLE_ID']:
+        raise ValueError('AETHER_VEHICLE_ID mismatch')
     selected = role_package(services['robot_core'])
     if selected != role_package(services['vision']):
-        raise ValueError('ZKXS_VEHICLE_TYPE mismatch between roles')
+        raise ValueError('AETHER_VEHICLE_TYPE mismatch between roles')
     package = root / 'model/launch' / selected
     diagnostics = (
         'robot_core/launch/ranger_mini_debug.launch.py',
@@ -605,7 +605,7 @@ def validate(services, installed=False, check_host=False):
     other = source_hardware(root, package, services['vision']['environment'])
     for key, value in hw['identity'].items():
         if other['identity'][key] != value:
-            raise ValueError(f'ZKXS_{key.upper()} mismatch between roles')
+            raise ValueError(f'AETHER_{key.upper()} mismatch between roles')
     if check_host and hw['media']['pool_enabled']:
         check_camera_mounts(services, hw['media']['socket'], config / 'devices' / hw['camera']['config'])
     if hw['drive']['transport'] == 'socketcan' and check_host:
@@ -615,7 +615,7 @@ def validate(services, installed=False, check_host=False):
     kit = hw['mounts']
     check_mounts(root / 'model/vehicle' / kit['package'] / 'urdf' / kit['urdf'], hw)
     if not hw['host_interface']:
-        raise ValueError('Set ZKXS_LIDAR_HOST_INTERFACE to the dedicated Ethernet port for Airy or MID-360S')
+        raise ValueError('Set AETHER_LIDAR_HOST_INTERFACE to the dedicated Ethernet port for Airy or MID-360S')
     lidar_address(services['robot_core'])
     drive_keys = ('wheel_radius_m', 'wheel_track_m', 'standstill_wheel_rad_s')
     if hw['drive']['transport'] == 'serial':
@@ -636,12 +636,12 @@ def validate(services, installed=False, check_host=False):
     trees = list(behavior_trees(nav2, selected))
     source_business = business_parameters(config / 'function/business.yaml', hw)
     for name, distance in (('apriltag', 'stop'), ('qr', 'follow')):
-        path = root / 'model/vision/zkxs_vision_control/config' / (name + '.yaml')
+        path = root / 'model/vision/aether_vision_control/config' / (name + '.yaml')
         data = mapping(path)
-        section = data.get('/zkxs_vision_control')
-        if (set(data) != {'/zkxs_vision_control'} or not isinstance(section, dict)
+        section = data.get('/aether_vision_control')
+        if (set(data) != {'/aether_vision_control'} or not isinstance(section, dict)
                 or set(section) != {'ros__parameters'}):
-            raise ValueError(f'{path}: expected /zkxs_vision_control.ros__parameters')
+            raise ValueError(f'{path}: expected /aether_vision_control.ros__parameters')
         params = section['ros__parameters']
         keys = {name + '_side_m', name + '_' + distance + '_m'}
         if (not isinstance(params, dict) or set(params) != keys or
@@ -652,8 +652,8 @@ def validate(services, installed=False, check_host=False):
         packages = mapping(defaults)['build']['packages-up-to']
         if role == 'robot_core' and hw['lidar']['package'] not in packages:
             raise ValueError(f'{defaults}: selected LiDAR driver missing from packages-up-to')
-        if 'zkxs_vehicle_selection' not in packages:
-            raise ValueError(f'{defaults}: expected zkxs_vehicle_selection in packages-up-to')
+        if 'aether_vehicle_selection' not in packages:
+            raise ValueError(f'{defaults}: expected aether_vehicle_selection in packages-up-to')
         share = root / 'install' / role / selected / 'share' / selected
         for retired in RETIRED_ASSETS:
             old = share / retired
@@ -664,15 +664,15 @@ def validate(services, installed=False, check_host=False):
         if installed:
             prefix = root / 'install' / role
             def installed_path(path):
-                if path.is_symlink() and path.readlink().is_relative_to('/workspace/zkxs'):
-                    path = root / path.readlink().relative_to('/workspace/zkxs')
+                if path.is_symlink() and path.readlink().is_relative_to('/workspace/aether'):
+                    path = root / path.readlink().relative_to('/workspace/aether')
                 if not path.is_file():
                     raise ValueError(f'Missing installed {path}')
                 return path
 
             for pkg, asset, source in (
-                    ('zkxs_device_launch', 'config/hardware.yaml', 'common'),
-                    ('zkxs_vehicle_selection', 'package.xml', 'launch')):
+                    ('aether_device_launch', 'config/hardware.yaml', 'common'),
+                    ('aether_vehicle_selection', 'package.xml', 'launch')):
                 installed_file = installed_path(prefix / pkg / 'share' / pkg / asset)
                 if installed_file.read_bytes() != (root / 'model' / source / pkg / asset).read_bytes():
                     raise ValueError(f'{installed_file}: installed hardware selection differs from source')
@@ -719,7 +719,7 @@ def validate(services, installed=False, check_host=False):
         paths.append(root / 'model/drivers' / hw[role]['package'] / 'launch' / hw[role]['launch'])
     paths.append(root / 'model/vehicle' / kit['package'] / 'launch' / kit['launch'])
     paths.append(root / 'model/drivers' / hw['lidar']['package'] / 'package.xml')
-    paths.append(root / 'model/common/zkxs_device_launch/zkxs_device_launch/__init__.py')
+    paths.append(root / 'model/common/aether_device_launch/aether_device_launch/__init__.py')
     paths.extend(core / 'launch/devices' / (name + '.launch.py') for name in devices)
     paths.extend(core / 'launch/function' / (name + '.launch.py')
                  for name in ('date_adapter', 'navigation', 'mola', 'mola_grid'))
@@ -732,17 +732,17 @@ def validate(services, installed=False, check_host=False):
 
 def retired(environment):
     targets = {
-        'ZKXS_AIRY_CONFIG': 'startup.yaml and devices/airy.yaml',
-        'ZKXS_AIRY_HOST_CIDR': 'devices/airy.yaml host_network.ipv4_cidr',
-        'ZKXS_TRACK_CONFIG': 'devices/track_sdk.yaml',
-        'ZKXS_ORBBEC_ENABLED': 'startup.yaml devices.orbbec.startup',
-        'ZKXS_SENSOR_KIT_ENABLED': 'startup.yaml devices.sensor_kit.startup',
-        'ZKXS_ORBBEC_SERIAL': 'devices/orbbec.yaml serial_number',
+        'AETHER_AIRY_CONFIG': 'startup.yaml and devices/airy.yaml',
+        'AETHER_AIRY_HOST_CIDR': 'devices/airy.yaml host_network.ipv4_cidr',
+        'AETHER_TRACK_CONFIG': 'devices/track_sdk.yaml',
+        'AETHER_ORBBEC_ENABLED': 'startup.yaml devices.orbbec.startup',
+        'AETHER_SENSOR_KIT_ENABLED': 'startup.yaml devices.sensor_kit.startup',
+        'AETHER_ORBBEC_SERIAL': 'devices/orbbec.yaml serial_number',
         'ROBOT_ORBBEC_SERIAL': 'devices/orbbec.yaml serial_number',
-        'ZKXS_APRILTAG_SIDE_M': 'zkxs_vision_control/config/apriltag.yaml',
-        'ZKXS_QR_SIDE_M': 'zkxs_vision_control/config/qr.yaml',
-        'ZKXS_GATEWAY_CONFIG': 'function/business.yaml vehicle_gateway',
-        'ZKXS_TASK_EXECUTOR_CONFIG': 'function/business.yaml task_executor',
+        'AETHER_APRILTAG_SIDE_M': 'aether_vision_control/config/apriltag.yaml',
+        'AETHER_QR_SIDE_M': 'aether_vision_control/config/qr.yaml',
+        'AETHER_GATEWAY_CONFIG': 'function/business.yaml vehicle_gateway',
+        'AETHER_TASK_EXECUTOR_CONFIG': 'function/business.yaml task_executor',
     }
     for key, target in targets.items():
         if environment.get(key):
@@ -755,7 +755,7 @@ if __name__ == '__main__':
     elif sys.argv[1:2] == ['--package']:
         try:
             root = Path(sys.argv[2])
-            package = vehicle_package(root, sys.argv[3] if len(sys.argv) > 3 else os.environ.get('ZKXS_VEHICLE_TYPE'))
+            package = vehicle_package(root, sys.argv[3] if len(sys.argv) > 3 else os.environ.get('AETHER_VEHICLE_TYPE'))
             if len(sys.argv) == 3:
                 source_hardware(root, root / 'model/launch' / package, os.environ)
             print(package)

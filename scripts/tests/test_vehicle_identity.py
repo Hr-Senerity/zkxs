@@ -33,9 +33,9 @@ class IdentityTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.state = self.root / 'deployment.json'
-        self.env = {'ZKXS_VEHICLE_ID': 'track-7'}
+        self.env = {'AETHER_VEHICLE_ID': 'track-7'}
         self.core = {'environment': self.env, 'volumes': [
-            {'type': 'bind', 'target': '/workspace/zkxs', 'source': str(self.root)}]}
+            {'type': 'bind', 'target': '/workspace/aether', 'source': str(self.root)}]}
         self.journal = self.root / 'maps/task_executor/state.cbor'
         self.journal.parent.mkdir(parents=True)
 
@@ -54,24 +54,42 @@ class IdentityTest(unittest.TestCase):
     def test_bound_even_without_journal(self):
         for status in ('SUCCESS', 'FAILED', 'DEPLOYING'):
             self.state.write_text(json.dumps(dict(vehicle_id='track-7', status=status)))
-            self.env.update(ZKXS_VEHICLE_ID='track-7', ZKXS_GATEWAY_ADDRESSES='192.168.0.55',
-                            ZKXS_LIDAR_MODEL='livox_mid360s')
+            self.env.update(AETHER_VEHICLE_ID='track-7', AETHER_GATEWAY_ADDRESSES='192.168.0.55',
+                            AETHER_LIDAR_MODEL='livox_mid360s')
             self.check()
-            self.env['ZKXS_VEHICLE_ID'] = 'zkxs-001'
-            with self.assertRaisesRegex(ValueError, 'deployment.json.*ZKXS_VEHICLE_ID=track-7'):
+            self.env['AETHER_VEHICLE_ID'] = 'aether-001'
+            with self.assertRaisesRegex(ValueError, 'deployment.json.*AETHER_VEHICLE_ID=track-7'):
                 self.check()
+
+    def test_previous_product_only_proves_identity(self):
+        def check():
+            identity.check_previous_identity(self.core, self.root, self.root, self.state)
+        self.state.write_text('{"vehicle_id":"track-7","status":"SUCCESS"}')
+        old = self.root / 'robot-core.env'
+        old.write_text('ZKXS_VEHICLE_ID=track-7')
+        connect = self.root / 'connect-runtime.env'
+        connect.write_text(f'ZKXS_CONNECT_HOST_DIR={self.root}/connect/track-7')
+        with patch.object(identity, '_installed_vehicle', return_value='track-7') as read:
+            check()
+            read.assert_called_once_with(old, legacy=True)
+            connect.write_text('ZKXS_CONNECT_HOST_DIR=/home/other/connect/track-7')
+            with self.assertRaisesRegex(ValueError, 'Previous identity'):
+                check()
+        self.env['AETHER_VEHICLE_ID'] = 'aether-001'
+        with self.assertRaisesRegex(ValueError, 'deployment.json'):
+            check()
 
     def test_pre_state_deployment(self):
         old = self.root / 'robot-core.env'
-        old.write_text('ZKXS_VEHICLE_ID=previous')
+        old.write_text('AETHER_VEHICLE_ID=previous')
         with patch.object(identity, '_installed_vehicle', return_value='previous'):
             with self.assertRaisesRegex(ValueError, 'robot-core.env.*previous'):
                 self.check()
-        self.assertEqual(old.read_text(), 'ZKXS_VEHICLE_ID=previous')
+        self.assertEqual(old.read_text(), 'AETHER_VEHICLE_ID=previous')
 
     def test_old_gateway_directory(self):
         old = self.root / 'connect-runtime.env'
-        old.write_text(f'ZKXS_CONNECT_HOST_DIR={self.root}/connect/previous\n')
+        old.write_text(f'AETHER_CONNECT_HOST_DIR={self.root}/connect/previous\n')
         with self.assertRaisesRegex(ValueError, 'connect-runtime.env.*previous'):
             self.check()
 
@@ -79,7 +97,7 @@ class IdentityTest(unittest.TestCase):
         other = self.root / 'connect/old-vehicle'
         other.mkdir(parents=True)
         (other / 'gateway.sqlite3').touch()
-        with self.assertRaisesRegex(ValueError, 'ZKXS_VEHICLE_ID=old-vehicle'):
+        with self.assertRaisesRegex(ValueError, 'AETHER_VEHICLE_ID=old-vehicle'):
             self.check()
         self.assertFalse((self.root / 'connect/track-7').exists())
 
@@ -115,7 +133,7 @@ class IdentityTest(unittest.TestCase):
                 self.assertEqual(journal, self.journal.read_bytes())
 
     def test_foreign_task_in_overridden_journal(self):
-        self.env['ZKXS_TASK_STATE_FILE'] = '/data/other.cbor'
+        self.env['AETHER_TASK_STATE_FILE'] = '/data/other.cbor'
         self.core['volumes'].append(dict(type='bind', target='/data', source=str(self.root)))
         (self.root / 'other.cbor').write_bytes(cbor(dict(schema=4, latest_id='a',
             tasks={'a': task('track-7'), 'b': task('another')})))
@@ -132,7 +150,7 @@ class IdentityTest(unittest.TestCase):
                 self.check()
 
     def test_unknown_mount_and_escape(self):
-        for raw in ('/tmp/unmounted', 'relative', '/workspace/zkxs/../escape'):
-            self.env['ZKXS_TASK_STATE_FILE'] = raw
-            with self.assertRaisesRegex(ValueError, 'ZKXS_TASK_STATE_FILE'):
+        for raw in ('/tmp/unmounted', 'relative', '/workspace/aether/../escape'):
+            self.env['AETHER_TASK_STATE_FILE'] = raw
+            with self.assertRaisesRegex(ValueError, 'AETHER_TASK_STATE_FILE'):
                 self.check()
