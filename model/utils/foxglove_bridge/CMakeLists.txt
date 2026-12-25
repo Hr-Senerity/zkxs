@@ -31,14 +31,14 @@ endif()
 set(sdk "${CMAKE_CURRENT_BINARY_DIR}/sdk-${digest}")
 file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${sdk}")
 include("${sdk}/foxglove/lib/cmake/foxglove-sdk/foxglove-sdkConfig.cmake")
-foxglove_sdk_add_cpp_library(zkxs_foxglove_sdk TYPE SHARED REMOTE_ACCESS OFF)
-add_library(zkxs_foxglove_readonly SHARED src/bridge.cpp src/message_definition_cache.cpp)
-target_include_directories(zkxs_foxglove_readonly PUBLIC include)
-target_link_libraries(zkxs_foxglove_readonly PRIVATE zkxs_foxglove_sdk rclcpp::rclcpp
+foxglove_sdk_add_cpp_library(aether_foxglove_sdk TYPE SHARED REMOTE_ACCESS OFF)
+add_library(aether_foxglove_readonly SHARED src/bridge.cpp src/message_definition_cache.cpp)
+target_include_directories(aether_foxglove_readonly PUBLIC include)
+target_link_libraries(aether_foxglove_readonly PRIVATE aether_foxglove_sdk rclcpp::rclcpp
   ament_index_cpp::ament_index_cpp rcutils::rcutils)
 add_executable(foxglove_bridge src/main.cpp)
-target_link_libraries(foxglove_bridge PRIVATE zkxs_foxglove_readonly)
-set(private_targets zkxs_foxglove_sdk zkxs_foxglove_readonly foxglove_bridge)
+target_link_libraries(foxglove_bridge PRIVATE aether_foxglove_readonly)
+set(private_targets aether_foxglove_sdk aether_foxglove_readonly foxglove_bridge)
 set_target_properties(${private_targets} PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE
   INSTALL_RPATH "$ORIGIN")
 # Bind all three installed ELFs to the same local build, including symlink installs.

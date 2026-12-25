@@ -1,0 +1,7 @@
+uint64 expected_estop_generation
+bool active
+int64 continue_until_ns
+---
+bool success
+string error_code
+aether_velocity_arbiter/ArbiterStatus status

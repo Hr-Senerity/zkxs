@@ -39,10 +39,10 @@ jobs:
 
       - name: Validate Docker Compose configurations
         env:
-          ZKXS_WORKTREE: ${{ github.workspace }}
+          AETHER_WORKTREE: ${{ github.workspace }}
         run: |
           docker compose version
-          compose=(docker compose --project-directory "$PWD" --env-file docker/zkxs.env)
+          compose=(docker compose --project-directory "$PWD" --env-file docker/aether.env)
           core=docker/robot_core/compose.yaml
           vision=docker/vision/compose.yaml
           deployment=(-f "$core" -f "$vision" -f docker/compose.deploy.yaml)
@@ -52,6 +52,6 @@ jobs:
           echo 'Checking Vision development configuration'
           "${compose[@]}" -f "$vision" -f docker/vision/compose.dev.yaml config --quiet
           echo 'Checking UDP deployment configuration'
-          ZKXS_DDS_MODE=udp "${compose[@]}" "${deployment[@]}" config --quiet
+          AETHER_DDS_MODE=udp "${compose[@]}" "${deployment[@]}" config --quiet
           echo 'Checking mixed SHM + UDP deployment configuration'
-          ZKXS_DDS_MODE=mixed "${compose[@]}" "${deployment[@]}" -f docker/compose.dds-shm.yaml config --quiet
+          AETHER_DDS_MODE=mixed "${compose[@]}" "${deployment[@]}" -f docker/compose.dds-shm.yaml config --quiet

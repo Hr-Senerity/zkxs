@@ -1,14 +1,30 @@
-# track_sdk
+# Aether OS 履带底盘驱动 `track_sdk`
 
-本包通过 USB CDC 接入 STM32 V2 的 CMD、STATE、HEARTBEAT。使用 STATE 有效位独立处理轮速、板端模式、急停来源、BMI088 和诊断。停车判定来自双轮反馈，车型匹配、心跳、STATE 和最终速度样本各自校验。
+本包位于 `Aether_OS/model/drivers/track_sdk`，用于车型 `track`（运动学类型 `diff_t`）。配套[固件仓](https://github.com/Hr-Senerity/Aether_STM32)位于项目工作区的 `STM32/Aether_STM32`，选择 `G11_TRACK` 或 `G20_TRACK`。ACK 需独立 SDK，预留的 DIFF2 即使同属差速也不能复用 TRACK 匹配码。第三方 `ranger_mini` 使用 `ranger_mini_sdk` 和 SocketCAN。
 
-当前设计由 STM32 执行运动学逆解，将 NX目标速度分配给左右履带。NX 的 `track_sdk` 用实测轮速做运动学正解。**TODO** 后续将正解移到 STM32，迁移前双方确认新的反馈协议及切换方式，运行时只保留一个正解来源。里程计积分及 `odom → base_link` 仍归 NX，若需调整另行确认。
+本包通过 USB CDC 接入 Aether STM32 串口 V2 的 CMD、STATE、HEARTBEAT。使用 STATE 有效位独立处理轮速、板端模式、急停来源、BMI088 和诊断。停车判定来自双轮反馈，车型匹配、心跳、STATE 和最终速度样本各自校验。
 
-包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 track 的驱动匹配码 `0x5A4B0001`（十进制 1514864641）、轮速换算和 BMI088 量程。主动轮半径为 22 mm。两份配置均使用左右转数据反算的等效轮距 403 mm，供里程计正解和各来源的履带速度约束使用。该值受履带滑移和地面条件影响，机械中心距应单独测量。独立驱动和[整车入口](../../launch/track_launch/robot_core/config/devices/track_sdk.yaml)均按当前实车配置 `serial_device: "/dev/ttyACM0"` 和 `body_estop_configured: 0`。本车未安装独立车身急停，遥控器急停仍参与判定。换车时应复核设备与急停配置，已安装独立车身急停填 `1`，尚未确认填 `-1`。独立启动和隔离测试可通过 `config:=/absolute/path/to/track_sdk.yaml` 指定实车或伪串口配置。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
+当前设计由 Aether STM32 执行运动学逆解，将目标速度分配给左右履带，并独立处理遥控、挡位、急停和制动。NX 上的 `track_sdk` 用实测轮速做正解，积分里程计并发布 `odom → base_link`。Aether Pilot 的控制请求经车端鉴权、授权和仲裁后才进入最终速度链路。SDK 不处理终端权限或 Aether Cloud 会话。
 
-### 下发速度
+## 构建与配置
 
-Track 的控制输入只有 `/control/cmd_vel`（`geometry_msgs/msg/TwistStamped`，Reliable、Volatile、Keep Last 1）。系统应保证速度仲裁器是唯一发布者。授权、选源、撤权和软急停归仲裁器，Track 不订阅 `/control/arbiter_status`，不检查 `lease_epoch`。SDK 仍用 `DriveSafety` 上报真实底盘反馈。
+在 [Core 开发容器](../../../docker/robot_core/README.md#jetson-开发容器)内使用与车型配置一致的 Aether OS 工作树。依赖见 [package.xml](package.xml)。[启动文件](launch/track_sdk.launch.py)通过 `aether_device_launch` 申领 `track_drive` 并启动 `track_sdk_node`。整车入口已占用设备时不要再启动独立实例。
+
+```bash
+cd /workspace/aether
+bash scripts/build-workspace.sh robot_core
+source /opt/ros/jazzy/setup.bash
+source install/robot_core/setup.bash
+ros2 pkg prefix track_sdk
+```
+
+[Core 默认配置](../../../docker/robot_core/colcon-defaults.yaml)关闭 `BUILD_TESTING`。启用测试后，[CMake](CMakeLists.txt) 才注册 `track_protocol`、`track_motion`、`track_battery`。上述命令不启动底盘。
+
+包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 track 的驱动匹配码 `0x5A4B0001`（十进制 1514864641）、轮速换算和 BMI088 量程。主动轮半径为 22 mm。两份配置均使用左右转数据反算的等效轮距 403 mm，供里程计正解和各来源的履带速度约束使用。该值受履带滑移和地面条件影响，机械中心距应单独测量。独立驱动和[整车入口](../../launch/track_launch/robot_core/config/devices/track_sdk.yaml)均按当前实车配置 `serial_device: "/dev/ttyACM0"` 和 `body_estop_configured: 0`。本车未安装独立车身急停，遥控器急停仍参与判定。换车时应复核设备与急停配置，已安装独立车身急停填 `1`，尚未确认填 `-1`。独立启动时可向 launch 传入 `config:=/absolute/path/to/track_sdk.yaml`。下文伪串口测试直接启动节点并覆盖串口参数。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
+
+## 下发速度
+
+Track 的控制输入只有 `/control/cmd_vel`（`geometry_msgs/msg/TwistStamped`，Reliable、Volatile、Keep Last 1）。系统应保证速度仲裁器是唯一发布者。任务层管理授权和撤权，`aether_velocity_arbiter` 执行授权检查、选源和软急停。Track 不订阅 `/control/arbiter_status`，不检查 `lease_epoch`。SDK 仍用 `DriveSafety` 上报真实底盘反馈。
 
 - 仲裁器默认 50 Hz，无授权时持续发零。串口可用、反馈健康、程控且无实体急停时，SDK 按新样本下发，包括新鲜零速。每个样本最多下发一次，SDK 不定时重发旧速度。
 - 要求 `base_link`、有限平面速度、`vy=0`，时间戳严格递增，拒绝未来戳和年龄达到 100 ms 的样本。串口线程保留原始样本年龄，以 ROS 时间和本机单调时钟中先到的期限判超时。重复或倒序时间戳不续期。
@@ -22,7 +38,7 @@ Track 的控制输入只有 `/control/cmd_vel`（`geometry_msgs/msg/TwistStamped
 | --- | --- |
 | `/odom` | `nav_msgs/msg/Odometry`。串口帧不带板端时间戳，取 NX 接收并校验有效 STATE 时的 ROS 时间作为消息时间戳。积分使用 NX 本地单调接收间隔。`header.frame_id=odom`，`child_frame_id=base_link`。位姿在 `odom` 中表达，`twist` 在 `base_link` 中表达，同时填写两者的协方差。 |
 | `/tf` | 动态 `odom → base_link`，时间戳和位姿与同一次 `/odom` 更新一致。 |
-| `/control/drive_safety` | `zkxs_velocity_arbiter/msg/DriveSafety`，包含板端实际模式、遥控和车身来源、适用性、有效性及实测停稳。匹配 track 在线反馈时附带本次 SDK 实例及 YAML 配置的 `diff_t` 能力，仅发布 `steering`，允许零线速差速转向。track 不订阅 `/chassis/control_mode`，非零横向不下发。 |
+| `/control/drive_safety` | `aether_velocity_arbiter/msg/DriveSafety`，包含板端实际模式、遥控和车身来源、适用性、有效性及实测停稳。匹配 track 在线反馈时附带本次 SDK 实例及 YAML 配置的 `diff_t` 能力，仅发布 `steering`，允许零线速差速转向。track 不订阅 `/chassis/control_mode`，非零横向不下发。 |
 | `/track_sdk/imu` | `sensor_msgs/msg/Imu`。仅在明确配置安装坐标系和量程时将有效分量换算为 SI。 |
 | `/diagnostics` | 心跳、车型、STATE 健康，及有效性约束下的电池端电压 `battery_mv`、估算电量 `battery_pct`、电机电流原值、温度和故障。 |
 
@@ -55,10 +71,21 @@ ROS 发布延迟时，若串口仍连续收帧且最新反馈新鲜，里程计�
 | `motion_queue_last_overflow_uptime_ms` | 最近一次溢出丢样时距驱动启动的毫秒数，未发生时为 0 |
 | `motion_history_only_samples` | 只供本地处理、未向 ROS 发布的积压样本数 |
 
-隔离回归在无网络、无设备的容器内运行。加载构建环境后执行 `ROS_DOMAIN_ID=167 python3 model/drivers/track_sdk/test/serial_pty.py`，脚本自行建立伪串口。
+## 隔离回归与验证范围
+
+[串口回归](test/serial_pty.py)自行创建伪串口并启动已安装的驱动。仅在无硬件映射、网络接口只有 `lo` 的独立测试容器运行。脚本检查域号和网卡，单独修改域号不能代替网络隔离。
+
+```bash
+cd /workspace/aether
+source /opt/ros/jazzy/setup.bash
+source install/robot_core/setup.bash
+ROS_DOMAIN_ID=167 python3 model/drivers/track_sdk/test/serial_pty.py
+```
+
+2026-12-25 的 P0-8 静态联验覆盖 NX 重部署及 Windows Aether Pilot 0.0.101 升级至 0.0.102。底盘、雷达和相机未启动，串口未打开，无 `DriveSafety` 发布端。该记录不覆盖实车运动、急停或传感器收帧。项目工作区证据见 `outputs/p08-migration-owner/README.md`。
 
 ## track 串口 V2
 
-帧头为 A5 5A、版本 02、消息号，随后直接接载荷和小端 CRC16。CMD、STATE、HEARTBEAT 整帧分别为 18、40、14 字节。三轴 CMD 用 `0x24`，依次为 float32 LE 的 vx、vy、wz，CRC 覆盖 Byte 2–15。旧 `0x21` 停用。上下位机需要成对更新，仅收到心跳和 STATE 不能证明下行兼容。Track 只发送 vy=0，拒绝非零横移样本，正在发送时按既有停发流程尽力发送一次三轴零速。三类帧均无帧序号，V1 固件不能混用。心跳中保留驱动匹配码及板端启动代次。
+帧头为 A5 5A、版本 02、消息号，随后直接接载荷和小端 CRC16。CMD、STATE、HEARTBEAT 整帧分别为 18、40、14 字节。三轴 CMD 用 `0x24`，依次为 float32 LE 的 vx、vy、wz，CRC 覆盖 Byte 2–15。旧 `0x21` 停用。上下位机需要成对更新，仅收到心跳和 STATE 不能证明下行兼容。Track 只发送 vy=0，拒绝非零横移样本，正在发送时按既有停发流程尽力发送一次三轴零速。三类帧均无帧序号，V1 固件不能混用。[帧解析](src/protocol.cpp)和[心跳处理](src/node.cpp)使用 STATE `0x22` 和 HEARTBEAT `0x23`。从字节 0 起算，心跳字节 4–7 为启动计数，8–11 为车型匹配码，均为小端 uint32。G11 与 G20 共用 TRACK 匹配码，遥控型号不参与匹配。
 
 按各类有效帧的本地单调接收时刻独立计时。相同内容再次到达会刷新对应计时器，轮询旧缓存、无效帧及其他类型的帧均不续期。满 100 ms 无有效 STATE 或满 3 s 无有效心跳，NX 停发。程控时板端满 100 ms 未接纳合法 CMD，目标归零。发现超时应先处理失效并清积压，禁止延用旧指令。收帧间隔无法证明源端生成时间，无法识别合法帧的重放或精确统计跳帧。

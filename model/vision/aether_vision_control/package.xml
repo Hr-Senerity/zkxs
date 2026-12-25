@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>aether_vision_control</name>
+  <version>0.1.1</version>
+  <description>Exclusive marker docking and QR following for the Vision role.</description>
+  <maintainer email="dev@aether.local">aether developers</maintainer>
+  <license>LicenseRef-zkxs</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>cv_bridge</depend>
+  <depend>geometry_msgs</depend>
+  <depend>rcl_interfaces</depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>tf2_ros</depend>
+  <depend>aether_task_executor</depend>
+  <depend>aether_velocity_arbiter</depend>
+  <depend>libjpeg-dev</depend>
+  <depend>libopencv-dev</depend>
+  <depend>libapriltag-dev</depend>
+  <depend>libzxing-dev</depend>
+  <depend>aether_nv12_frame</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

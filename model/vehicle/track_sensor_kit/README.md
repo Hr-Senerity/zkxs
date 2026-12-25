@@ -8,7 +8,7 @@
 | C 板 IMU | `imu_link` |
 | Orbbec Gemini | `camera_link` |
 
-整车启动通过 [车型入口](../../launch/track_launch/robot_core/launch/devices/sensor_kit.launch.py) 传入已校验的 `lidar_model` 和 `camera_model`。独立启动优先使用同名 launch 参数，其次读取 `ZKXS_LIDAR_MODEL` 和 `ZKXS_CAMERA_MODEL`，缺省值来自 [hardware.yaml](../../common/zkxs_device_launch/config/hardware.yaml) 的 `profiles.track.defaults`。仅允许该车型登记的型号。整车还要让 `ZKXS_IMU_MODEL` 与雷达配套。C 板的 `imu_link` 不随雷达切换。
+整车启动通过 [车型入口](../../launch/track_launch/robot_core/launch/devices/sensor_kit.launch.py) 传入已校验的 `lidar_model` 和 `camera_model`。独立启动优先使用同名 launch 参数，其次读取 `AETHER_LIDAR_MODEL` 和 `AETHER_CAMERA_MODEL`，缺省值来自 [hardware.yaml](../../common/aether_device_launch/config/hardware.yaml) 的 `profiles.track.defaults`。仅允许该车型登记的型号。整车还要让 `AETHER_IMU_MODEL` 与雷达配套。C 板的 `imu_link` 不随雷达切换。
 
 | ENV 选型 | 对应外参宏 | 说明 |
 | --- | --- | --- |

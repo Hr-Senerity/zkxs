@@ -10,7 +10,7 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 import xacro
 import yaml
-from zkxs_device_launch import StrictLoader, claim
+from aether_device_launch import StrictLoader, claim
 
 
 def render(path, models, frames):
@@ -38,7 +38,7 @@ def render(path, models, frames):
 
 
 def generate_launch_description():
-    registry = get_package_share_path('zkxs_device_launch') / 'config/hardware.yaml'
+    registry = get_package_share_path('aether_device_launch') / 'config/hardware.yaml'
     with registry.open(encoding='utf-8') as stream:
         table = yaml.load(stream, Loader=StrictLoader)
     profile = table['profiles']['ranger_mini']
@@ -60,7 +60,7 @@ def generate_launch_description():
 
     arguments = [DeclareLaunchArgument(
         role + '_model', choices=profile['compatible'][role],
-        default_value=os.environ.get('ZKXS_' + role.upper() + '_MODEL', profile['defaults'][role]))
+        default_value=os.environ.get('AETHER_' + role.upper() + '_MODEL', profile['defaults'][role]))
         for role in roles]
     return LaunchDescription([
         *arguments,

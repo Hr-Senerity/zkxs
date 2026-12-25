@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from launch import LaunchDescription
-from zkxs_device_launch import claim_group
+from aether_device_launch import claim_group
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
@@ -21,7 +21,7 @@ def start_navigation(context):
     planner = LaunchConfiguration('planner').perform(context)
     if planner != 'configured':
         rewrites['planner_server.ros__parameters.GridBased.plugin'] = {
-            'cost_aware_smac_2d': 'zkxs_cost_aware_smac::CostAwareSmac2D',
+            'cost_aware_smac_2d': 'aether_cost_aware_smac::CostAwareSmac2D',
             'smac_2d': 'nav2_smac_planner::SmacPlanner2D',
         }[planner]
         rewrites['global_costmap.global_costmap.ros__parameters.rolling_window'] = 'false'

@@ -1,6 +1,6 @@
 services:
   robot_core:
-    image: "${ROBOT_CORE_IMAGE:-zkxs/robot_core:jazzy-arm64}"
+    image: "${ROBOT_CORE_IMAGE:-aether/robot_core:jazzy-arm64}"
     platform: linux/arm64
     build:
       context: ./docker/robot_core
@@ -15,19 +15,19 @@ services:
     security_opt: [no-new-privileges:true]
     network_mode: host
     environment:
-      ZKXS_VEHICLE_TYPE: "${ZKXS_VEHICLE_TYPE-track}"
-      ZKXS_LIDAR_HOST_INTERFACE: "${ZKXS_LIDAR_HOST_INTERFACE:-}"
-      ZKXS_LIDAR_MODEL: "${ZKXS_LIDAR_MODEL-rs_airy}"
-      ZKXS_IMU_MODEL: "${ZKXS_IMU_MODEL-rs_airy}"
-      ZKXS_CAMERA_MODEL: "${ZKXS_CAMERA_MODEL-orbbec_gemini_345lg}"
-      ZKXS_COMPUTE_MODEL: "${ZKXS_COMPUTE_MODEL-orin_nx}"
+      AETHER_VEHICLE_TYPE: "${AETHER_VEHICLE_TYPE-track}"
+      AETHER_LIDAR_HOST_INTERFACE: "${AETHER_LIDAR_HOST_INTERFACE:-}"
+      AETHER_LIDAR_MODEL: "${AETHER_LIDAR_MODEL-rs_airy}"
+      AETHER_IMU_MODEL: "${AETHER_IMU_MODEL-rs_airy}"
+      AETHER_CAMERA_MODEL: "${AETHER_CAMERA_MODEL-orbbec_gemini_345lg}"
+      AETHER_COMPUTE_MODEL: "${AETHER_COMPUTE_MODEL-orin_nx}"
       MAKEFLAGS: "-j4"
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
-      COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/robot_core/colcon-defaults.yaml
+      COLCON_DEFAULTS_FILE: /workspace/aether/docker/robot_core/colcon-defaults.yaml
       ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-42}"
       ROS_AUTOMATIC_DISCOVERY_RANGE: "${ROS_AUTOMATIC_DISCOVERY_RANGE:-SUBNET}"
       RMW_IMPLEMENTATION: rmw_fastrtps_cpp
-      FASTRTPS_DEFAULT_PROFILES_FILE: /etc/zkxs/fastdds/profiles.xml
+      FASTRTPS_DEFAULT_PROFILES_FILE: /etc/aether/fastdds/profiles.xml
     group_add:
       - "${ROBOT_USB_SERIAL_GID:-20}"
       - "${ROBOT_USB_VIDEO_GID:-44}"
@@ -39,13 +39,13 @@ services:
       - 'c 189:* rw'
     volumes:
       - type: bind
-        source: "${ZKXS_FASTDDS_CONFIG_DIR:-./config/fastdds}"
-        target: /etc/zkxs/fastdds
+        source: "${AETHER_FASTDDS_CONFIG_DIR:-./config/fastdds}"
+        target: /etc/aether/fastdds
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: "${ROBOT_USB_DEV_DIR:-/dev/zkxs-robot-core-dev}"
+        source: "${ROBOT_USB_DEV_DIR:-/dev/aether-robot-core-dev}"
         target: /dev
         read_only: true
         bind:

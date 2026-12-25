@@ -2,13 +2,13 @@ ARG ROS_BASE_IMAGE=ros:jazzy-ros-base-noble
 ARG RUST_BASE_IMAGE=rust:1.94.0-bookworm
 FROM ${RUST_BASE_IMAGE} AS rust_toolchain
 FROM ${ROS_BASE_IMAGE}
-LABEL org.zkxs.nav2.source="true"
+LABEL org.aether.nav2.source="true"
 
-COPY --from=rust_toolchain /usr/local/rustup/toolchains/ /opt/zkxs/rust-toolchains/
-RUN ln -s "$(find /opt/zkxs/rust-toolchains -mindepth 1 -maxdepth 1 -type d)" /opt/zkxs/rust \
-    && install -d -o 1000 -g 1000 /opt/zkxs/cargo
-ENV CARGO_HOME=/opt/zkxs/cargo
-ENV PATH=/opt/zkxs/rust/bin:$PATH
+COPY --from=rust_toolchain /usr/local/rustup/toolchains/ /opt/aether/rust-toolchains/
+RUN ln -s "$(find /opt/aether/rust-toolchains -mindepth 1 -maxdepth 1 -type d)" /opt/aether/rust \
+    && install -d -o 1000 -g 1000 /opt/aether/cargo
+ENV CARGO_HOME=/opt/aether/cargo
+ENV PATH=/opt/aether/rust/bin:$PATH
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -58,10 +58,10 @@ RUN apt-get update \
         ros-jazzy-mrpt-nav-interfaces ros-jazzy-mrpt-opengl ros-jazzy-mrpt-topography \
         ros-jazzy-mrpt-viz ros-jazzy-nanoflann-vendor \
     && rm -rf /var/lib/apt/lists/*
-LABEL org.zkxs.mola.dependencies="system-apt"
+LABEL org.aether.mola.dependencies="system-apt"
 
 # Read-only bridge and its pinned SDK are built offline by Core colcon.
-LABEL org.zkxs.foxglove.source="colcon-v1"
+LABEL org.aether.foxglove.source="colcon-v1"
 
 ENV HOME=/workspace
 WORKDIR /workspace
