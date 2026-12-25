@@ -1,19 +1,19 @@
 # track_launch
 
-Select the vehicle and equipment in [docker/zkxs.env](../../../docker/zkxs.env).
+Select the vehicle and equipment in [docker/aether.env](../../../docker/aether.env).
 Default Track equipment (also used when model keys are absent):
 
 ```ini
-ZKXS_VEHICLE_TYPE=track
-ZKXS_LIDAR_MODEL=rs_airy
-ZKXS_IMU_MODEL=rs_airy
-ZKXS_CAMERA_MODEL=orbbec_gemini_345lg
-ZKXS_COMPUTE_MODEL=orin_nx
+AETHER_VEHICLE_TYPE=track
+AETHER_LIDAR_MODEL=rs_airy
+AETHER_IMU_MODEL=rs_airy
+AETHER_CAMERA_MODEL=orbbec_gemini_345lg
+AETHER_COMPUTE_MODEL=orin_nx
 ```
 
-Keep `ZKXS_VEHICLE_ID` unique per vehicle. The [registry](../zkxs_vehicle_selection/package.xml)
+Keep `AETHER_VEHICLE_ID` unique per vehicle. The [registry](../aether_vehicle_selection/package.xml)
 selects the package. Its [manifest](package.xml) binds the `track` profile in the
-[hardware table](../../common/zkxs_device_launch/config/hardware.yaml).
+[hardware table](../../common/aether_device_launch/config/hardware.yaml).
 The [Track Sensor Kit Xacro](../../vehicle/track_sensor_kit/urdf/track_sensor_kit.urdf.xacro)
 is the single source of mounting transforms. The vehicle entry passes the selected
 LiDAR and camera IDs to the Sensor Kit. It expands their independent mounts at
@@ -22,7 +22,7 @@ MID-360S axes align with the body, while Airy uses a yaw of pi. The Sensor Kit l
 `robot_state_publisher` to publish these transforms on `/tf_static`.
 An older Track environment can omit the four hardware keys. Explicit empty
 or unknown values fail preflight. Select device start policies separately.
-For both models set `ZKXS_LIDAR_HOST_INTERFACE` to the dedicated Ethernet port.
+For both models set `AETHER_LIDAR_HOST_INTERFACE` to the dedicated Ethernet port.
 For MID-360S set both LiDAR and IMU to `livox_mid360s`. Use a full deploy
 after changing models. The same managed connection changes from 192.168.1.102/24
 to 192.168.1.50/24 and back. A conflicting business subnet blocks MID-360S.
@@ -86,7 +86,7 @@ reject manual launch. Stop with Ctrl+C and wait for child cleanup before retryin
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-source /workspace/zkxs/install/robot_core/setup.bash
+source /workspace/aether/install/robot_core/setup.bash
 ros2 launch track_launch lidar.launch.py
 ros2 launch track_launch track_drive.launch.py
 ros2 launch track_launch orbbec.launch.py
@@ -103,9 +103,9 @@ Keep replay isolated from live raw publishers.
 
 ## Business functions
 
-The navigation entry uses Nav2 packages, including `nav2_common`, from the core overlay. It consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (default `/map`). Choose one publisher for that topic. Use `mola_grid.launch.py` with the default empty `map_file`, or choose the optional Nav2 map server with `map_file:=/absolute/path/to/map.yaml` inside the core container. Supply `map → odom → base_link`, sensor transforms and `/odom`. The local costmap consumes `/lidar/points_filtered`. The global costmap consumes `/lidar_odometry/deskewed_scan_points` and uses `rslidar` as the clearing ray origin. The default `GridBased` planner is CostAwareSmacLattice. Pass `planner:=smac_2d` to use the official SmacPlanner2D under the same ID. [Cost-checked smoothing](../../planning/zkxs_cost_aware_smac/README.md)
+The navigation entry uses Nav2 packages, including `nav2_common`, from the core overlay. It consumes a `nav_msgs/msg/OccupancyGrid` from `map_topic` (default `/map`). Choose one publisher for that topic. Use `mola_grid.launch.py` with the default empty `map_file`, or choose the optional Nav2 map server with `map_file:=/absolute/path/to/map.yaml` inside the core container. Supply `map → odom → base_link`, sensor transforms and `/odom`. The local costmap consumes `/lidar/points_filtered`. The global costmap consumes `/lidar_odometry/deskewed_scan_points` and uses `rslidar` as the clearing ray origin. The default `GridBased` planner is CostAwareSmacLattice. Pass `planner:=smac_2d` to use the official SmacPlanner2D under the same ID. [Cost-checked smoothing](../../planning/aether_cost_aware_smac/README.md)
 
-ControllerServer sends TrackMppi and ArcRetreat samples on /navigation/internal/controller. Straight backup uses /navigation/internal/behavior. ControllerGuard publishes the single /navigation/cmd_vel stream inside controller_server. [MPPI configuration](../../planning/zkxs_mppi_planner/README.md) uses the vehicle nav2.yaml rectangle and padding for both costmaps and the motion guards. The progress checker counts translation over 0.10 m or rotation over 0.5 rad within 5 s. Validate the configuration on hardware.
+ControllerServer sends TrackMppi and ArcRetreat samples on /navigation/internal/controller. Straight backup uses /navigation/internal/behavior. ControllerGuard publishes the single /navigation/cmd_vel stream inside controller_server. [MPPI configuration](../../planning/aether_mppi_planner/README.md) uses the vehicle nav2.yaml rectangle and padding for both costmaps and the motion guards. The progress checker counts translation over 0.10 m or rotation over 0.5 rad within 5 s. Validate the configuration on hardware.
 
 Vision stays resident. The launch intersects the [vehicle whitelist](vision/config/capabilities.yaml)
 with the compute profile's allowed IDs, implemented features and configured
@@ -114,10 +114,10 @@ the camera, color or the required mount transform removes both features.
 A known-size AprilTag supports PnP without aligned depth. The default QR
 side length is zero and requires registered depth. An empty whitelist
 permits no features. Use positive int32 IDs. Algorithm parameters
-belong in [zkxs_vision_control/config](../../vision/zkxs_vision_control/config).
+belong in [aether_vision_control/config](../../vision/aether_vision_control/config).
 Use Task to request activation.
 
-The standalone grid entry uses the deskewed MOLA cloud and publishes `/map`. [Grid setup and map version interfaces](../../localization/zkxs_mola_grid/README.md)
+The standalone grid entry uses the deskewed MOLA cloud and publishes `/map`. [Grid setup and map version interfaces](../../localization/aether_mola_grid/README.md)
 
 ## LiDAR supervision
 
@@ -126,7 +126,7 @@ The `date_adapter/lidar_pipeline` executable resolves the filter and the selecte
 
 The IMU adapter has its own two retries two seconds apart. Exhaustion stops
 the vehicle LiDAR chain. After resolving the fault restart the device entry.
-Core publishes `zkxs/lidar_pipeline` on `/diagnostics` twice per second.
+Core publishes `aether/lidar_pipeline` on `/diagnostics` twice per second.
 The local supervisor monitors lightweight pulses remapped per launch session,
 with no raw cloud reader. `health.lidar_detail` distinguishes `WAITING_MANUAL`,
 `DISABLED` and `STOPPED` while `health.lidar` remains `UNKNOWN`.
@@ -146,19 +146,19 @@ The Box controls are runtime settings. A new filter instance loads the configure
 After a restart, clients should refresh `GET /parameters?group=box` and use the current
 effective values and revision before submitting a new change.
 
-The `robot_core` gateway launch defaults to `/lidar/points_filtered` for preview with any DDS profile. Set `ZKXS_POINTCLOUD_PREVIEW_TOPIC` in the deployment environment if the filter output topic is customized. A legacy deployment that intentionally previews unfiltered clouds can set it to `/lidar/points_raw`. The independent `zkxs_vehicle_gateway` launch uses the gateway's original topic.
+The `robot_core` gateway launch defaults to `/lidar/points_filtered` for preview with any DDS profile. Set `AETHER_POINTCLOUD_PREVIEW_TOPIC` in the deployment environment if the filter output topic is customized. A legacy deployment that intentionally previews unfiltered clouds can set it to `/lidar/points_raw`. The independent `aether_vehicle_gateway` launch uses the gateway's original topic.
 Use a literal ROS topic name for the override. Deployment preflight blocks
 malformed names. A direct Core launch logs a warning and uses
 `/lidar/points_filtered` when the override is malformed. A valid topic
 still needs a publisher.
 
-Jetson deployment uses Fast DDS shared memory between compatible local processes and UDPv4 for discovery and remote peers. The core and vision containers share host IPC and `/dev/shm`. Set `ZKXS_DDS_MODE=udp` in `docker/zkxs.env`, deploy, and start the services to use UDPv4 only. The Airy hardware input remains UDP.
+Jetson deployment uses Fast DDS shared memory between compatible local processes and UDPv4 for discovery and remote peers. The core and vision containers share host IPC and `/dev/shm`. Set `AETHER_DDS_MODE=udp` in `docker/aether.env`, deploy, and start the services to use UDPv4 only. The Airy hardware input remains UDP.
 
 MOLA runs as a separate process and subscribes to filtered clouds with history depth 2 from `mola.yaml`. Its launch preloads the installed Fast DDS library before BridgeROS2 initializes. If the configured Fast DDS package or library is missing, launch reports the dependency and stops.
 
 The core configs are under `robot_core/config/function`. Start the selected LiDAR pipeline and sensor TF before launching MOLA. The adapter excludes the chassis in `rslidar` using the box in `date_adapter.yaml`, then applies a 0.05 m voxel filter and keeps each retained point's original fields. Adapter-side deskew is disabled. MOLA is configured for `/lidar/points_filtered`, `/lidar/imu` and wheel odometry on `/odom`. MOLA starts inactive. Once active, it deskews the near returns separately and adds them to the published scan without a second chassis box. GICP uses the adaptive range filter and targets 3,000 points for matching and 10,000 for insertion into the local map. [MOLA build and TF wiring](../../localization/README.md)
 
-The [2D grid](../../localization/zkxs_mola_grid/README.md) marks hits up to 20 m and clears observed rays up to 25 m. Nav2 obstacle layers keep their own ranges in `nav2.yaml`.
+The [2D grid](../../localization/aether_mola_grid/README.md) marks hits up to 20 m and clears observed rays up to 25 m. Nav2 obstacle layers keep their own ranges in `nav2.yaml`.
 
 For batch weight changes, call the controller node's standard `set_parameters_atomically` service with keys such as `FollowPath.PathDist.scale` and `FollowPath.GoalDist.scale`. All changed weights take effect at the next scoring cycle. Scales must be finite nonnegative doubles.
 

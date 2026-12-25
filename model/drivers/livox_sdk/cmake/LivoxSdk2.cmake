@@ -2,7 +2,7 @@
 include(FetchContent)
 find_package(Git REQUIRED)
 find_package(Threads REQUIRED)
-set(session_patch "${CMAKE_CURRENT_LIST_DIR}/zkxs-session.patch")
+set(session_patch "${CMAKE_CURRENT_LIST_DIR}/aether-session.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${session_patch}")
 file(SHA256 "${session_patch}" patch_hash)
 # New patches must be applied to pristine sources, including incremental
@@ -16,7 +16,7 @@ FetchContent_Declare(livox_sdk2
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   PATCH_COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${sdk_path}"
     "${GIT_EXECUTABLE}" apply --ignore-space-change "${session_patch}"
-  SOURCE_SUBDIR zkxs-use-static-only)
+  SOURCE_SUBDIR aether-use-static-only)
 FetchContent_MakeAvailable(livox_sdk2)
 # The top level also builds examples and a shared SDK. Only link the private
 # static library to avoid exposing singleton state to other ROS components.

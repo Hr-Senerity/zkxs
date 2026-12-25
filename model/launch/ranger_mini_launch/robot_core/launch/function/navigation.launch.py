@@ -3,7 +3,7 @@ import os
 import runpy
 
 from launch import LaunchDescription
-from zkxs_device_launch import claim_group
+from aether_device_launch import claim_group
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
@@ -18,7 +18,7 @@ def start_navigation(context):
             raise RuntimeError("MINI replay requires a loopback-only network and ROS domain 175")
     else:
         from ament_index_python.packages import get_package_share_path
-        from zkxs_device_launch import hardware
+        from aether_device_launch import hardware
         share = get_package_share_path('ranger_mini_launch')
         hw = hardware(share)
         business = runpy.run_path(str(share / 'vehicle_config.py'))['business_parameters'](
@@ -37,7 +37,7 @@ def start_navigation(context):
     planner = LaunchConfiguration('planner').perform(context)
     if planner != 'configured':
         rewrites['planner_server.ros__parameters.GridBased.plugin'] = {
-            'cost_aware_smac_2d': 'zkxs_cost_aware_smac::CostAwareSmac2D',
+            'cost_aware_smac_2d': 'aether_cost_aware_smac::CostAwareSmac2D',
             'smac_2d': 'nav2_smac_planner::SmacPlanner2D',
         }[planner]
         rewrites['global_costmap.global_costmap.ros__parameters.rolling_window'] = 'false'

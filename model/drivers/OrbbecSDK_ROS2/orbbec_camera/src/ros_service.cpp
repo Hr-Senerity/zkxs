@@ -22,8 +22,8 @@
 #include <tuple>
 #include <rclcpp/rclcpp.hpp>
 #include <nlohmann/json.hpp>
-#include <zkxs_camera_interfaces/srv/get_rgb_state.hpp>
-#include <zkxs_camera_interfaces/srv/apply_rgb.hpp>
+#include <aether_camera_interfaces/srv/get_rgb_state.hpp>
+#include <aether_camera_interfaces/srv/apply_rgb.hpp>
 #include <thread>
 
 #include "orbbec_camera/utils.h"
@@ -127,8 +127,8 @@ std::string OBSyncModeToString(const OBMultiDeviceSyncMode& mode) {
 }  // namespace
 
 void OBCameraNode::setupP1RgbServices() {
-  using zkxs_camera_interfaces::srv::GetRgbState;
-  using zkxs_camera_interfaces::srv::ApplyRgb;
+  using aether_camera_interfaces::srv::GetRgbState;
+  using aether_camera_interfaces::srv::ApplyRgb;
   using Json = nlohmann::json;
   const auto can_access = [this](OBPropertyID property) {
     return device_->isPropertySupported(property, OB_PERMISSION_READ_WRITE);

@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>aether_vehicle_selection</name>
+  <version>0.1.0</version>
+  <description>Vehicle registry shared by colcon, deployment and both launch roles.</description>
+  <maintainer email="dev@aether.local">aether developers</maintainer>
+  <license>LicenseRef-zkxs</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <!-- One exact type per entry. Only the default also matches an unset variable. -->
+  <exec_depend condition="$AETHER_VEHICLE_TYPE == 'track' or $AETHER_VEHICLE_TYPE == ''">track_launch</exec_depend>
+  <exec_depend condition="$AETHER_VEHICLE_TYPE == 'ranger_mini'">ranger_mini_launch</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

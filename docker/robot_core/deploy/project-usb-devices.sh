@@ -3,10 +3,10 @@ set -euo pipefail
 umask 022
 shopt -s nullglob
 
-directory=${ROBOT_USB_DEV_DIR:-/dev/zkxs-robot-core-dev}
+directory=${ROBOT_USB_DEV_DIR:-/dev/aether-robot-core-dev}
 base_link=${ROBOT_STM32_BY_ID:-}
 
-if [[ ! "$directory" =~ ^/dev/zkxs-robot-core-dev(-[A-Za-z0-9_.]+)?$ || -L "$directory" ]]; then
+if [[ ! "$directory" =~ ^/dev/aether-robot-core-dev(-[A-Za-z0-9_.]+)?$ || -L "$directory" ]]; then
     echo 'ROBOT_USB_DEV_DIR must be a dedicated directory on the host devtmpfs' >&2
     exit 2
 fi

@@ -7,7 +7,7 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction, Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
-from zkxs_device_launch import claim
+from aether_device_launch import claim
 
 
 def pair(context):
@@ -28,7 +28,7 @@ def pair(context):
     # shared deployment file is subsequently edited.
     return [
         *claim(context, "ranger_mini"), *claim(context, "velocity_arbiter"),
-        Node(package="zkxs_velocity_arbiter", executable="velocity_arbiter_node",
+        Node(package="aether_velocity_arbiter", executable="velocity_arbiter_node",
              parameters=[str(root / "ranger_mini_arbiter.yaml")], output="screen",
              on_exit=Shutdown(reason="arbiter exited")),
         Node(package="ranger_mini_sdk", executable="ranger_mini_sdk_node",

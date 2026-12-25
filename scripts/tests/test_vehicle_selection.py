@@ -26,11 +26,11 @@ class SelectionTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.services = {role: {
-            'environment': {'ZKXS_VEHICLE_TYPE': 'track', 'ZKXS_VEHICLE_ID': 'sample',
-                            'ZKXS_LIDAR_HOST_INTERFACE': 'enP8p1s0'},
-            'volumes': [{'source': str(self.root), 'target': '/workspace/zkxs'}],
+            'environment': {'AETHER_VEHICLE_TYPE': 'track', 'AETHER_VEHICLE_ID': 'sample',
+                            'AETHER_LIDAR_HOST_INTERFACE': 'enP8p1s0'},
+            'volumes': [{'source': str(self.root), 'target': '/workspace/aether'}],
         } for role in ROLES}
-        for directory in ('model/vehicle/track_sensor_kit', 'model/launch', 'model/common/zkxs_device_launch', 'model/vision/zkxs_vision_control/config'):
+        for directory in ('model/vehicle/track_sensor_kit', 'model/launch', 'model/common/aether_device_launch', 'model/vision/aether_vision_control/config'):
             shutil.copytree(ROOT / directory, self.root / directory)
         for item in ['model/drivers/rslidar_sdk/package.xml', 'docker/vehicle-package.sh', 'docker/run-launch.sh', 'scripts/vehicle_config.py',
                      *(f'docker/{role}/colcon-defaults.yaml' for role in ROLES)]:
@@ -48,7 +48,7 @@ class SelectionTest(unittest.TestCase):
 
     def test_mini(self):
         for role in self.services.values():
-            role['environment']['ZKXS_VEHICLE_TYPE'] = 'ranger_mini'
+            role['environment']['AETHER_VEHICLE_TYPE'] = 'ranger_mini'
         core = self.services['robot_core']
         core['network_mode'] = 'host'
         mini = self.mini
@@ -92,7 +92,7 @@ class SelectionTest(unittest.TestCase):
         config = mini / 'robot_core/config'
         nav = yaml.safe_load((config / 'function/nav2.yaml').read_text())
         ctl = nav['controller_server']['ros__parameters']
-        self.assertEqual(ctl['FollowPath']['plugin'], 'zkxs_dwb_hot::HotDwbLocalPlanner')
+        self.assertEqual(ctl['FollowPath']['plugin'], 'aether_dwb_hot::HotDwbLocalPlanner')
         for name in ('local_costmap', 'global_costmap'):
             cost = nav[name][name]['ros__parameters']
             for key in ('behavior_server', 'controller_server'):
@@ -136,8 +136,8 @@ class SelectionTest(unittest.TestCase):
             validate(self.services)
         startup.write_text(original)
         with self.assertRaises(ValueError):
-            source_hardware(self.root, mini, {**core['environment'], 'ZKXS_IMU_MODEL': 'livox_mid360s',
-                                              'ZKXS_LIDAR_MODEL': 'livox_mid360s'})
+            source_hardware(self.root, mini, {**core['environment'], 'AETHER_IMU_MODEL': 'livox_mid360s',
+                                              'AETHER_LIDAR_MODEL': 'livox_mid360s'})
 
     def test_mini_diagnostic_config(self):
         from scripts.vehicle_config import check_mini_readonly
@@ -168,7 +168,7 @@ class SelectionTest(unittest.TestCase):
         devices = self.mini / 'robot_core/config/devices'
         cfg = devices / 'ranger_mini_sdk.yaml'
         shutil.copyfile(self.root / 'scripts/vehicle_config.py', self.mini / 'vehicle_config.py')
-        with patch.object(sys, 'path', [str(ROOT / 'model/common/zkxs_device_launch'), *sys.path]):
+        with patch.object(sys, 'path', [str(ROOT / 'model/common/aether_device_launch'), *sys.path]):
             debug = runpy.run_path(str(launch / 'ranger_mini_debug.launch.py'))['validate_source']
             pair = runpy.run_path(str(launch / 'ranger_mini_paired_readonly.launch.py'))['pair']
         ctx = LaunchContext()
@@ -248,7 +248,7 @@ class SelectionTest(unittest.TestCase):
                 self.assertEqual(params[name]['ros__parameters']['guard_padding'], local['footprint_padding'])
         self.assertEqual(local['footprint_padding'], 0.042)
         controller = params['controller_server']['ros__parameters']
-        self.assertEqual(controller['FollowPath']['plugin'], 'zkxs_mppi_planner::TrackMppi')
+        self.assertEqual(controller['FollowPath']['plugin'], 'aether_mppi_planner::TrackMppi')
         self.assertEqual(controller['FollowPath']['obstacle_resume_scan_topic'], '/lidar/points_filtered')
         self.assertEqual(local['obstacle_layer']['lidar']['topic'], '/lidar/points_filtered')
         self.assertEqual(controller['ArcRetreat']['vx_min'], -0.12)
@@ -257,11 +257,11 @@ class SelectionTest(unittest.TestCase):
 
     def test_airy_requires_dedicated_interface(self):
         env = self.services['robot_core']['environment']
-        del env['ZKXS_LIDAR_HOST_INTERFACE']
+        del env['AETHER_LIDAR_HOST_INTERFACE']
         for legacy in (False, True):
             if legacy:
-                env['ZKXS_AIRY_HOST_INTERFACE'] = 'enP8p1s0'
-            with self.subTest(legacy=legacy), self.assertRaisesRegex(ValueError, 'ZKXS_LIDAR_HOST_INTERFACE'):
+                env['AETHER_AIRY_HOST_INTERFACE'] = 'enP8p1s0'
+            with self.subTest(legacy=legacy), self.assertRaisesRegex(ValueError, 'AETHER_LIDAR_HOST_INTERFACE'):
                 validate(self.services)
 
     def test_lidar_pair_and_network(self):
@@ -272,15 +272,15 @@ class SelectionTest(unittest.TestCase):
         shutil.copyfile(ROOT / 'model/drivers/livox_sdk/package.xml', path)
         self.assertEqual(yaml.safe_load((ROOT / 'model/drivers/livox_sdk/config/mid360s.yaml').read_text()),
                          yaml.safe_load((self.track / 'robot_core/config/devices/mid360s.yaml').read_text()))
-        env['ZKXS_LIDAR_MODEL'] = 'livox_mid360s'
+        env['AETHER_LIDAR_MODEL'] = 'livox_mid360s'
         with self.assertRaisesRegex(ValueError, 'incompatible'):
             validate(self.services)
         for service in self.services.values():
-            service['environment'].update(ZKXS_LIDAR_MODEL='livox_mid360s', ZKXS_IMU_MODEL='livox_mid360s')
-        env['ZKXS_LIDAR_HOST_INTERFACE'] = ''
-        with self.assertRaisesRegex(ValueError, 'ZKXS_LIDAR_HOST_INTERFACE'):
+            service['environment'].update(AETHER_LIDAR_MODEL='livox_mid360s', AETHER_IMU_MODEL='livox_mid360s')
+        env['AETHER_LIDAR_HOST_INTERFACE'] = ''
+        with self.assertRaisesRegex(ValueError, 'AETHER_LIDAR_HOST_INTERFACE'):
             validate(self.services)
-        env['ZKXS_LIDAR_HOST_INTERFACE'] = 'enP8p1s0'
+        env['AETHER_LIDAR_HOST_INTERFACE'] = 'enP8p1s0'
         validate(self.services)
         self.assertEqual(str(lidar_address(core)), '192.168.1.50/24')
         hw = source_hardware(self.root, self.track, env)
@@ -294,29 +294,29 @@ class SelectionTest(unittest.TestCase):
                 validate(self.services)
         device.write_text(original)
         for service in self.services.values():
-            service['environment'].update(ZKXS_LIDAR_MODEL='rs_airy', ZKXS_IMU_MODEL='rs_airy')
+            service['environment'].update(AETHER_LIDAR_MODEL='rs_airy', AETHER_IMU_MODEL='rs_airy')
         validate(self.services)
         self.assertEqual(str(lidar_address(core)), '192.168.1.102/24')
 
     def test_hardware_selection(self):
         legacy = source_hardware(self.root, self.track, {})
-        explicit = {'ZKXS_' + k.upper(): v for k, v in legacy['identity'].items()}
+        explicit = {'AETHER_' + k.upper(): v for k, v in legacy['identity'].items()}
         self.assertEqual(legacy, source_hardware(self.root, self.track, explicit))
         self.assertEqual(str(lidar_address(self.services['robot_core'])), '192.168.1.102/24')
         for key in explicit:
             for bad in ('', '../unknown', 'not_registered'):
                 with self.subTest(key=key, bad=bad), self.assertRaisesRegex(ValueError, key):
                     source_hardware(self.root, self.track, {key: bad})
-        table = self.root / 'model/common/zkxs_device_launch/config/hardware.yaml'
+        table = self.root / 'model/common/aether_device_launch/config/hardware.yaml'
         data = yaml.safe_load(table.read_text())
         platform = data['compute']['orin_nx']
         data['compute']['test_nx'] = dict(platform, allowed_features=[2])
         data['profiles']['track']['compatible']['compute'].append('test_nx')
         table.write_text(yaml.safe_dump(data))
-        self.services['vision']['environment']['ZKXS_COMPUTE_MODEL'] = 'test_nx'
+        self.services['vision']['environment']['AETHER_COMPUTE_MODEL'] = 'test_nx'
         with self.assertRaisesRegex(ValueError, 'COMPUTE_MODEL mismatch'):
             validate(self.services)
-        self.services['robot_core']['environment']['ZKXS_COMPUTE_MODEL'] = 'test_nx'
+        self.services['robot_core']['environment']['AETHER_COMPUTE_MODEL'] = 'test_nx'
         validate(self.services)
         for bad in (None, [True], [0], [2147483648]):
             platform['allowed_features'] = bad
@@ -375,7 +375,7 @@ class SelectionTest(unittest.TestCase):
     def test_sensor_mount_expansion(self):
         kit = self.root / 'model/vehicle/track_sensor_kit'
         path = kit / 'urdf/track_sensor_kit.urdf.xacro'
-        with patch.object(sys, 'path', [str(self.root / 'model/common/zkxs_device_launch'), *sys.path]):
+        with patch.object(sys, 'path', [str(self.root / 'model/common/aether_device_launch'), *sys.path]):
             render = runpy.run_path(str(kit / 'launch/track_sensor_kit.launch.py'))['render']
         frames = ['rslidar', 'imu_link', 'camera_link']
 
@@ -430,7 +430,7 @@ class SelectionTest(unittest.TestCase):
 
     def test_shared_compute_backend(self):
         from scripts import compute_backend, jetson_vic
-        table = self.root / 'model/common/zkxs_device_launch/config/hardware.yaml'
+        table = self.root / 'model/common/aether_device_launch/config/hardware.yaml'
         data = yaml.safe_load(table.read_text())
         data['compute']['board_b'] = dict(data['compute']['orin_nx'], allowed_features=[2])
         data['profiles']['track']['compatible']['compute'].append('board_b')
@@ -438,8 +438,8 @@ class SelectionTest(unittest.TestCase):
         for role, service in self.services.items():
             service.update(runtime='runc' if role == 'robot_core' else 'nvidia',
                            platform='linux/arm64', image='example/custom:arm64')
-            service['environment'].update(ZKXS_COMPUTE_MODEL='board_b', ZKXS_LIDAR_MODEL='rs_airy',
-                                          ZKXS_IMU_MODEL='rs_airy', ZKXS_CAMERA_MODEL='orbbec_gemini_345lg')
+            service['environment'].update(AETHER_COMPUTE_MODEL='board_b', AETHER_LIDAR_MODEL='rs_airy',
+                                          AETHER_IMU_MODEL='rs_airy', AETHER_CAMERA_MODEL='orbbec_gemini_345lg')
         core, vision = (self.services[role] for role in ROLES)
         vision['environment'].update(NVIDIA_VISIBLE_DEVICES='all', NVIDIA_DRIVER_CAPABILITIES='compute,utility')
         hw, backend = compute_backend.resolve(self.services)
@@ -449,7 +449,7 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(hw['compute']['allowed_features'], [2])
         self.assertEqual(hw['backend']['conversion'], 'vic')
         self.assertEqual(hw['backend']['encoder'], 'nvenc')
-        with patch.dict(vision['environment'], ZKXS_COMPUTE_MODEL='orin_nx'):
+        with patch.dict(vision['environment'], AETHER_COMPUTE_MODEL='orin_nx'):
             with self.assertRaisesRegex(ValueError, 'COMPUTE_MODEL mismatch'):
                 compute_backend.resolve(self.services)
         for service, key, value in ((vision, 'runtime', 'runc'), (core, 'platform', 'linux/amd64'),
@@ -457,11 +457,11 @@ class SelectionTest(unittest.TestCase):
                                     (core, 'privileged', True), (vision['environment'], 'NVIDIA_VISIBLE_DEVICES', 'none')):
             with patch.dict(service, {key: value}), self.assertRaises(ValueError):
                 compute_backend.resolve(self.services)
-        with patch.dict(core['environment'], ZKXS_VEHICLE_TYPE='ranger_mini'):
+        with patch.dict(core['environment'], AETHER_VEHICLE_TYPE='ranger_mini'):
             with self.assertRaisesRegex(ValueError, 'Incompatible compute'):
                 backend.required(core)
         for service in self.services.values():
-            service['environment'].update(ZKXS_VEHICLE_TYPE='ranger_mini', ZKXS_COMPUTE_MODEL='orin_nx')
+            service['environment'].update(AETHER_VEHICLE_TYPE='ranger_mini', AETHER_COMPUTE_MODEL='orin_nx')
         mini, backend = compute_backend.resolve(self.services)
         self.assertFalse(mini['media']['pool_enabled'])
         self.assertFalse(backend.required(core))
@@ -471,7 +471,7 @@ class SelectionTest(unittest.TestCase):
         with patch.object(Path, 'cwd', return_value=self.root), patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(ValueError, 'requirements differ'):
                 backend.main('build', 'off')
-            for name in ('zkxs_nv12_frame', 'orbbec_camera'):
+            for name in ('aether_nv12_frame', 'orbbec_camera'):
                 path = self.root / name / 'CMakeCache.txt'
                 path.parent.mkdir()
                 path.write_text('USE_NV_VIC:BOOL=ON')
@@ -479,12 +479,12 @@ class SelectionTest(unittest.TestCase):
             path.write_text('USE_NV_VIC:BOOL=OFF')
             with self.assertRaisesRegex(ValueError, 'orbbec_camera'):
                 backend.main('verify', str(self.root))
-            with patch.dict(os.environ, ZKXS_VEHICLE_TYPE='ranger_mini'):
+            with patch.dict(os.environ, AETHER_VEHICLE_TYPE='ranger_mini'):
                 with self.assertRaisesRegex(ValueError, 'requirements differ'):
                     backend.main('build', 'on')
 
     def test_compute_no_backend_override(self):
-        table = self.root / 'model/common/zkxs_device_launch/config/hardware.yaml'
+        table = self.root / 'model/common/aether_device_launch/config/hardware.yaml'
         data = yaml.safe_load(table.read_text())
         for scope, key, value in (
                 ('board', 'backend', '../other'), ('board', 'hevc', False),
@@ -501,17 +501,17 @@ class SelectionTest(unittest.TestCase):
     def test_nv12_profile_and_mounts(self):
         from scripts.jetson_vic import required
         for role, service in self.services.items():
-            service['environment']['ZKXS_COMPUTE_MODEL'] = 'orin_nx'
+            service['environment']['AETHER_COMPUTE_MODEL'] = 'orin_nx'
             service['user'] = '1000:1000'
-            service['volumes'].append(dict(type='bind', source='/run/zkxs-camera',
-                                           target='/run/zkxs-camera', read_only=role == 'vision'))
+            service['volumes'].append(dict(type='bind', source='/run/aether-camera',
+                                           target='/run/aether-camera', read_only=role == 'vision'))
         core = self.services['robot_core']
         validate(self.services, check_host=True)
         self.assertTrue(required(core))
-        with patch.dict(core['environment'], ZKXS_COMPUTE_MODEL='unsupported_board'):
+        with patch.dict(core['environment'], AETHER_COMPUTE_MODEL='unsupported_board'):
             with self.assertRaisesRegex(ValueError, 'COMPUTE_MODEL'):
                 required(core)
-        with patch.dict(core['environment'], ZKXS_VEHICLE_TYPE='ranger_mini'):
+        with patch.dict(core['environment'], AETHER_VEHICLE_TYPE='ranger_mini'):
             self.assertFalse(required(core))
         with patch.dict(self.services['vision']['volumes'][-1], source='/tmp/wrong'):
             with self.assertRaisesRegex(ValueError, 'nv12_socket'):
@@ -521,7 +521,7 @@ class SelectionTest(unittest.TestCase):
         opts = values['/camera/camera']['ros__parameters']
         for key, value in [('align_mode', 'SW'), ('enable_color_decimation_filter', True),
                            ('nv12_pool_slots', 7), ('nv12_pool_slots', 6.0),
-                           ('nv12_socket', '/tmp/camera.sock'), ('nv12_socket', '/run/zkxs-camera/../sock')]:
+                           ('nv12_socket', '/tmp/camera.sock'), ('nv12_socket', '/run/aether-camera/../sock')]:
             with self.subTest(key=key, value=value), patch.dict(opts, {key: value}):
                 camera.write_text(yaml.safe_dump(values))
                 with self.assertRaisesRegex(ValueError, 'orbbec.yaml.*' + key):
@@ -535,13 +535,13 @@ class SelectionTest(unittest.TestCase):
         self.assertFalse(required(core))
 
     def test_duplicate_mapping(self):
-        path = self.root / 'model/launch/zkxs_vehicle_selection/package.xml'
+        path = self.root / 'model/launch/aether_vehicle_selection/package.xml'
         path.write_text(path.read_text().replace("== 'ranger_mini'", "== 'track'"))
         with self.assertRaisesRegex(ValueError, 'duplicate vehicle entry track'):
             validate(self.services)
 
     def test_chassis_registry(self):
-        path = self.root / 'model/common/zkxs_device_launch/config/hardware.yaml'
+        path = self.root / 'model/common/aether_device_launch/config/hardware.yaml'
         table = yaml.safe_load(path.read_text())
         self.assertNotIn('chassis_types', table)
         self.assertNotIn('model_code', table['profiles']['ranger_mini']['drive'])
@@ -554,7 +554,7 @@ class SelectionTest(unittest.TestCase):
             validate(self.services)
 
     def test_serial_model_is_independent_of_kinematics(self):
-        path = self.root / 'model/common/zkxs_device_launch/config/hardware.yaml'
+        path = self.root / 'model/common/aether_device_launch/config/hardware.yaml'
         original = path.read_text()
         for code in (None, True, 0, 0x5A4B0006, 0x5A4B0003):
             table = yaml.safe_load(original)
@@ -569,14 +569,14 @@ class SelectionTest(unittest.TestCase):
             source_hardware(self.root, self.track, {})
 
     def test_independent_sdk_and_chassis_entry(self):
-        path = self.root / 'model/common/zkxs_device_launch/config/hardware.yaml'
+        path = self.root / 'model/common/aether_device_launch/config/hardware.yaml'
         original = path.read_text()
         for name, entry, other in [('track', 'track_drive', 'ranger_mini'),
                                    ('ranger_mini', 'ranger_mini', 'track_drive')]:
             core = self.root / 'model/launch' / (name + '_launch') / 'robot_core'
             startup = core / 'config/startup.yaml'
             expected = startup.read_text()
-            env = {'ZKXS_VEHICLE_TYPE': name}
+            env = {'AETHER_VEHICLE_TYPE': name}
             self.assertEqual(source_hardware(self.root, core.parent, env)['drive']['entry'], entry)
             self.assertEqual(yaml.safe_load(expected)['devices'][entry]['startup'], 'manual')
             self.assertTrue((core / 'launch/devices' / (entry + '.launch.py')).is_file())
@@ -628,10 +628,10 @@ class SelectionTest(unittest.TestCase):
         for bad in ('', '../track', 'missing', 'ranger_mini_launch'):
             with self.assertRaises(ValueError):
                 vehicle_package(self.root, bad)
-        self.services['vision']['environment']['ZKXS_VEHICLE_TYPE'] = 'ranger_mini'
+        self.services['vision']['environment']['AETHER_VEHICLE_TYPE'] = 'ranger_mini'
         with self.assertRaisesRegex(ValueError, 'mismatch'):
             validate(self.services)
-        self.services['robot_core']['environment']['ZKXS_VEHICLE_TYPE'] = 'ranger_mini'
+        self.services['robot_core']['environment']['AETHER_VEHICLE_TYPE'] = 'ranger_mini'
         validate(self.services)
         self.assertEqual(vehicle_package(self.root, 'ranger_mini'), self.mini.name)
         (self.mini / CONFIG).unlink()
@@ -642,7 +642,7 @@ class SelectionTest(unittest.TestCase):
             validate(self.services)
 
     def test_vehicle_id_must_match_package_and_profile(self):
-        registry = self.root / 'model/launch/zkxs_vehicle_selection/package.xml'
+        registry = self.root / 'model/launch/aether_vehicle_selection/package.xml'
         original = registry.read_text()
         for key in ('s4wd', '4WD'):
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -656,7 +656,7 @@ class SelectionTest(unittest.TestCase):
         manifest = reserved / 'package.xml'
         manifest.write_text(manifest.read_text().replace('ranger_mini_launch', 's4wd_launch'))
         with self.assertRaisesRegex(ValueError, 'expected hardware profile s4wd'):
-            source_hardware(self.root, reserved, {'ZKXS_VEHICLE_TYPE': 's4wd'})
+            source_hardware(self.root, reserved, {'AETHER_VEHICLE_TYPE': 's4wd'})
         registry.write_text(original)
         manifest = self.track / 'package.xml'
         manifest.write_text(manifest.read_text().replace('profile="track"', 'profile="ranger_mini"'))
@@ -664,7 +664,7 @@ class SelectionTest(unittest.TestCase):
             validate(self.services)
 
     def test_mounts_must_match_vehicle(self):
-        path = self.root / 'model/common/zkxs_device_launch/config/hardware.yaml'
+        path = self.root / 'model/common/aether_device_launch/config/hardware.yaml'
         original = path.read_text()
         for field in ('package', 'launch', 'urdf'):
             table = yaml.safe_load(original)
@@ -674,7 +674,7 @@ class SelectionTest(unittest.TestCase):
                 validate(self.services)
 
     def test_matching_wrong_model_codes_rejected(self):
-        path = self.root / 'model/common/zkxs_device_launch/config/hardware.yaml'
+        path = self.root / 'model/common/aether_device_launch/config/hardware.yaml'
         cfg = self.track / 'robot_core/config/devices/track_sdk.yaml'
         table = yaml.safe_load(path.read_text())
         sdk = yaml.safe_load(cfg.read_text())
@@ -688,7 +688,7 @@ class SelectionTest(unittest.TestCase):
 
     def test_behavior_tree(self):
         for service in self.services.values():
-            service['environment']['ZKXS_VEHICLE_TYPE'] = 'ranger_mini'
+            service['environment']['AETHER_VEHICLE_TYPE'] = 'ranger_mini'
         nav = self.mini / 'robot_core/config/function/nav2.yaml'
         valid = nav.read_text()
         nav.write_text(valid.replace('ranger_mini_launch', 'track_launch'))
@@ -708,7 +708,7 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(groups['vehicle_gateway'], dict(
             **shared, enable_map_bundle_transfer=True, enable_media_preview=True,
             enable_depth_preview=True, enable_cloud_preview=True,
-            enable_nv12_preview=True, nv12_socket='/run/zkxs-camera/nv12.sock'))
+            enable_nv12_preview=True, nv12_socket='/run/aether-camera/nv12.sock'))
         self.assertEqual(groups['task_executor'], dict(
             **shared, enable_teleop=True, enable_localization_mode_control=True,
             enable_business_process_control=True))
@@ -722,9 +722,9 @@ class SelectionTest(unittest.TestCase):
         path.write_text(text)
         camera = self.track / 'robot_core/config/devices/orbbec.yaml'
         original = camera.read_text()
-        camera.write_text(original.replace('/run/zkxs-camera/nv12.sock', '/tmp/alt.sock')
+        camera.write_text(original.replace('/run/aether-camera/nv12.sock', '/tmp/alt.sock')
                           .replace('enable_nv12_pool: true', 'enable_nv12_pool: false'))
-        with patch.dict(os.environ, ZKXS_VEHICLE_TYPE='track'):
+        with patch.dict(os.environ, AETHER_VEHICLE_TYPE='track'):
             actual = business_parameters(path)['vehicle_gateway']
         self.assertEqual(actual, dict(
             **shared, enable_map_bundle_transfer=True, enable_media_preview=True,
@@ -762,16 +762,16 @@ class SelectionTest(unittest.TestCase):
 
     def check_role_build(self, kind, selected, excluded):
         for role in ROLES:
-            self.services[role]['environment']['ZKXS_VEHICLE_TYPE'] = kind
-            env = dict(os.environ, ZKXS_VEHICLE_TYPE=kind,
+            self.services[role]['environment']['AETHER_VEHICLE_TYPE'] = kind
+            env = dict(os.environ, AETHER_VEHICLE_TYPE=kind,
                        COLCON_DEFAULTS_FILE=str(self.root / 'docker' / role / 'colcon-defaults.yaml'))
             # Use the role's real discovery paths so a missing shared launch dependency fails here.
             subprocess.run(['colcon', 'build',
-                            '--packages-up-to', 'zkxs_vehicle_selection',
+                            '--packages-up-to', 'aether_vehicle_selection',
                             *([kind + '_sensor_kit'] if role == 'robot_core' else []),
                             '--cmake-args', '-DBUILD_TESTING=OFF'], cwd=self.root, env=env, check=True)
             prefix = self.root / 'install' / role
-            self.assertTrue((prefix / 'zkxs_device_launch/share/zkxs_device_launch/package.xml').is_file())
+            self.assertTrue((prefix / 'aether_device_launch/share/aether_device_launch/package.xml').is_file())
             self.assertTrue((prefix / selected.name / 'share' / selected.name / CONFIG).is_file())
             self.assertFalse((prefix / excluded.name).exists())
             output = subprocess.check_output(['bash', '-ec',
@@ -796,7 +796,7 @@ class SelectionTest(unittest.TestCase):
         from launch import LaunchContext
         from launch_ros.utilities import evaluate_parameters, normalize_parameters
         root = self.root / 'model'
-        common = root / 'common/zkxs_device_launch'
+        common = root / 'common/aether_device_launch'
         table = common / 'config/hardware.yaml'
         data = yaml.safe_load(table.read_text())
         data['compute']['test_nx'] = dict(data['compute']['orin_nx'], allowed_features=[2])
@@ -805,8 +805,8 @@ class SelectionTest(unittest.TestCase):
         table.write_text(yaml.safe_dump(data))
         for selected, kind in ((self.track, 'track'), (self.mini, 'ranger_mini')):
             shutil.copyfile(self.root / 'scripts/vehicle_config.py', selected / 'vehicle_config.py')
-            packages = {selected.name: selected, 'zkxs_vehicle_selection': root / 'launch/zkxs_vehicle_selection',
-                        'zkxs_device_launch': common, 'zkxs_vision_control': root / 'vision/zkxs_vision_control'}
+            packages = {selected.name: selected, 'aether_vehicle_selection': root / 'launch/aether_vehicle_selection',
+                        'aether_device_launch': common, 'aether_vision_control': root / 'vision/aether_vision_control'}
             with patch.object(sys, 'path', [str(common), *sys.path]):
                 generate = runpy.run_path(str(selected / 'vision/vision.launch.py'))['generate_launch_description']
             results = []
@@ -819,10 +819,10 @@ class SelectionTest(unittest.TestCase):
 
             with patch.dict(generate.__globals__, Node=capture, get_package_share_directory=packages.__getitem__), \
                     patch('ament_index_python.packages.get_package_share_path', side_effect=packages.__getitem__), \
-                    patch.dict(os.environ, ZKXS_VEHICLE_TYPE=kind):
+                    patch.dict(os.environ, AETHER_VEHICLE_TYPE=kind):
                 for platform, ids, expected in [('orin_nx', [1, 2], [1, 2]), ('test_nx', [1, 2], [2]),
                                                 ('test_nx', [1], []), ('orin_nx', [1], [1])]:
-                    os.environ['ZKXS_COMPUTE_MODEL'] = platform
+                    os.environ['AETHER_COMPUTE_MODEL'] = platform
                     (selected / 'vision/config/capabilities.yaml').write_text(f'vision: {{allowed_features: {ids}}}')
                     generate()
                     self.assertEqual(list(results[-1].get('vision.allowed_features', [])),
@@ -840,12 +840,12 @@ class SelectionTest(unittest.TestCase):
         from launch import LaunchContext
         from launch_ros.actions import Node
         from unittest.mock import MagicMock
-        with patch.object(sys, 'path', [str(ROOT / 'model/common/zkxs_device_launch'), *sys.path]):
+        with patch.object(sys, 'path', [str(ROOT / 'model/common/aether_device_launch'), *sys.path]):
             generate = runpy.run_path(str(self.track / 'robot_core/launch/devices/lidar.launch.py'))[
                 'generate_launch_description']
         for model in ('rs_airy', 'livox_mid360s'):
             selected = source_hardware(self.root, self.track, {
-                'ZKXS_LIDAR_MODEL': model, 'ZKXS_IMU_MODEL': model, 'ZKXS_LIDAR_HOST_INTERFACE': 'enP8p1s0'})
+                'AETHER_LIDAR_MODEL': model, 'AETHER_IMU_MODEL': model, 'AETHER_LIDAR_HOST_INTERFACE': 'enP8p1s0'})
             ctx = LaunchContext()
             manager = MagicMock()
             owner = MagicMock(session='test')
@@ -876,17 +876,17 @@ class SelectionTest(unittest.TestCase):
         from launch import LaunchContext
         from launch_ros.utilities import evaluate_parameters, normalize_parameters
         roles = {
-            'zkxs_device_launch': 'model/common/zkxs_device_launch',
-            'zkxs_vehicle_selection': 'model/launch/zkxs_vehicle_selection',
-            'zkxs_vehicle_gateway': 'model/connect/zkxs_vehicle_gateway',
-            'zkxs_task_executor': 'model/connect/zkxs_task_executor',
-            'zkxs_velocity_arbiter': 'model/control/zkxs_velocity_arbiter',
+            'aether_device_launch': 'model/common/aether_device_launch',
+            'aether_vehicle_selection': 'model/launch/aether_vehicle_selection',
+            'aether_vehicle_gateway': 'model/connect/aether_vehicle_gateway',
+            'aether_task_executor': 'model/connect/aether_task_executor',
+            'aether_velocity_arbiter': 'model/control/aether_velocity_arbiter',
         }
-        identity = dict(ZKXS_LIDAR_MODEL=sensor, ZKXS_IMU_MODEL=sensor,
-                        ZKXS_LIDAR_HOST_INTERFACE='enP8p1s0', ZKXS_GATEWAY_IDENTITY='/tmp/sample', ZKXS_VEHICLE_ID='test-42',
-                        ZKXS_GATEWAY_NAME='Robot', ZKXS_GATEWAY_PORT='8443')
+        identity = dict(AETHER_LIDAR_MODEL=sensor, AETHER_IMU_MODEL=sensor,
+                        AETHER_LIDAR_HOST_INTERFACE='enP8p1s0', AETHER_GATEWAY_IDENTITY='/tmp/sample', AETHER_VEHICLE_ID='test-42',
+                        AETHER_GATEWAY_NAME='Robot', AETHER_GATEWAY_PORT='8443')
         shutil.copyfile(ROOT / 'scripts/vehicle_config.py', selected / 'vehicle_config.py')
-        with patch.object(sys, 'path', [str(ROOT / 'model/common/zkxs_device_launch'), *sys.path]):
+        with patch.object(sys, 'path', [str(ROOT / 'model/common/aether_device_launch'), *sys.path]):
             launch = runpy.run_path(str(selected / 'robot_core/robot_core.launch.py'))
         params = {}
 
@@ -901,12 +901,12 @@ class SelectionTest(unittest.TestCase):
             return Node(**kwargs)
 
         def resolve(name):
-            return selected if name == selected.name else self.root / roles[name] if name in ('zkxs_vehicle_selection', 'zkxs_device_launch') else ROOT / roles[name]
+            return selected if name == selected.name else self.root / roles[name] if name in ('aether_vehicle_selection', 'aether_device_launch') else ROOT / roles[name]
 
         generate = launch['generate_launch_description']
         with patch.dict(generate.__globals__, Node=record, get_package_share_path=resolve), \
                 patch('ament_index_python.packages.get_package_share_path', side_effect=resolve), \
-                patch.dict(os.environ, identity, ZKXS_VEHICLE_TYPE='ranger_mini' if selected == self.mini else 'track'):
+                patch.dict(os.environ, identity, AETHER_VEHICLE_TYPE='ranger_mini' if selected == self.mini else 'track'):
             generate()  # Construct actions only. Never spawn a node.
             if selected == self.mini:
                 devices = selected / 'robot_core/launch/devices'
@@ -940,11 +940,11 @@ class SelectionTest(unittest.TestCase):
         self.assertTrue(gateway['enable_cloud_preview'])
         self.assertIs(gateway['enable_media_preview'], True)
         self.assertIs(gateway['enable_nv12_preview'], is_track)
-        self.assertEqual(gateway['nv12_socket'], '/run/zkxs-camera/nv12.sock')
+        self.assertEqual(gateway['nv12_socket'], '/run/aether-camera/nv12.sock')
         self.assertNotIn('enable_map_management', arbiter)
         self.assertEqual(arbiter['stop_dwell_ms'], 150)
-        for package, file, key in [('zkxs_vehicle_gateway', 'gateway', 'enable_map_bundle_transfer'),
-                                   ('zkxs_task_executor', 'task_executor', 'enable_teleop')]:
+        for package, file, key in [('aether_vehicle_gateway', 'gateway', 'enable_map_bundle_transfer'),
+                                   ('aether_task_executor', 'task_executor', 'enable_teleop')]:
             defaults = yaml.safe_load((resolve(package) / f'config/{file}.yaml').read_text())
             for field in (key, 'enable_follow_path', 'enable_fleet_follow'):
                 self.assertIs(defaults[package]['ros__parameters'][field], False)
@@ -965,8 +965,8 @@ class SelectionTest(unittest.TestCase):
                 for folder in ('urdf', 'launch'):
                     shutil.copytree(self.root / 'model/vehicle' / kit / folder,
                                     self.root / 'install' / role / kit / 'share' / kit / folder)
-            for pkg, asset, source in [('zkxs_device_launch', 'config/hardware.yaml', 'common'),
-                                        ('zkxs_vehicle_selection', 'package.xml', 'launch')]:
+            for pkg, asset, source in [('aether_device_launch', 'config/hardware.yaml', 'common'),
+                                        ('aether_vehicle_selection', 'package.xml', 'launch')]:
                 target = self.root / 'install' / role / pkg / 'share' / pkg / asset
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(self.root / 'model' / source / pkg / asset, target)

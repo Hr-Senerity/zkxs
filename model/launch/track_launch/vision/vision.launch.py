@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from zkxs_device_launch import claim_group, hardware
+from aether_device_launch import claim_group, hardware
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch.logging import get_logger
@@ -50,15 +50,15 @@ def read_config(path, section, field, keys=None):
 
 def generate_launch_description():
     vehicle = Path(get_package_share_directory("track_launch")) / "vision" / "config"
-    common = Path(get_package_share_directory("zkxs_vision_control")) / "config"
+    common = Path(get_package_share_directory("aether_vision_control")) / "config"
     params = read_config(vehicle / "capabilities.yaml", "vision", "allowed_features")
     for name, keys in (
         ("apriltag", ("apriltag_side_m", "apriltag_stop_m")),
         ("qr", ("qr_side_m", "qr_follow_m")),
     ):
-        params.update(read_config(common / f"{name}.yaml", "/zkxs_vision_control",
+        params.update(read_config(common / f"{name}.yaml", "/aether_vision_control",
                                   "ros__parameters", keys))
-    params["vehicle_id"] = ParameterValue(os.getenv("ZKXS_VEHICLE_ID", "zkxs-001"), value_type=str)
+    params["vehicle_id"] = ParameterValue(os.getenv("AETHER_VEHICLE_ID", "aether-001"), value_type=str)
     hw = hardware(vehicle.parents[1])
     media = hw["media"]
     allowed = set(params.pop("vision.allowed_features", [])).intersection(
@@ -77,6 +77,6 @@ def generate_launch_description():
         DeclareLaunchArgument("color_input", default_value=media["default"],
                               choices=media["inputs"]),
         OpaqueFunction(function=claim_group, args=['vision']),
-        Node(package="zkxs_vision_control", executable="vision_control_node",
-             name="zkxs_vision_control", parameters=[params], output="screen"),
+        Node(package="aether_vision_control", executable="vision_control_node",
+             name="aether_vision_control", parameters=[params], output="screen"),
     ])

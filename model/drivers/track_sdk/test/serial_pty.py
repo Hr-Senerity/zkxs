@@ -18,7 +18,7 @@ from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu
-from zkxs_velocity_arbiter.msg import DriveSafety
+from aether_velocity_arbiter.msg import DriveSafety
 
 
 def packet(kind, payload):

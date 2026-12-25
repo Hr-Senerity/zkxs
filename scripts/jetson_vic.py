@@ -98,7 +98,7 @@ def device_policy(spec, core, *, projected=False):
         mount, = [v for v in core['volumes'] if v['target'] == '/dev']
         projection = Path(mount['source'])
         if (mount['type'] != 'bind' or not mount.get('read_only') or
-                not re.fullmatch(r'/dev/zkxs-robot-core-dev(-[A-Za-z0-9_.]+)?', str(projection)) or
+                not re.fullmatch(r'/dev/aether-robot-core-dev(-[A-Za-z0-9_.]+)?', str(projection)) or
                 projection.resolve() != projection or not projection.is_dir()):
             raise ValueError('Invalid Core /dev bind')
     nodes = devices(spec, projection)
@@ -120,7 +120,7 @@ def overlay(spec):
             core['group_add'] = [str(gid)]
     include, libs = str(INCLUDE), str(LIB)
     plugins = "/usr/lib/aarch64-linux-gnu/libv4l/plugins/nv"
-    for source, target in ((include, include), (libs, libs), (plugins, plugins), (libs, "/opt/zkxs-jetson")):
+    for source, target in ((include, include), (libs, libs), (plugins, plugins), (libs, "/opt/aether-jetson")):
         if Path(source).is_dir():
             core.setdefault("volumes", []).append(dict(type="bind", source=source,
                 target=target, read_only=True, bind=dict(create_host_path=False)))
@@ -128,7 +128,7 @@ def overlay(spec):
 
 
 def verify_build(build):
-    for package in ('zkxs_nv12_frame', 'orbbec_camera'):
+    for package in ('aether_nv12_frame', 'orbbec_camera'):
         if 'USE_NV_VIC:BOOL=ON' not in (build / package / 'CMakeCache.txt').read_text().splitlines():
             raise ValueError(f'{package} was built without required Jetson VIC support')
 
