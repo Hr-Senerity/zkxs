@@ -3,7 +3,7 @@
   <name>foxglove_bridge</name>
   <version>3.6.3</version>
   <description>Local read-only ROS 2 bridge using Foxglove SDK 0.30.2.</description>
-  <maintainer email="dev@zkxs.local">zkxs developers</maintainer>
+  <maintainer email="dev@aether.local">aether developers</maintainer>
   <license>MIT</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>rclcpp</depend>

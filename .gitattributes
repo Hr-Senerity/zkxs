@@ -1,8 +1,10 @@
 # Deployment entrypoints are executed on Linux.
 /docker/**/*.sh text eol=lf
 /scripts/**/*.sh text eol=lf
-/docker/**/zkxs.env text eol=lf
-/docker/zkxs.service text eol=lf
+/model/connect/aether_vehicle_gateway/**/*.sh text eol=lf
+/model/connect/aether_vehicle_gateway/scripts/gateway_identity.py text eol=lf
+/docker/**/aether.env text eol=lf
+/docker/aether.service text eol=lf
 /docker/robot_core/**/*.service text eol=lf
 /docker/robot_core/**/*.timer text eol=lf
 /docker/robot_core/**/*.patch text eol=lf whitespace=-blank-at-eol

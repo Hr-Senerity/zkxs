@@ -1,5 +1,5 @@
 set(manifest "")
-foreach(name foxglove_bridge libzkxs_foxglove_readonly.so libzkxs_foxglove_sdk.so)
+foreach(name foxglove_bridge libaether_foxglove_readonly.so libaether_foxglove_sdk.so)
   file(SHA256 "${name}" digest)
   string(APPEND manifest "${digest}  ${name}\n")
 endforeach()

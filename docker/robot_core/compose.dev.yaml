@@ -1,11 +1,11 @@
 services:
   robot_core:
-    working_dir: /workspace/zkxs
+    working_dir: /workspace/aether
     environment:
-      COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/robot_core/colcon-defaults.yaml
+      COLCON_DEFAULTS_FILE: /workspace/aether/docker/robot_core/colcon-defaults.yaml
     volumes:
       - type: bind
         source: .
-        target: /workspace/zkxs
+        target: /workspace/aether
         bind:
           create_host_path: false

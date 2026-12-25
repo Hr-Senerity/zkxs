@@ -77,7 +77,7 @@ public:
     options.context = context_;
     options.host = "127.0.0.1";
     options.port = 8765;
-    options.name = "ZKXS read-only";
+    options.name = "Aether read-only";
     options.server_info = std::map<std::string, std::string>{{"ROS_DISTRO", "jazzy"}};
     options.capabilities = foxglove::WebSocketServerCapabilities::ConnectionGraph;
     options.supported_encodings = {"cdr"};

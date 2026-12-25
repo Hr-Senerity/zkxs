@@ -4874,7 +4874,7 @@ void OBCameraNode::getParameters() {
   setAndGetNodeParameter<std::string>(camera_name_, "camera_name", "camera");
   setAndGetNodeParameter<bool>(enable_nv12_pool_, "enable_nv12_pool", false);
   setAndGetNodeParameter<int>(nv12_pool_slots_, "nv12_pool_slots", 6);
-  setAndGetNodeParameter<std::string>(nv12_socket_, "nv12_socket", "/run/zkxs-camera/nv12.sock");
+  setAndGetNodeParameter<std::string>(nv12_socket_, "nv12_socket", "/run/aether-camera/nv12.sock");
   if (enable_nv12_pool_) {
 #ifndef USE_NV_VIC
     throw StreamConfigurationError("enable_nv12_pool requires -DUSE_NV_VIC=ON");

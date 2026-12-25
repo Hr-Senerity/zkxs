@@ -1,12 +1,12 @@
 #include "orbbec_camera/nv12_publisher.hpp"
-#include <zkxs_nv12_frame/vic_producer.hpp>
+#include <aether_nv12_frame/vic_producer.hpp>
 
 #include <rclcpp/rclcpp.hpp>
-#include <zkxs_nv12_frame/descriptor.hpp>
+#include <aether_nv12_frame/descriptor.hpp>
 
 namespace orbbec_camera {
-using zkxs_nv12_frame::VicProducer;
-using Notice = zkxs_nv12_frame::msg::Nv12Frame;
+using aether_nv12_frame::VicProducer;
+using Notice = aether_nv12_frame::msg::Nv12Frame;
 
 struct Nv12Publisher::Impl {
   VicProducer vic;
@@ -58,7 +58,7 @@ void Nv12Publisher::publish(const void *data, size_t bytes, uint32_t width, uint
   const auto frame = impl_->vic.submit(data, bytes, index, stamp_ns);
   if (!frame) return;
   impl_->last_seq = frame->seq;
-  impl_->publisher->publish(zkxs_nv12_frame::describe(format, *frame));
+  impl_->publisher->publish(aether_nv12_frame::describe(format, *frame));
 }
 
 uint32_t Nv12Publisher::readers() const { return impl_->vic.stats().readers; }

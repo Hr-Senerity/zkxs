@@ -1,0 +1,15 @@
+[Unit]
+Description=Publish the vehicle gateway on the Jetson host
+PartOf=aether.service
+After=aether.service avahi-daemon.service
+Wants=avahi-daemon.service
+ConditionFileIsExecutable=/usr/sbin/avahi-daemon
+
+[Service]
+Environment=AETHER_VEHICLE_ID=aether-001 AETHER_GATEWAY_NAME=Aether AETHER_GATEWAY_PORT=8443
+EnvironmentFile=/etc/aether/robot-core.env
+EnvironmentFile=/etc/aether/connect-runtime.env
+ExecCondition=/usr/bin/python3 -c "import dbus"
+ExecStart=/usr/bin/python3 /opt/aether/model/connect/aether_vehicle_gateway/scripts/publish_bound_addresses.py ${AETHER_CONNECT_HOST_DIR} ${AETHER_GATEWAY_PORT} ${AETHER_VEHICLE_ID} ${AETHER_GATEWAY_NAME}
+Restart=on-failure
+RestartSec=5

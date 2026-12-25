@@ -1,0 +1,17 @@
+[Unit]
+Description=Start and stop the aether robot_core and vision containers
+Requires=docker.service aether-robot-core-usb.service aether-robot-core-usb.timer
+Wants=network-online.target aether-discovery.service aether-nx-resources.service
+After=network-online.target docker.service aether-robot-core-usb.service aether-robot-core-usb.timer aether-nx-resources.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/aether
+ExecStart=/bin/bash /opt/aether/scripts/start.sh --runtime start
+ExecStop=/bin/bash /opt/aether/scripts/start.sh --runtime stop
+TimeoutStartSec=100
+TimeoutStopSec=70
+
+[Install]
+WantedBy=multi-user.target

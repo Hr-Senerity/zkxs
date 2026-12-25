@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>aether_dwb_hot</name>
+  <version>0.1.0</version>
+  <description>DWB controller with atomic runtime critic scale updates.</description>
+  <maintainer email="dev@aether.local">aether developers</maintainer>
+  <license>LicenseRef-zkxs</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>action_msgs</depend>
+  <depend>aether_velocity_arbiter</depend>
+  <depend>dwb_core</depend>
+  <depend>dwb_plugins</depend>
+  <depend>nav2_core</depend>
+  <depend>nav_2d_msgs</depend>
+  <depend>nav2_controller</depend>
+  <depend>nav2_behaviors</depend>
+  <depend>nav2_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp_lifecycle</depend>
+  <depend>rcl_interfaces</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <depend>nav2_util</depend>
+  <depend>behaviortree_cpp</depend>
+  <depend>geometry_msgs</depend>
+  <depend>tf2</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

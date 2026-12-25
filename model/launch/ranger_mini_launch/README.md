@@ -4,7 +4,7 @@
 
 ## 正式选型与只读边界
 
-在两角色使用同一 `ZKXS_VEHICLE_TYPE=ranger_mini`。与 Track 共用车型选择、[硬件表](../../common/zkxs_device_launch/config/hardware.yaml)、[启动策略](robot_core/config/startup.yaml)和[业务参数](robot_core/config/function/business.yaml)入口。默认车型仍为 Track。
+在两角色使用同一 `AETHER_VEHICLE_TYPE=ranger_mini`。与 Track 共用车型选择、[硬件表](../../common/aether_device_launch/config/hardware.yaml)、[启动策略](robot_core/config/startup.yaml)和[业务参数](robot_core/config/function/business.yaml)入口。默认车型仍为 Track。
 
 - 底盘、Airy 和传感器外参默认手动。`ros2 launch ranger_mini_launch ranger_mini.launch.py` 通过[车型入口](robot_core/launch/devices/ranger_mini.launch.py)把本车 SDK 文件作为 `config` 传入，`replay_file` 为空。正式配置拒绝录包和模拟时间。底盘为 4WD，模式为 steering、pivot，换模及到位由 SDK 核验。
 - 预检和启动只读取已配置的 SocketCAN。要求 Core 使用宿主网络，唯一的 gs_usb 适配器 (1d50:606f) 匹配车型 can1，UP、ERROR-ACTIVE、500000 bit/s、无回环，默认 LISTEN-ONLY。探针只尝试绑定，不改链路或发帧。电量取 `ranger_mini_sdk/can` 的 `ranger_mini_v3`。
@@ -14,7 +14,7 @@
 
 [业务配置](robot_core/config/function/business.yaml)与 Track 同样开启虚拟摇杆、固定路线、持续跟随、地图包传输、地图管理、定位模式切换和业务进程管理。业务开关不授予控制权。SDK 处于只读状态，任务授权、停稳、急停及底盘发送限制仍然有效。
 
-- **导航与整组业务**　[正式导航入口](robot_core/launch/function/navigation.launch.py)要求 `enable_business_process_control` 和 `enable_tx` 同时成立。当前拒绝并报告 `read-only CAN (enable_tx=false)`。按 [Task 业务组启动逻辑](../../connect/zkxs_task_executor/src/business_processes.cpp)，MOLA、Grid 和 Nav2 依次启动，Nav2 未就绪会触发整组启动失败并尝试停止已启动的组内进程。因此七项已配置开放，整组运行就绪与实车执行仍待验证。不得通过改写验收标志绕过限制。
+- **导航与整组业务**　[正式导航入口](robot_core/launch/function/navigation.launch.py)要求 `enable_business_process_control` 和 `enable_tx` 同时成立。当前拒绝并报告 `read-only CAN (enable_tx=false)`。按 [Task 业务组启动逻辑](../../connect/aether_task_executor/src/business_processes.cpp)，MOLA、Grid 和 Nav2 依次启动，Nav2 未就绪会触发整组启动失败并尝试停止已启动的组内进程。因此七项已配置开放，整组运行就绪与实车执行仍待验证。不得通过改写验收标志绕过限制。
 - **相机与点云**　Airy 与内置 IMU 沿用现有配置。媒体总开关开启，保留点云预览能力，实际出图需雷达运行。相机仍为 `disabled`，[相机参数](robot_core/config/devices/orbbec.yaml)禁用彩色、深度及相机 TF，硬件表的 `camera_mount: false` 保持不变。当前不提供彩色、识别或深度预览。
 - **Vision**　[车型许可](vision/config/capabilities.yaml)为 `[1, 2]`，分别对应 AprilTag 对正停车和 QR 定距跟随。启动时与主控许可取交集，再检查相机、外参及算法输入。当前待命上报 `available_vision_ids: []`，两项启动均被拒绝。App 以运行时可用列表为准。仅在隔离副本模拟具备外参与彩色时，默认已知边长的标记可用，补齐同格深度后未知边长 QR 也可用。实际运动仍需新鲜数据、TF 和有效授权。
 

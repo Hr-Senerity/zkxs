@@ -4,7 +4,7 @@ planner_server:
     expected_planner_frequency: 2.0
     planner_plugins: [GridBased]
     GridBased:
-      plugin: zkxs_cost_aware_smac::CostAwareSmacLattice
+      plugin: aether_cost_aware_smac::CostAwareSmacLattice
       tolerance: 0.10
       allow_unknown: true
       # Two searches (including clearance passes) and a 0.65 s wait must
@@ -29,18 +29,18 @@ controller_server:
     progress_checker_plugins: [progress_checker]
     goal_checker_plugins: [goal_checker]
     progress_checker:
-      plugin: zkxs_dwb_hot::HotProgressChecker
+      plugin: aether_dwb_hot::HotProgressChecker
       required_movement_radius: 0.10
       required_movement_angle: 0.5
       movement_time_allowance: 25.0
     goal_checker:
-      plugin: zkxs_dwb_hot::HotGoalChecker
+      plugin: aether_dwb_hot::HotGoalChecker
       xy_goal_tolerance: 0.15
       yaw_goal_tolerance: 0.20
     FollowPath:
-      plugin: zkxs_dwb_hot::HotDwbLocalPlanner
+      plugin: aether_dwb_hot::HotDwbLocalPlanner
       obstacle_resume_scan_topic: /lidar/points_filtered
-      trajectory_generator_name: zkxs_dwb_hot::TranslationFirstTrajectoryGenerator
+      trajectory_generator_name: aether_dwb_hot::TranslationFirstTrajectoryGenerator
       # RM3-specific kinematics are not implemented in HotDWB.
       min_vel_x: 0.0
       max_vel_x: 0.25
@@ -173,7 +173,7 @@ behavior_server:
     cycle_frequency: 25.0
     behavior_plugins: [backup, wait]
     backup:
-      plugin: zkxs_dwb_hot::GuardedBackUp
+      plugin: aether_dwb_hot::GuardedBackUp
     wait:
       plugin: nav2_behaviors::Wait
 

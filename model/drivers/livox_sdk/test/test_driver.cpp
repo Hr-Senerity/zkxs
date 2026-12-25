@@ -189,7 +189,7 @@ TEST(Driver, RuntimeWhitelistAndExclusiveOwnership) {
 TEST(Driver, SdkRollbackWithoutNetwork) {
   // Linux cannot bind a device name >= IFNAMSIZ. Use a syntactically valid
   // but nonexistent NIC and verify it before entering the real SDK.
-  const std::string nic = "zkxs-nosuch0";
+  const std::string nic = "aether-nosuch0";
   ASSERT_EQ(if_nametoindex(nic.c_str()), 0U);
   auto cfg = load_config(DEFAULT_CONFIG);
   DiscoveryResult found{device, {}, nic};

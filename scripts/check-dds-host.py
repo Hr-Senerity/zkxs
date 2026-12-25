@@ -82,7 +82,7 @@ def container_report(name):
         "shm_size": host.get("ShmSize"), "tmpfs": host.get("Tmpfs"),
         "environment": selected_env(environment),
         "mounts": [mount for mount in container.get("Mounts", [])
-                   if mount.get("Destination") in ("/dev", "/dev/shm", "/etc/zkxs/fastdds")],
+                   if mount.get("Destination") in ("/dev", "/dev/shm", "/etc/aether/fastdds")],
     }
     if report["running"]:
         # 固定只读命令。容器名称作为独立参数传入。

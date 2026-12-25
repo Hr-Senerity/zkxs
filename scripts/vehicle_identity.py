@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 
 
-DEFAULT_JOURNAL = '/workspace/zkxs/maps/task_executor/state.cbor'
+DEFAULT_JOURNAL = '/workspace/aether/maps/task_executor/state.cbor'
 MAX_BYTES = 32 * 1024 * 1024  # Journal::load
 
 
@@ -16,7 +16,7 @@ def _match(requested, owner, source):
     if not isinstance(owner, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', owner) or owner in ('.', '..'):
         raise ValueError(f'Invalid vehicle ID in {source}')
     if owner != requested:
-        raise ValueError(f'Vehicle ID conflict with {source}. Restore ZKXS_VEHICLE_ID={owner}. '
+        raise ValueError(f'Vehicle ID conflict with {source}. Restore AETHER_VEHICLE_ID={owner}. '
                          'Reassignment requires an explicit device reset by an administrator.')
 
 
@@ -96,14 +96,14 @@ def _check_journal(path, vehicle):
 
 
 def _journal_path(core):
-    name = PurePosixPath(core['environment'].get('ZKXS_TASK_STATE_FILE') or DEFAULT_JOURNAL)
+    name = PurePosixPath(core['environment'].get('AETHER_TASK_STATE_FILE') or DEFAULT_JOURNAL)
     if not name.is_absolute() or '..' in name.parts:
-        raise ValueError('Invalid absolute ZKXS_TASK_STATE_FILE')
+        raise ValueError('Invalid absolute AETHER_TASK_STATE_FILE')
     # Use the most specific container mount. Never interpret a container path as a host path.
     mounts = [v for v in core['volumes'] if name.is_relative_to(v['target'])]
     mount = max(mounts, key=lambda v: len(v['target']), default=None)
     if not mount or mount['type'] != 'bind' or mount.get('read_only'):
-        raise ValueError('ZKXS_TASK_STATE_FILE needs a writable host bind mount')
+        raise ValueError('AETHER_TASK_STATE_FILE needs a writable host bind mount')
     base = Path(mount['source']).resolve()
     path = base / name.relative_to(mount['target'])
     if path == base or path.parent.resolve() != path.parent:
@@ -111,13 +111,15 @@ def _journal_path(core):
     return path
 
 
-def _installed_vehicle(env_file):
+def _installed_vehicle(env_file, legacy=False):
     # Use Compose's own dotenv semantics without inheriting the new vehicle override.
-    model = 'services:\n  identity:\n    image: scratch\n    environment:\n      ID: "${ZKXS_VEHICLE_ID:-zkxs-001}"\n'
+    model = 'services:\n  identity:\n    image: scratch\n    environment:\n      ID: "${AETHER_VEHICLE_ID:-aether-001}"\n'
+    if legacy:
+        model = model.replace('AETHER_VEHICLE_ID:-aether-001', 'ZKXS_VEHICLE_ID:-zkxs-001')
     proc = subprocess.run(
-        ['docker', 'compose', '-p', 'zkxs-identity', '--env-file', str(env_file),
+        ['docker', 'compose', '-p', 'aether-identity', '--env-file', str(env_file),
          '-f', '-', 'config', '--format', 'json'], input=model, text=True,
-        env={k: v for k, v in os.environ.items() if not k.startswith(('ZKXS_', 'COMPOSE_'))},
+        env={k: v for k, v in os.environ.items() if not k.startswith(('AETHER_', 'ZKXS_', 'COMPOSE_'))},
         capture_output=True, check=True, timeout=15)
     return json.loads(proc.stdout)['services']['identity']['environment']['ID']
 
@@ -136,10 +138,29 @@ def _gateway(directory, vehicle):
     _match(vehicle, row[0] if row else None, db)
 
 
-def check_identity(core, home, *, config_dir=Path('/etc/zkxs'),
-                   state_file=Path('/var/lib/zkxs/deployment.json')):
+def check_previous_identity(core, home, config_dir=Path('/etc/zkxs'),
+                            state_file=Path('/var/lib/zkxs/deployment.json')):
+    # Old receipts identify the vehicle, never the new build or its readiness.
+    vehicle = core['environment']['AETHER_VEHICLE_ID']
+    if state_file.exists():
+        state = json.loads(state_file.read_text())
+        if state['vehicle_id'] is not None or state['status'] == 'SUCCESS':
+            _match(vehicle, state['vehicle_id'], state_file)
+    installed = config_dir / 'robot-core.env'
+    if installed.exists():
+        _match(vehicle, _installed_vehicle(installed, legacy=True), installed)
+    connect = config_dir / 'connect-runtime.env'
+    if connect.exists():
+        paths = [line.partition('=')[2] for line in connect.read_text().splitlines()
+                 if line.startswith('ZKXS_CONNECT_HOST_DIR=')]
+        if len(paths) != 1 or Path(paths[0]) != Path(home) / 'connect' / vehicle:
+            raise ValueError(f'Previous identity at {connect} differs. Restore original deployment user and ID.')
+
+
+def check_identity(core, home, *, config_dir=Path('/etc/aether'),
+                   state_file=Path('/var/lib/aether/deployment.json')):
     env = core['environment']
-    vehicle = env['ZKXS_VEHICLE_ID']
+    vehicle = env['AETHER_VEHICLE_ID']
     _match(vehicle, vehicle, 'target configuration')
     bound = None
     if state_file.exists():
@@ -157,7 +178,7 @@ def check_identity(core, home, *, config_dir=Path('/etc/zkxs'),
     target = Path(home) / 'connect' / vehicle
     if connect.exists():
         paths = [line.partition('=')[2] for line in connect.read_text(encoding='utf-8').splitlines()
-                 if line.startswith('ZKXS_CONNECT_HOST_DIR=')]
+                 if line.startswith('AETHER_CONNECT_HOST_DIR=')]
         if len(paths) != 1 or not Path(paths[0]).is_absolute():
             raise ValueError(f'Invalid gateway identity directory in {connect}')
         directory = Path(paths[0])
@@ -171,7 +192,7 @@ def check_identity(core, home, *, config_dir=Path('/etc/zkxs'),
                 _match(vehicle, directory.name, directory / 'gateway.sqlite3')
     _gateway(target, vehicle)
     if not (target / 'gateway.sqlite3').exists():
-        workspace = next(v['source'] for v in core['volumes'] if v['target'] == '/workspace/zkxs')
-        legacy = env.get('ZKXS_GATEWAY_LEGACY_DIR') or Path(workspace) / 'maps/vehicle_gateway'
+        workspace = next(v['source'] for v in core['volumes'] if v['target'] == '/workspace/aether')
+        legacy = env.get('AETHER_GATEWAY_LEGACY_DIR') or Path(workspace) / 'maps/vehicle_gateway'
         _gateway(Path(legacy), vehicle)
     _check_journal(_journal_path(core), vehicle)
