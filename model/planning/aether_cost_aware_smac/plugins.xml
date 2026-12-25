@@ -1,0 +1,26 @@
+<class_libraries>
+  <library path="aether_cost_aware_smac">
+    <class name="aether_cost_aware_smac::CostAwareSmac2D"
+           type="aether_cost_aware_smac::CostAwareSmac2D"
+           base_class_type="nav2_core::GlobalPlanner">
+      <description>Official Smac 2D search with cost-checked smoothing.</description>
+    </class>
+  </library>
+  <library path="aether_cost_aware_smac_lattice">
+    <class name="aether_cost_aware_smac::CostAwareSmacLattice"
+           type="aether_cost_aware_smac::CostAwareSmacLattice"
+           base_class_type="nav2_core::GlobalPlanner">
+      <description>Smac Lattice with a footprint-checked straight corridor shortcut.</description>
+    </class>
+    <class name="aether_cost_aware_smac::ReverseExit"
+           type="aether_cost_aware_smac::ReverseExit"
+           base_class_type="nav2_core::GlobalPlanner">
+      <description>Global short reverse and forward escape candidate for guarded execution.</description>
+    </class>
+    <class name="aether_cost_aware_smac::SingleExit"
+           type="aether_cost_aware_smac::SingleExit"
+           base_class_type="nav2_core::GlobalPlanner">
+      <description>Guarded single-goal retreat with a checked intermediate stop.</description>
+    </class>
+  </library>
+</class_libraries>

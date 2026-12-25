@@ -2,7 +2,7 @@ from ament_index_python.packages import get_package_share_path
 from rclpy.clock import Clock, ClockType
 from rclpy.qos import qos_profile_sensor_data
 from std_msgs.msg import String
-from zkxs_device_launch import enabled, Owner, hardware
+from aether_device_launch import enabled, Owner, hardware
 from time import monotonic
 
 from launch import LaunchDescription
@@ -29,7 +29,7 @@ def generate_launch_description():
     ]
     if selected['network'] == 'livox_ipv4':
         if not hw['host_interface']:
-            raise ValueError('MID-360S requires ZKXS_LIDAR_HOST_INTERFACE')
+            raise ValueError('MID-360S requires AETHER_LIDAR_HOST_INTERFACE')
         driver_args.extend([hw['host_interface'], hw['imu']['raw']])
 
     owner = None
@@ -40,7 +40,7 @@ def generate_launch_description():
     def begin(context):
         nonlocal owner
         owner = Owner('lidar')
-        context._zkxs_lidar = owner
+        context._aether_lidar = owner
         node = get_ros_node(context)
 
         def imu_pulse(message):
@@ -90,7 +90,7 @@ def generate_launch_description():
             nonlocal loaded, pending
             if not exited and not loaded:
                 pending += event.text
-                if b'ZKXS_LIDAR_LOADED\n' in pending:
+                if b'AETHER_LIDAR_LOADED\n' in pending:
                     loaded = True
                 pending = pending[-32:]
 

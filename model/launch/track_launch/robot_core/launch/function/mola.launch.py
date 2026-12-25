@@ -5,7 +5,7 @@ from ament_index_python.packages import (
     PackageNotFoundError, get_package_prefix, get_package_share_path,
 )
 from launch import LaunchDescription
-from zkxs_device_launch import claim_group, hardware
+from aether_device_launch import claim_group, hardware
 from launch.actions import (
     DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction,
     SetEnvironmentVariable,

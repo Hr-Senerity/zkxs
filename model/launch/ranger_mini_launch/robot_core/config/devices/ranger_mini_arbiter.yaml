@@ -1,4 +1,4 @@
-zkxs_velocity_arbiter:
+aether_velocity_arbiter:
   ros__parameters:
     base_frame: base_link
     publish_hz: 100

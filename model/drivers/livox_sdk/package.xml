@@ -3,7 +3,7 @@
   <name>livox_sdk</name>
   <version>0.1.0</version>
   <description>Single-device MID-360S LiDAR and IMU ROS 2 component</description>
-  <maintainer email="dev@zkxs.local">zkxs developers</maintainer>
+  <maintainer email="dev@aether.local">aether developers</maintainer>
   <license>LicenseRef-zkxs</license>
   <license>MIT</license>
   <buildtool_depend>ament_cmake</buildtool_depend>

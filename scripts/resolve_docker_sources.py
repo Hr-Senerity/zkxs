@@ -106,7 +106,7 @@ def main(config, output, check_only, build_roles):
                     selected = candidate
                     break
             if selected is None:
-                message = f'{role} cannot resolve {arg}. Set it to a reachable Linux ARM64 image in docker/zkxs.env before building.'
+                message = f'{role} cannot resolve {arg}. Set it to a reachable Linux ARM64 image in docker/aether.env before building.'
                 report('BLOCK' if required else 'WARN', message)
                 all_required_resolved = all_required_resolved and not required
             elif selected != reference:

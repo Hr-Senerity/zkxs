@@ -3,13 +3,19 @@ set -eo pipefail
 
 role=${1:?Usage: build-workspace.sh robot_core or vision}
 case "$role" in robot_core|vision) ;; *) exit 2 ;; esac
-cd /workspace/zkxs
+cd /workspace/aether
+for output in "build/$role"/zkxs_* "install/$role"/zkxs_* "install/$role/.zkxs-build.json"; do
+    if [[ -e "$output" || -L "$output" ]]; then
+        echo "[BLOCK] Legacy output: $output. Preserve it and build in a clean checkout." >&2
+        exit 2
+    fi
+done
 source docker/vehicle-package.sh
 source /opt/ros/jazzy/setup.bash
 export COLCON_DEFAULTS_FILE="$PWD/docker/$role/colcon-defaults.yaml"
 export MAKEFLAGS=${MAKEFLAGS:--j4}
 export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-4}
-python3 - "$COLCON_DEFAULTS_FILE" zkxs_vehicle_selection <<'PY'
+python3 - "$COLCON_DEFAULTS_FILE" aether_vehicle_selection <<'PY'
 import sys, yaml
 with open(sys.argv[1]) as stream:
     targets = yaml.safe_load(stream)['build']['packages-up-to']
@@ -17,13 +23,13 @@ if sys.argv[2] not in targets:
     sys.exit(f'{sys.argv[1]}: missing launch package {sys.argv[2]}')
 PY
 options=()
-unset ZKXS_BUILD_REQUIRE_VIC
+unset AETHER_BUILD_REQUIRE_VIC
 required=$(python3 -B scripts/compute_backend.py build "${@:2:1}")
 if [[ -n "${COLCON_PARALLEL_WORKERS:-}" ]]; then
     options+=(--parallel-workers "$COLCON_PARALLEL_WORKERS")
 fi
 if [[ "$role" == robot_core ]]; then
-    if [[ "$required" == on ]]; then export ZKXS_BUILD_REQUIRE_VIC=1; fi
+    if [[ "$required" == on ]]; then export AETHER_BUILD_REQUIRE_VIC=1; fi
     build="$PWD/build/robot_core"
     for path in build install "$build" install/robot_core "$build/_mola-build.lock" "$build/.cmake-inputs"; do
         if [[ -L "$path" ]]; then
@@ -47,8 +53,8 @@ if [[ "$role" == robot_core ]]; then
     flock 9
     check_core_layout
     inputs=$({ dpkg-query -W -f='${binary:Package} ${Version}\n'
-               printf 'require_vic=%s\n' "${ZKXS_BUILD_REQUIRE_VIC:-0}"
-               if [[ -n "${ZKXS_BUILD_REQUIRE_VIC:-}" ]]; then
+               printf 'require_vic=%s\n' "${AETHER_BUILD_REQUIRE_VIC:-0}"
+               if [[ -n "${AETHER_BUILD_REQUIRE_VIC:-}" ]]; then
                    python3 -B scripts/compute_backend.py headers | xargs -r sha256sum || exit 2
                fi
                sha256sum "$COLCON_DEFAULTS_FILE" docker/robot_core/core-package-options.cmake
@@ -60,9 +66,9 @@ if [[ "$role" == robot_core ]]; then
 fi
 # A moved source directory leaves the old path in this package's Makefile.
 # Reconfigure only the launch helper, without invalidating the MOLA build.
-launch_build="$PWD/build/$role/zkxs_device_launch"
+launch_build="$PWD/build/$role/aether_device_launch"
 cache="$launch_build/CMakeCache.txt"
-if [[ -f "$cache" ]] && grep -Fxq "CMAKE_HOME_DIRECTORY:INTERNAL=$PWD/model/drivers/zkxs_device_launch" "$cache"; then
+if [[ -f "$cache" ]] && grep -Fxq "CMAKE_HOME_DIRECTORY:INTERNAL=$PWD/model/drivers/aether_device_launch" "$cache"; then
     if [[ -L "$cache" || "$(realpath "$launch_build")" != "$launch_build" ]]; then
         echo "Refusing symlink in launch helper build path: $cache" >&2
         exit 2
@@ -82,7 +88,7 @@ if [[ "$role" == robot_core ]]; then
     test -x "$install/mola_launcher/lib/mola_launcher/mola-cli"
     test -r "$install/mola_lidar_odometry/share/mola_lidar_odometry/ros2-launchs/ros2-lidar-odometry.launch.py"
     test -s "$install/orbbec_camera/lib/liborbbec_camera.so"
-    if [[ -n "${ZKXS_BUILD_REQUIRE_VIC:-}" ]]; then
+    if [[ -n "${AETHER_BUILD_REQUIRE_VIC:-}" ]]; then
         python3 -B scripts/compute_backend.py verify "$build"
     fi
 fi
@@ -106,14 +112,6 @@ PY
 for entry in robot_core/config/startup.yaml vision/config/capabilities.yaml; do
     test -r "$share/$entry"
 done
-# Preserve the retired package for rollback and remove it from active discovery.
-legacy="zkxs_${role}_bringup"
-prefix="install/$role/$legacy"
-if [[ -d "$prefix" && ! -L "$prefix" ]]; then
-    retired=$(mktemp -d "$PWD/build/$role/retired-bringup.XXXXXX")
-    mv -- "$prefix" "$retired/"
-    echo "Retired $legacy setup saved in $retired"
-fi
 if [[ "$role" == robot_core ]]; then
     stamp=$(mktemp "$build/.cmake-inputs.XXXXXX")
     printf '%s\n' "$inputs" >"$stamp"

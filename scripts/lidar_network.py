@@ -11,8 +11,8 @@ from contextlib import contextmanager
 from typing import NamedTuple
 
 
-NAME = 'zkxs-lidar'
-LEGACY_NAME = 'zkxs-airy'
+NAME = 'aether-lidar'
+LEGACY_NAMES = ('zkxs-lidar', 'zkxs-airy')
 UUID = 'fbfb2c43-9bc8-4270-9eb2-5756d17fa084'
 METRIC = 32760
 NM = 'org.freedesktop.NetworkManager'
@@ -23,11 +23,11 @@ EXTERNAL = 0x08
 def parse_config(config):
     core = config['services']['robot_core']
     env = core['environment']
-    iface = env.get('ZKXS_LIDAR_HOST_INTERFACE')
+    iface = env.get('AETHER_LIDAR_HOST_INTERFACE')
     if not iface:
-        raise ValueError('Airy and MID-360S require ZKXS_LIDAR_HOST_INTERFACE (dedicated Ethernet port)')
+        raise ValueError('Airy and MID-360S require AETHER_LIDAR_HOST_INTERFACE (dedicated Ethernet port)')
     if not isinstance(iface, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}', iface):
-        raise ValueError('Invalid ZKXS_LIDAR_HOST_INTERFACE')
+        raise ValueError('Invalid AETHER_LIDAR_HOST_INTERFACE')
     if __package__:
         from .vehicle_config import lidar_address
     else:
@@ -166,8 +166,8 @@ def network_manager(iface, address, links, routes, ipv6_routes):
         connection = dbus.Interface(obj(path), NM + '.Settings.Connection')
         profile = connection.GetSettings()
         con = profile['connection']
-        if con['uuid'] == UUID or con['id'] in (NAME, LEGACY_NAME):
-            if (owned is not None or con['uuid'] != UUID or con['id'] not in (NAME, LEGACY_NAME)
+        if con['uuid'] == UUID or con['id'] in (NAME, *LEGACY_NAMES):
+            if (owned is not None or con['uuid'] != UUID or con['id'] not in (NAME, *LEGACY_NAMES)
                     or con['type'] != '802-3-ethernet' or con.get('master') or con.get('controller')
                     or con.get('interface-name') != iface):
                 raise ValueError(f'{con["id"]} name/UUID is already used by another profile or interface.')
@@ -344,7 +344,7 @@ def configure(mode, config):
         raise ValueError('NetworkManager nmcli is required for a configured LiDAR port.')
     links, routes, ipv6_routes = snapshot()
     isolated = config.get('services', {}).get('robot_core', {}).get(
-        'environment', {}).get('ZKXS_LIDAR_MODEL') == 'livox_mid360s'
+        'environment', {}).get('AETHER_LIDAR_MODEL') == 'livox_mid360s'
     check_routes(iface, address, links, routes, ipv6_routes, isolated=isolated)
     port = network_manager(iface, address, links, routes, ipv6_routes)
     if port.takeover is not None:
@@ -359,8 +359,9 @@ def configure(mode, config):
     else:
         old = port.profile['ipv4']['address-data'][0]
         current = f'{old["address"]}/{old["prefix"]}'
-        if port.profile['connection']['id'] == LEGACY_NAME:
-            actions.append(f'rename {LEGACY_NAME} to {NAME} (same UUID)')
+        previous = port.profile['connection']['id']
+        if previous in LEGACY_NAMES:
+            actions.append(f'rename {previous} to {NAME} (same UUID)')
         if current != str(address):
             actions.append('replace address')
         elif changed and not actions:

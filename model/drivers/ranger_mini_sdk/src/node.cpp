@@ -10,8 +10,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <tf2_ros/transform_broadcaster.h>
-#include <zkxs_velocity_arbiter/msg/arbiter_status.hpp>
-#include <zkxs_velocity_arbiter/msg/drive_safety.hpp>
+#include <aether_velocity_arbiter/msg/arbiter_status.hpp>
+#include <aether_velocity_arbiter/msg/drive_safety.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -20,8 +20,8 @@
 #include <random>
 
 namespace rm3 {
-using Safety=zkxs_velocity_arbiter::msg::DriveSafety;
-using Status=zkxs_velocity_arbiter::msg::ArbiterStatus;
+using Safety=aether_velocity_arbiter::msg::DriveSafety;
+using Status=aether_velocity_arbiter::msg::ArbiterStatus;
 using Velocity=geometry_msgs::msg::TwistStamped;
 using Diag=diagnostic_msgs::msg::DiagnosticArray;
 using Odom=nav_msgs::msg::Odometry;

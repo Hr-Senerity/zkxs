@@ -24,8 +24,8 @@
   <depend>cv_bridge</depend>
   <depend>camera_info_manager</depend>
   <depend version_gte="2.10.7">orbbec_camera_msgs</depend>
-  <depend>zkxs_nv12_frame</depend>
-  <depend>zkxs_camera_interfaces</depend>
+  <depend>aether_nv12_frame</depend>
+  <depend>aether_camera_interfaces</depend>
   <depend>builtin_interfaces</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_action</depend>

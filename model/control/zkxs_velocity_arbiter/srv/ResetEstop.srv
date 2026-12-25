@@ -1,7 +1,0 @@
-uint64 expected_estop_generation
-bool clear_app_soft
-string continue_request_id
----
-bool success
-string error_code
-zkxs_velocity_arbiter/ArbiterStatus status

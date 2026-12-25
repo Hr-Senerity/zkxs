@@ -6,9 +6,9 @@ if (( $# != 1 )) || [[ ! $1 =~ ^(start|stop|status)$ ]]; then
     exit 2
 fi
 if [[ ! -f /.dockerenv ]]; then
-    root=/opt/zkxs
-    env_file=/etc/zkxs/robot-core.env
-    connect_env=/etc/zkxs/connect-runtime.env
+    root=/opt/aether
+    env_file=/etc/aether/robot-core.env
+    connect_env=/etc/aether/connect-runtime.env
     source "$root/docker/deploy-compose.sh"
     select_dds_mode
     id=$(compose ps --status running -q robot_core)
@@ -16,12 +16,12 @@ if [[ ! -f /.dockerenv ]]; then
         echo 'Expected exactly one running robot_core in the installed deployment.' >&2
         exit 1
     fi
-    exec docker exec "$id" bash /workspace/zkxs/scripts/foxglove.sh "$1"
+    exec docker exec "$id" bash /workspace/aether/scripts/foxglove.sh "$1"
 fi
 
 if [[ $1 == start ]]; then
     source /opt/ros/jazzy/setup.bash
-    source /workspace/zkxs/install/robot_core/setup.bash
+    source /workspace/aether/install/robot_core/setup.bash
     : "${ROS_DOMAIN_ID:?Missing Core domain}" "${FASTRTPS_DEFAULT_PROFILES_FILE:?Missing Core DDS profile}"
     [[ $RMW_IMPLEMENTATION == rmw_fastrtps_cpp && -r $FASTRTPS_DEFAULT_PROFILES_FILE ]] ||
         { echo 'Expected the deployed Core Fast DDS settings.' >&2; exit 1; }
@@ -29,7 +29,7 @@ fi
 # Serialize concurrent commands inside this container. The bridge does not
 # inherit the lock, a console, stdin or the Docker exec session.
 umask 077
-state=/tmp/zkxs-foxglove-$UID
+state=/tmp/aether-foxglove-$UID
 mkdir -p "$state"
 [[ -O "$state" && ! -L "$state" ]] || exit 1
 exec python3 - "$1" "$state" <<'PY'
@@ -45,13 +45,13 @@ import time
 action, state = sys.argv[1], Path(sys.argv[2])
 lock = (state / 'lock').open('a')
 fcntl.flock(lock, fcntl.LOCK_EX)
-root = Path('/workspace/zkxs')
+root = Path('/workspace/aether')
 installed = root / 'install/robot_core/foxglove_bridge/lib/foxglove_bridge'
 built = root / 'build/robot_core/foxglove_bridge'
 binary = installed / 'foxglove_bridge'
-marker = 'zkxs-foxglove-readonly'
-version = 'zkxs-readonly-1/3.6.3/0.30.2'
-libraries = ('libzkxs_foxglove_readonly.so', 'libzkxs_foxglove_sdk.so')
+marker = 'aether-foxglove-readonly'
+version = 'aether-readonly-1/3.6.3/0.30.2'
+libraries = ('libaether_foxglove_readonly.so', 'libaether_foxglove_sdk.so')
 
 
 def verify_files():
@@ -106,7 +106,7 @@ def running():
             pid = int(proc.name)
             handle = os.pidfd_open(pid)
             if os.readlink(proc / 'exe').removesuffix(' (deleted)') in (
-                    str(binary), str(built / binary.name), '/opt/zkxs/foxglove/foxglove_bridge') and (proc / 'cmdline').read_bytes().startswith(marker.encode() + b'\0'):
+                    str(binary), str(built / binary.name), '/opt/aether/foxglove/foxglove_bridge') and (proc / 'cmdline').read_bytes().startswith(marker.encode() + b'\0'):
                 return pid, handle
             os.close(handle)
         except (FileNotFoundError, ProcessLookupError, PermissionError):

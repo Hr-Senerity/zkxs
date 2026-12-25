@@ -18,9 +18,9 @@ def claim_drive(context):
         if not Path(trace).is_file():
             raise ValueError("CAN replay requires a regular recording file")
     try:
-        from zkxs_device_launch import claim
+        from aether_device_launch import claim
     except ModuleNotFoundError as exc:
-        if exc.name != "zkxs_device_launch":
+        if exc.name != "aether_device_launch":
             raise
         # Standalone builds keep the SocketCAN interface lock.
         return []

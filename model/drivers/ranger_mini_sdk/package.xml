@@ -3,7 +3,7 @@
   <name>ranger_mini_sdk</name>
   <version>0.1.2</version>
   <description>RM3 SocketCAN and ROS 2 safety adapter</description>
-  <maintainer email="dev@zkxs.local">zkxs developers</maintainer>
+  <maintainer email="dev@aether.local">aether developers</maintainer>
   <license>LicenseRef-zkxs</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>diagnostic_msgs</depend>
@@ -13,8 +13,8 @@
   <depend>rclcpp</depend>
   <depend>std_srvs</depend>
   <depend>tf2_ros</depend>
-  <depend>zkxs_velocity_arbiter</depend>
-  <depend>zkxs_device_launch</depend>
+  <depend>aether_velocity_arbiter</depend>
+  <depend>aether_device_launch</depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>

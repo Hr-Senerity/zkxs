@@ -27,7 +27,7 @@
     color_format: "YUYV"
     enable_nv12_pool: true
     nv12_pool_slots: 6
-    nv12_socket: "/run/zkxs-camera/nv12.sock"
+    nv12_socket: "/run/aether-camera/nv12.sock"
     color_frame_queue_max_frames: 1
     # color_mjpeg_quality: -1
 

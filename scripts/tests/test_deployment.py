@@ -2,6 +2,7 @@
 import copy
 import os
 import stat
+import subprocess
 from types import SimpleNamespace
 import sys
 from pathlib import Path
@@ -12,15 +13,79 @@ from scripts import deployment as dep, vehicle_config, compute_backend, jetson_v
 
 
 class DeploymentTests(TestCase):
+    def test_previous_gateway_port(self):
+        from scripts import preflight_deploy as pre
+        env = dict(AETHER_GATEWAY_ADDRESSES='auto')
+        with mock.patch.object(pre, 'errors', 0), mock.patch.object(pre, 'read_network', return_value=[]), \
+                mock.patch.object(pre, 'command') as cmd:
+            row = 'LISTEN 0 128 127.0.0.1:8443 0.0.0.0:* users:(("old",pid=10,fd=1))'
+            cmd.side_effect = ['PID\n10', row, row]
+            pre.gateway_listeners(env, 8443, ['current'], startup=True)
+            self.assertEqual(pre.errors, 0)
+            pre.gateway_listeners(env, 8443, [], startup=True)
+            self.assertEqual(pre.errors, 1)
+
+    def test_old_project_must_exit(self):
+        # No calls to real systemd, Docker or host locks.
+        guard = (Path(__file__).resolve().parents[2] / 'docker/deploy-compose.sh').read_text()
+        with TemporaryDirectory() as tmp:
+            script = guard.replace('/run/lock/', tmp + '/').replace('/etc/udev/rules.d/', tmp + '/') + '''
+systemctl() {
+    if [[ $1 == list-units ]]; then
+        case "$CASE" in
+            list-units) echo 'zkxs.service loaded active running';;
+            units-error) return 1;;
+        esac
+    else
+        [[ $1 == list-unit-files && "$*" != *zkxs* ]] || return 1
+        echo 'other.service enabled enabled'
+        echo 'zkxs-robot-core-usb.timer disabled enabled'
+        case "$CASE" in
+            list-unit-files) echo 'zkxs.service enabled enabled';;
+            runtime) echo 'zkxs-discovery.service enabled-runtime disabled';;
+            inventory-error) return 1;;
+        esac
+    fi
+}
+docker() {
+    case "$CASE:$2" in
+        project:--no-trunc) echo "abc zkxs /work";;
+        device:--no-trunc) echo "abc custom /dev/zkxs-robot-core-dev";;
+        mounted:-q) echo abc;;
+        failed:*) return 1;;
+    esac
+}
+guard_legacy
+'''
+            for case in ('clear', 'list-units', 'list-unit-files', 'runtime', 'units-error',
+                         'inventory-error', 'project', 'device', 'mounted', 'failed'):
+                result = subprocess.run(['bash', '-ec', script], env=dict(os.environ, CASE=case),
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, case == 'clear', (case, result.stderr))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            old_rule = Path(tmp) / '99-zkxs-usb.rules'
+            old_rule.touch()
+            result = subprocess.run(['bash', '-ec', script], env=dict(os.environ, CASE='clear'),
+                                    text=True, capture_output=True)
+            self.assertIn('99-zkxs-usb.rules', result.stderr)
+            old_rule.unlink()
+            import fcntl
+            for lock in ('zkxs-deploy.lock', 'zkxs-activation.lock'):
+                with (Path(tmp) / lock).open('w') as fd:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    result = subprocess.run(['bash', '-ec', script], env=dict(os.environ, CASE='clear'),
+                                            text=True, capture_output=True)
+                    self.assertIn('Legacy lock in use', result.stderr)
+
     def setUp(self):
         scratch = TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.env = dict.fromkeys(dep.KEYS, "selected")
-        self.env.update(ZKXS_VEHICLE_TYPE="track", ZKXS_VEHICLE_ID="test-1")
-        self.model = {"name": "zkxs", "services": {
+        self.env.update(AETHER_VEHICLE_TYPE="track", AETHER_VEHICLE_ID="test-1")
+        self.model = {"name": "aether", "services": {
             role: {"environment": self.env.copy(), "image": role,
-                   "volumes": [{"target": "/workspace/zkxs", "source": str(self.root)}]}
+                   "volumes": [{"target": "/workspace/aether", "source": str(self.root)}]}
             for role in dep.ROLES}}
         self.core = self.model['services']['robot_core']
         self.core['device_cgroup_rules'] = list(vic.USB_RULES)
@@ -154,11 +219,11 @@ class DeploymentTests(TestCase):
 
     def test_mixed_selection_and_config_drift(self):
         before = dep.snapshot(self.model)
-        self.model['services']['vision']['environment']['ZKXS_IMU_MODEL'] = 'different'
+        self.model['services']['vision']['environment']['AETHER_IMU_MODEL'] = 'different'
         with self.assertRaises(ValueError):
             dep.snapshot(self.model)
         self.model['services']['vision']['environment'] = self.env.copy()
-        self.model['services']['robot_core']['environment']['ZKXS_LIDAR_HOST_INTERFACE'] = 'eth7'
+        self.model['services']['robot_core']['environment']['AETHER_LIDAR_HOST_INTERFACE'] = 'eth7'
         self.assertNotEqual(dep.snapshot(self.model), before)
 
     def test_batch_and_binding(self):
@@ -199,7 +264,7 @@ class DeploymentTests(TestCase):
         with mock.patch.object(dep, 'inspect_role', return_value=info) as inspect, \
                 mock.patch.object(dep, 'drift', return_value=[]):
             dep.check_container(self.model, role, 'after', ('old', 'previous'))
-            inspect.assert_called_once_with('zkxs', role)
+            inspect.assert_called_once_with('aether', role)
             for before in (('old', 'new'), ('another', 'previous')):
                 with self.assertRaises(ValueError):
                     dep.check_container(self.model, role, 'after', before)

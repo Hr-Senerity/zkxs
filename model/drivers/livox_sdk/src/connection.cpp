@@ -141,12 +141,12 @@ bool Connection::accept(std::uint32_t source, std::uint16_t port,
 
 }  // namespace livox
 
-extern "C" bool zkxs_livox_bind(int fd) {
+extern "C" bool aether_livox_bind(int fd) {
   auto *link = active.load();
   return link && link->bind_to_device(fd);
 }
 
-extern "C" bool zkxs_livox_accept(std::uint32_t handle, std::uint16_t port,
+extern "C" bool aether_livox_accept(std::uint32_t handle, std::uint16_t port,
                                    const char *data, int size) {
   auto *link = active.load();
   if (!link || !data || size <= 0) return false;
