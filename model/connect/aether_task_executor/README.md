@@ -18,9 +18,11 @@ ROS 2 Jazzy C++20 独立节点。负责单点和有序多点导航、查询与�
 | `/aether_task_executor/begin_map_job` | `BeginMapJob`。校验车号、控制租约、版本以及导航任务占用。协调成套地图保存、加载和 `/initialpose`。 |
 | `/task_executor/map_view` | `MapView`。发布作业、模式、绑定、预览有效性和栅格时间戳。核对地图加载边界，供网关确认首图归属。稳定绑定及非零加载标识下，网关按变化推图，无需逐帧等待此消息。 |
 
-持续跟随启动一个带 `config/fleet_follow.xml` 的 Nav2 NavigateToPose Goal。执行器通过车内 `/goal_update` 更新本车目标，BT 以 2 Hz 重规划。该话题限执行器写入。与普通单车任务不同，持续跟随依赖活动租约和新鲜参考。执行器用 20 ms 的单调时钟检查周期监测本地截止时间，超期或失租后撤权、取消 Nav2 Goal，并等待仲裁与底盘确认停稳；已过期的 UPDATE 无法续期。恢复必须带新的有效参考。进程重启后沿用任务日志的人工恢复边界。
+持续跟随启动一个带 `config/fleet_follow.xml` 的 Nav2 NavigateToPose Goal。执行器通过车内 `/goal_update` 更新本车目标，BT 以 2 Hz 重规划。该话题限执行器写入。与普通单车任务不同，持续跟随依赖活动租约和新鲜参考。执行器用 20 ms 的单调时钟检查周期监测本地截止时间，超期或失租后撤权、取消 Nav2 Goal，并等待仲裁与底盘确认停稳；已过期的 UPDATE 无法续期。恢复必须带新的有效参考。进程重启后按[重启保护](src/restart.cpp)核验旧动作终止、撤权锁零和停稳。缺证据时保持 `RECOVERY_REQUIRED`，通过后将遗留任务记为 `FAILED / INTERRUPTED_BY_RESTART`，不自动续跑。
 
 请求 `request_id` 为 UUID。以主体、车辆和请求 ID 持久保存受理结果，同键同负载返回原结果，同键异负载返回 `ID_CONFLICT`。任务 ID 随受理生成，恢复保持原 ID 并增加执行代次。多点从已确认前缀之后的剩余位姿恢复，原始目标序列保留。尝试再次下发旧 Goal 的回调按任务 ID 与执行代次隔离。已受理的任务在终端租约失效后可继续，本车安全与就绪失效立即撤销速度授权。
+
+[地图作业](src/map_coordinator.cpp)中 MOLA 模式与 reset 确认各自共用 35 秒截止时间。Task 每秒检查业务，仅服务缺席的前两次阻止新导航和恢复，保留绑定。连续三次缺席或确认进程退出时使原会话失效，取消在途地图作业，迟到回复不能重新建立绑定。
 
 普通任务只使用自身 Action 客户端异步取消。已发出的 Goal 需明确拒绝或收到与任务、执行代次和目标 UUID 匹配的 Action Result（SUCCEEDED、ABORTED、CANCELED）。取消服务响应、UNKNOWN 和状态话题均不能替代结果。七路动作状态核验仅用于 F22 重启保护。
 
@@ -51,6 +53,8 @@ ros2 launch aether_task_executor task_executor.launch.py
 | --- | --- | --- |
 | Task → Vision | `/vision/control/command` · `VisionCommand` | QoS reliable / volatile，深度 1，活动时约 10 Hz。校验 `vehicle_id` 和 `stamp`。`controller_id` 每次 Task 进程启动时重新生成，同进程的 `generation` 在每次停机或启动时递增。重复相同代命令只续心跳。ID 为 0 停全部本车 Visual 功能及未完成启动；正 ID 启动对应功能，`authorization_epoch=0` 时不得发速。对端须拒绝旧控制器/旧代及超龄命令，失去活动命令心跳超过 350 ms 时停止发布速度并结束运行。 |
 | Vision → Task | `/vision/control/status` · `VisionEndpoint` | QoS 同上，建议 20 Hz。持续报告本车 ID、进程唯一 `endpoint_id`、当前支持的功能 ID 列表及命令的 `controller_id` / `generation`。停机完成回 `STOPPED` 与 ID 0。READY 报告本命令请求的正 ID，且无需等待速度授权。启动失败报 `FAILED`。停机回执须确认旧实例和所有在途启动已结束或不可再发布。Task 丢弃错代回执，500 ms 无有效心跳即撤权。 |
-| Vision → 仲裁器 | `/vision/cmd_vel` · `AuthorizedTwist` | 由可核实正在运行的实例发布。只有匹配 Task 命令中的非零 `authorization_epoch` 和现有 `SpeedAuthorization` 才能发速。每新授权首条 `seq=1`，同授权递增，使用原采集时间，丢弃旧运行实例结果。 |
+| Vision → 仲裁器 | `/vision/cmd_vel` · `AuthorizedTwist` | 由可核实正在运行的实例发布。Vision 用 Task 命令中的非零 `authorization_epoch` 与 `/control/arbiter_status` 核对来源和代次。首次接管须见 `WAITING_FOR_COMMAND`，不再另订阅授权话题。每新授权首条 `seq=1`，同授权递增，使用原采集时间，丢弃旧运行实例结果。 |
+
+当匹配当前运行实例的 READY 回报 `input_locked=true` 时，Task 在 VisionView 中返回 `input_error_code=INPUT_TIMEOUT`，否则留空。输入连续 3 秒无效时 Vision 锁零，恢复须显式停用再启动。未检出目标与输入缺失分开判断。
 
 切换、等待停止或等待 READY 超过 5 秒会报告失败。停止未确认时 Task 继续发停机和 NONE，其他运动入口保持互斥。对端回归并回报当前停止代后，仍要重新确认锁零和底盘停稳，随后才释放互斥；原目标不会续跑。Task 重启看到对端残留运行或仲裁仍报 VISION 时发新的停机代，新的 Vision 功能仍由终端显式请求。
