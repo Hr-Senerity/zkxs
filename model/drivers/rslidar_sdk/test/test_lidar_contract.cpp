@@ -14,12 +14,12 @@ TEST(LidarContract, XyzirtRetainsAbsoluteSeconds)
   input.points.resize(2);
   input.points[0].timestamp = input.timestamp;
   input.points[1].timestamp = input.timestamp + 0.03125;
-  const auto out = toRosMsg(input, "rslidar", false);
+  const auto out = toRosMsg(input, "lidar_link", false);
   ASSERT_EQ(out->point_step, 26U);
   ASSERT_EQ(out->data.size(), 52U);
   ASSERT_EQ(out->fields.size(), 6U);
   EXPECT_FALSE(out->is_bigendian);
-  EXPECT_EQ(out->header.frame_id, "rslidar");
+  EXPECT_EQ(out->header.frame_id, "lidar_link");
   EXPECT_EQ(out->header.stamp.sec, 1700000000);
   EXPECT_EQ(out->header.stamp.nanosec, 125000000U);
   const char* names[] = {"x", "y", "z", "intensity", "ring", "timestamp"};
@@ -42,7 +42,7 @@ TEST(LidarContract, AiryConvertsGAndKeepsGyroAndTime)
   packet->timestamp = 10.25;
   packet->linear_acceleration_z = -1.0;
   packet->angular_velocity_x = 0.25;
-  auto msg = toRosMsg(packet, "rslidar");
+  auto msg = toRosMsg(packet, "lidar_link");
   msg.linear_acceleration_covariance[4] = 2.;
   convertAiryToSI(msg);
   EXPECT_EQ(msg.header.frame_id, "airy_imu");

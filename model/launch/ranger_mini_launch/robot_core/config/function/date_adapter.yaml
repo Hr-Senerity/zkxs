@@ -5,7 +5,7 @@ airy_imu_adapter:
       input_imu: /lidar/imu_raw
       output_imu: /lidar/imu
     frames:
-      output_imu: rslidar
+      output_imu: lidar_link
     calibration:
       enabled: true
       rotation_xyzw:
@@ -35,7 +35,7 @@ pointcloud_filter:
       frames:
         map: map
         base: base_link
-        lidar: rslidar
+        lidar: lidar_link
       motion:
         source: imu
         tf_wait_timeout_sec: 0.3
@@ -47,12 +47,14 @@ pointcloud_filter:
     box_filter:
       enabled: true
       mode: exclude_inside
-      min_x_m: -0.674
-      max_x_m: 0.048
-      min_y_m: -0.264
-      max_y_m: 0.25
-      min_z_m: -0.636
-      max_z_m: 0.007
+      models:
+        rs_airy:
+          min_x_m: -0.674
+          max_x_m: 0.048
+          min_y_m: -0.264
+          max_y_m: 0.25
+          min_z_m: -0.636
+          max_z_m: 0.007
     voxel_filter:
       enabled: true
       leaf_size_m: 0.05

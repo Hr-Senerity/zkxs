@@ -232,7 +232,7 @@ inline void DestinationPointCloudRos::init(const YAML::Node& config)
     send_by_rows_ = false;
 
   yamlRead<std::string>(config["ros"], 
-      "ros_frame_id", frame_id_, "rslidar");
+      "ros_frame_id", frame_id_, "lidar_link");
 
   std::string ros_send_topic;
   yamlRead<std::string>(config["ros"], 
@@ -506,7 +506,7 @@ inline void DestinationPointCloudRos::init(const YAML::Node& config)
 
 
   yamlRead<std::string>(config["ros"], 
-      "ros_frame_id", frame_id_, "rslidar");
+      "ros_frame_id", frame_id_, "lidar_link");
 
   std::string ros_send_topic;
   yamlRead<std::string>(config["ros"], 

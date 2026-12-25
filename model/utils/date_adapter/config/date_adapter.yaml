@@ -4,7 +4,7 @@ airy_imu_adapter:
       input_imu: /lidar/imu_raw
       output_imu: /lidar/imu
     frames:
-      output_imu: rslidar
+      output_imu: lidar_link
     calibration:
       enabled: true
       # Identity rotation, unit acceleration scale and zero bias until vehicle calibration.
@@ -28,7 +28,7 @@ pointcloud_filter:
       frames:
         map: map
         base: base_link
-        lidar: rslidar
+        lidar: lidar_link
       motion:
         source: imu  # imu uses IMU and odometry, tf uses historical TF.
         tf_wait_timeout_sec: 0.30

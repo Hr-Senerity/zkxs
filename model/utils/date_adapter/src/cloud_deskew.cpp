@@ -70,7 +70,7 @@ CloudDeskew::CloudDeskew(rclcpp::Node & node, std::function<bool(PointCloud2::Un
   startup_only.read_only = true;
   map_ = node.declare_parameter<std::string>("deskew.frames.map", "map", startup_only);
   base_ = node.declare_parameter<std::string>("deskew.frames.base", "base_link", startup_only);
-  sensor_ = node.declare_parameter<std::string>("deskew.frames.lidar", "rslidar", startup_only);
+  sensor_ = node.declare_parameter<std::string>("deskew.frames.lidar", "lidar_link", startup_only);
   source_ = node.declare_parameter<std::string>("deskew.motion.source", "imu", startup_only);
   if (source_ != "imu" && source_ != "tf") {
     throw std::invalid_argument("deskew.motion.source must be imu or tf");

@@ -4,7 +4,7 @@ airy_imu_adapter:
       input_imu: /lidar/imu_raw
       output_imu: /lidar/imu
     frames:
-      output_imu: rslidar
+      output_imu: lidar_link
     calibration:
       enabled: true
       # 将本机 Airy 的 IMU 三轴旋转到雷达点云坐标，取出厂 DIFOP 旋转的逆。
@@ -31,7 +31,7 @@ pointcloud_filter:
       frames:
         map: map
         base: base_link
-        lidar: rslidar
+        lidar: lidar_link
       motion:
         source: imu  # imu uses IMU and odometry, tf uses historical TF.
         tf_wait_timeout_sec: 0.30
@@ -43,13 +43,23 @@ pointcloud_filter:
     # Inclusive bounds, in meters and in the input cloud frame.
     box_filter:
       enabled: true
-      mode: exclude_inside  # Track body in rslidar: +X rear, +Y right, +Z up.
-      min_x_m: -0.29
-      max_x_m: 0.31
-      min_y_m: -0.20
-      max_y_m: 0.20
-      min_z_m: -0.34
-      max_z_m: 0.05
+      mode: exclude_inside
+      models:
+        rs_airy:
+          min_x_m: -0.29
+          max_x_m: 0.31
+          min_y_m: -0.20
+          max_y_m: 0.20
+          min_z_m: -0.34
+          max_z_m: 0.05
+        # Forward-facing mount: X mirrored from Airy. Verify on the vehicle.
+        livox_mid360s:
+          min_x_m: -0.31
+          max_x_m: 0.29
+          min_y_m: -0.20
+          max_y_m: 0.20
+          min_z_m: -0.34
+          max_z_m: 0.05
     voxel_filter:
       enabled: true
       leaf_size_m: 0.05

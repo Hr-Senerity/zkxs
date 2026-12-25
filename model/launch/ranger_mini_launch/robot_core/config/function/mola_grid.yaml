@@ -4,7 +4,7 @@ aether_mola_grid:
     scan_topic: /lidar_odometry/deskewed_scan_points
     map_topic: /map
     map_frame: map
-    sensor_frame: rslidar
+    sensor_frame: lidar_link
     map_root: /workspace/aether/maps/mola_grid
     mola_save_service: /map_save
     mola_load_service: /map_load

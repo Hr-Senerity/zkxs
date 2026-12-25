@@ -91,12 +91,12 @@ TEST(Driver, ValidatesWireLengthDataTypeAndTiming) {
 }
 
 TEST(Driver, SharedClockSIAndPointFields) {
-  Converter convert("rslidar");
+  Converter convert("lidar_link");
   Sample p(false, 1'000'000), imu(true, 2'000'000);
   EXPECT_FALSE(convert.points(p.packet(), ros_time + 475'000));
   auto m = convert.imu(imu.packet(), ros_time + 1'050'000);
   ASSERT_TRUE(m);
-  EXPECT_EQ(m->header.frame_id, "rslidar");
+  EXPECT_EQ(m->header.frame_id, "lidar_link");
   EXPECT_EQ(rclcpp::Time(m->header.stamp).nanoseconds(), ros_time + 1'000'000);
   EXPECT_DOUBLE_EQ(m->angular_velocity.x, 1);
   EXPECT_DOUBLE_EQ(m->angular_velocity.y, -2);
@@ -113,7 +113,7 @@ TEST(Driver, SharedClockSIAndPointFields) {
     cloud = convert.points(next.packet(), ros_time + delta + 475'000);
   }
   ASSERT_TRUE(cloud);
-  EXPECT_EQ(cloud->header.frame_id, "rslidar");
+  EXPECT_EQ(cloud->header.frame_id, "lidar_link");
   EXPECT_EQ(rclcpp::Time(cloud->header.stamp).nanoseconds(), ros_time);
   EXPECT_EQ(cloud->width, 209 * 96U);
   EXPECT_EQ(cloud->point_step, 26U);
@@ -135,7 +135,7 @@ TEST(Driver, SharedClockSIAndPointFields) {
 
 TEST(Driver, SyncedClockAndDiscontinuities) {
   for (unsigned type : {1, 2}) {
-    Converter convert("rslidar");
+    Converter convert("lidar_link");
     Sample imu(true, ros_time, type);
     auto m = convert.imu(imu.packet(), ros_time + 150'000);
     ASSERT_TRUE(m);
