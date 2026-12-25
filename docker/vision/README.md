@@ -2,7 +2,7 @@
 
 Vision 在 Jetson Orin NX 上运行 ROS 2 Jazzy。Core 持有相机和底盘，Vision 负责 AprilTag 对正停车与 QR 定距跟随。**容器启动后待命，功能需显式启用。** 下文的宿主命令均从同一份完整仓库 `Aether_OS` 的根目录执行。
 
-**2026-12-25 静态验收**　Orin NX 重新部署后 Core 68 包、Vision 7 包冷构建通过，重启后两个容器运行。Windows Aether Pilot 已从 0.0.101 覆盖升级至 0.0.102。测试车号沿用 `zkxs-test`，底盘、雷达与相机均为手动待命。此次未测传感器、预览、视觉动作或急停。后续车端增量构建与双容器重启通过，Windows 覆盖安装测试版 0.0.103 后已验证原配对、权限刷新和空地图提示。该轮仍未启动相机或执行视觉任务。
+**2026-12-25 静态验收**　Orin NX 重新部署后 Core 68 包、Vision 7 包冷构建通过，重启后两个容器运行。Windows Aether Pilot 已从 0.0.101 覆盖升级至 0.0.102。测试车号沿用 `zkxs-test`，底盘、雷达与相机均为手动待命。此次未测传感器、预览、视觉动作或急停。后续车端增量构建与双容器重启通过，Windows 覆盖安装测试版 0.0.103 后已验证原配对、权限刷新和空地图提示。该轮仍未启动相机或执行视觉任务。随后四仓合入完成，未重新发布或部署。以上记录不能证明新配套整车已通过视觉验收。
 
 ## 联合部署
 
@@ -55,7 +55,7 @@ sudo docker exec aether-vision-1 bash -c '
   source install/vision/setup.bash && ros2 topic echo --once /vision/control/status'
 ```
 
-待命时应看到 `STOPPED` 和 `available_vision_ids`。手动相机尚未出图时仍可能列出功能。名单反映配置许可，实际运行还需新鲜图像、内参、TF、有效解算和 Task 授权。
+待命时应看到 `STOPPED` 和 `available_vision_ids`。手动相机尚未出图时仍可能列出功能。Gateway 的 `vision_control` 表示端点能力可用，`available_vision_ids` 反映通过配置检查的功能。实际运行还需新鲜图像、内参、TF、有效解算和 Task 授权。
 
 ## 功能许可与运动边界
 
@@ -70,8 +70,8 @@ sudo docker exec aether-vision-1 bash -c '
 - 禁用相机、关闭彩色、禁用 `sensor_kit` 或关闭相机 `publish_tf` 会使列表为空。仅取消深度配准时，默认列表缩至 `[1]`，节点不订阅或等待未配置的同格深度。运行中 QR 缺少必需深度时可有解码结果，但距离无效、速度为零。
 - [控制节点](../../model/vision/aether_vision_control/src/vision_node.cpp)持续上报状态，仅在功能开启时订阅所选彩色输入、彩色内参和按需启用的对齐深度。停止后释放输入。Task 通过 `/vision/control/command` 互斥启停并管理授权。Vision 通过 `/vision/cmd_vel` 发布 `aether_velocity_arbiter/msg/AuthorizedTwist`，丢标时停车并等待原目标重锁。端点仅有 `STOPPED / READY / FAILED`，不报告独立的到位业务状态。
 
-- Task 命令和 `/control/arbiter_status` 必须在 250 ms 时限内，来源为 VISION 且授权代次一致。首次需 `WAITING_FOR_COMMAND`，运行中也接受 `DRIVING`。Vision 不直接订阅 `/control/speed_authorization`。运行中失权、急停或反馈失效时停止发布，由仲裁器回零。
-- 有效授权下无图像时每 50 ms 发零速。连续 3 秒无有效输入后释放图像订阅，`input_locked=true`，仍保持 READY 并持续发零。Pilot 收到 `vision.input_error_code=INPUT_TIMEOUT` 时应先停用、确认输入条件，再重新启用。恢复供图不会自动解锁。有效画面中没有目标不会触发断流锁定。
+- **A8 授权**　Task 命令和 `/control/arbiter_status` 必须在 250 ms 时限内。仲裁来源为 VISION，`lease_epoch` 须等于命令的非零 `authorization_epoch`，底盘健康、反馈新鲜且无急停。首次需 `WAITING_FOR_COMMAND`，运行中也接受 `DRIVING`。Vision 不直接订阅 `/control/speed_authorization`。运行中失权、急停或反馈失效时停止发布，由仲裁器回零。
+- **F33 输入锁定**　有效授权下无图像时每 50 ms 发零速。连续 3 秒无有效输入后释放图像订阅，`input_locked=true`，仍保持 READY 并持续发零。Pilot 收到 `vision.input_error_code=INPUT_TIMEOUT` 时应先停用、确认输入条件，再重新启用。恢复供图不会自动解锁。有效画面中没有目标不会触发断流锁定。
 
 ## 图像输入和预览
 
@@ -83,9 +83,11 @@ sudo docker exec aether-vision-1 bash -c '
 | `raw` | `/camera/color/image_raw` | 关池后默认使用。 |
 | `mjpg` | `/camera/color/image_raw/compressed` | 可显式选择。与 raw 一样，不发布上述 NV12 同帧结果。 |
 
+**F31 持帧排查**　先查 Core 相机日志。出现 `NV12 pool degraded` 时记录 `quarantined`、`total`、`remaining`，出现 `NV12 pool exhausted` 时本代已无可用槽。提前归还缩短了持槽时间，归还前异常断开、同步失败或其他读者持槽超时仍可损失容量。单池不会自动回收隔离槽，停用再启视觉功能仅重置输入锁定，无法修复池耗尽。现场仍需联验识别与预览并发、异常退出和持帧开销。
+
 深度取 `/camera/depth/image_raw`，内参取 `/camera/color/camera_info`。同格深度要求 Y16、与彩色同帧率、配准、帧同步、深度尺度、`COLOR` 目标和 `full_frame`。默认 HW 对齐由驱动完成网格校正，Vision 不再缩放。回退到 MJPG 采集时同时关闭 `enable_nv12_pool`，对齐改为 `SW`，保留同步和配准。
 
-[Gateway 预览](../../model/connect/aether_vehicle_gateway/include/aether_vehicle_gateway/media_profiles.hpp)受[媒体总开关](../../model/launch/track_launch/robot_core/config/function/business.yaml)控制。`rgb_hevc` 与 `recognition_hevc` 需要彩色、NV12 和 HEVC 支持。识别预览复用视频并匹配同帧结果，打开预览不启动运动。关池后两个视频档位均停用。深度 `depth_low` 和点云 `cloud_low` 分别取决于相机深度与雷达能力，按网关实际档位订阅。
+[Gateway 预览](../../model/connect/aether_vehicle_gateway/include/aether_vehicle_gateway/media_profiles.hpp)受[媒体总开关](../../model/launch/track_launch/robot_core/config/function/business.yaml)控制。`rgb_hevc` 与 `recognition_hevc` 需要彩色、NV12 和 HEVC 支持。识别预览复用视频并匹配同帧结果，打开预览不启动运动。[Gateway](../../model/connect/aether_vehicle_gateway/src/api.cpp) 仅在功能 RUNNING 且 `input_error_code` 为空时给识别档匹配结果。输入锁定时清除叠加，若仍有视频可供诊断，画面可能继续更新。关池后两个视频档位均停用。深度 `depth_low` 和点云 `cloud_low` 分别取决于相机深度与雷达能力，按网关实际档位订阅。
 
 ## 独立开发与编译
 

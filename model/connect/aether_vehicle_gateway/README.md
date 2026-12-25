@@ -21,11 +21,15 @@
 | `POST /api/v1/localization/initial_pose`、`GET /api/v1/jobs/{job_id}` | 在当前地图坐标内设初始位姿，查询地图与定位作业的受理、完成或失败。 |
 | `WSS /api/v1/media` | 认证后按需订阅 HEVC 彩色、同帧识别结果、深度 16 位 RVL 和 Zstandard 点云。 |
 
-独立网关默认关闭地图和媒体。Track 车型从 `config/function/business.yaml` 分别启用。单终端本机会话无需配置共享镜像，跨终端共享会话才要求配置 `fleet_session_id` 和 `fleet_view_publisher`。导航、编队跟随和遥操作仍由 Task 校验并仲裁授权。网关状态使用定位/导航就绪、底盘和实际里程计反馈，来源过期显示未知。生产 ROS 写权限仍需由车端网络或 DDS 策略限制。
+独立网关默认关闭地图和媒体。Track 与 MINI 从各自的 `robot_core/config/function/business.yaml` 启用业务开关。实际媒体档位还取决于硬件和启动策略。MINI 默认禁用相机，CAN 只读。单终端本机会话无需配置共享镜像，跨终端共享会话才要求配置 `fleet_session_id` 和 `fleet_view_publisher`。导航、编队跟随和遥操作仍由 Task 校验并仲裁授权。网关状态使用定位/导航就绪、底盘和实际里程计反馈，来源过期显示未知。生产 ROS 写权限仍需由车端网络或 DDS 策略限制。
 
 `health.battery_pct` 只接收所选 SDK 的 `/diagnostics`。启动参数 `battery_diagnostic_name` 与 `battery_hardware_id` 必须均非空且分别精确匹配诊断的 `name` 与 `hardware_id`，默认值为 `track_sdk/serial` 和 `STM32`。要求反馈在线且新鲜，诊断级别低于 `ERROR`，消息为 `FEEDBACK_READY` 或 `FEEDBACK_INCOMPLETE`，且只有一个 0–100 的有效 `battery_pct`。有效 0% 返回 0，缺失、无效、离线或消息时间与接收时间任一过期（满 2 秒）时返回 `null`。Track SDK 根据 STM32 电压和车型放电曲线估算百分比，网关仅转发显示。
 
 解除配对和回执同事务提交。回执只存秘密摘要，独立容量 4096 条，满时返回 `429 UNPAIR_QUOTA_EXCEEDED`。已解除终端的 HTTPS 令牌失效，活动 WS 停止发送新保护数据并关闭。本人持租时同步发布失权，其他终端的租约、车码及车辆数据保留。隔离验证使用 `test/live_gateway.py --scenario self_unpair`。
+
+[网关到 Task](src/ros_adapter.cpp)的遥控、视觉调用分别等待 200 ms、250 ms，普通服务默认 1200 ms。物理停稳 `safety.standstill_confirmed` 与仲裁确认 `safety.arbiter_standstill_confirmed` 分开报告。仲裁消息或健康反馈过期时后者为 null。
+
+当前运行实例输入锁零时，状态的 `vision.input_error_code` 返回 `INPUT_TIMEOUT`，其他情况返回 null。旧识别结果失效，原操作 `result` 与 `error_code` 保持独立。
 
 ## 部署选型（V1 只读）
 
