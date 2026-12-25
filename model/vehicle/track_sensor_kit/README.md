@@ -20,7 +20,9 @@
 
 原有三组外参沿用 OmniFleet 提交 `e0ee21a` 的参考值。相机在参考车上挂在雷达下，本包将两段变换合成为 `base_link → camera_link`。[上游 URDF](https://github.com/TerryHank/omnifleet-Robot/blob/e0ee21a3f83f0c4e725f857c0456ffd10fae6fbc/src/vehicle/omnifleet_description/urdf/omnifleet_t2.urdf)
 
-Airy 内置 IMU 经 `date_adapter` 校正后使用 `rslidar`。C 板 IMU 的驱动使用 `imu_link`。Orbbec 驱动发布 `camera_link` 下的光学和流坐标系。更改 Orbbec 的 `camera_name` 时，把 URDF 中相机的 link 名称及对应关节的 child 同步改为新名称加 `_link`。
+[Track 启动策略](../../launch/track_launch/robot_core/config/startup.yaml)默认仅自动启动 Sensor Kit。静态 TF 可用不能证明底盘、雷达或相机已收帧。
+
+两款雷达共用 `/lidar/points_raw`、`/lidar/points_filtered`、`/lidar/imu_raw` 和 `/lidar/imu`。内置 IMU 经适配后使用 `rslidar`。Airy 使用[本车 IMU 旋转](../../launch/track_launch/robot_core/config/function/date_adapter.yaml)，MID-360S 由硬件表覆盖为单位旋转。该校正与机体安装 TF 分开维护。C 板 IMU 的驱动使用 `imu_link`。Orbbec 驱动发布 `camera_link` 下的光学和流坐标系。更改 Orbbec 的 `camera_name` 时，把 URDF 中相机的 link 名称及对应关节的 child 同步改为新名称加 `_link`。
 
 标定后，直接修改对应型号宏或 C 板固定关节的 `<origin xyz="..." rpy="..."/>`。`xyz` 表示传感器原点在 `base_link` 中的位置，单位为米，正方向依次为车体前、左、上。`rpy` 依次表示绕固定 X、Y、Z 轴的滚转、俯仰和偏航角，单位为弧度。
 

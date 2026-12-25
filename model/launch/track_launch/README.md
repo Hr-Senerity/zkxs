@@ -160,7 +160,7 @@ The core configs are under `robot_core/config/function`. Start the selected LiDA
 
 The [2D grid](../../localization/aether_mola_grid/README.md) marks hits up to 20 m and clears observed rays up to 25 m. Nav2 obstacle layers keep their own ranges in `nav2.yaml`.
 
-For batch weight changes, call the controller node's standard `set_parameters_atomically` service with keys such as `FollowPath.PathDist.scale` and `FollowPath.GoalDist.scale`. All changed weights take effect at the next scoring cycle. Scales must be finite nonnegative doubles.
+Track uses `aether_mppi_planner::TrackMppi` for `FollowPath`. Check its critics and weights in [Track nav2.yaml](robot_core/config/function/nav2.yaml). Online MPPI tuning is deferred (F20). The DWB scoring parameters apply only to [MINI HotDWB](../ranger_mini_launch/robot_core/config/function/nav2.yaml). MINI ships with CAN transmit and camera disabled.
 
 ## Orbbec camera
 
