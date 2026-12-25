@@ -22,9 +22,17 @@ ros2 pkg prefix track_sdk
 
 包内的 [config/track_sdk.yaml](config/track_sdk.yaml) 提供 track 的驱动匹配码 `0x5A4B0001`（十进制 1514864641）、轮速换算和 BMI088 量程。主动轮半径为 22 mm。两份配置均使用左右转数据反算的等效轮距 403 mm，供里程计正解和各来源的履带速度约束使用。该值受履带滑移和地面条件影响，机械中心距应单独测量。独立驱动和[整车入口](../../launch/track_launch/robot_core/config/devices/track_sdk.yaml)均按当前实车配置 `serial_device: "/dev/ttyACM0"` 和 `body_estop_configured: 0`。本车未安装独立车身急停，遥控器急停仍参与判定。换车时应复核设备与急停配置，已安装独立车身急停填 `1`，尚未确认填 `-1`。独立启动时可向 launch 传入 `config:=/absolute/path/to/track_sdk.yaml`。下文伪串口测试直接启动节点并覆盖串口参数。[锁定版运动学库](../../common/odom_all_model/UPSTREAM.md)
 
+## 车型匹配与反馈保护
+
+[驱动实现](src/node.cpp)分开判断在线、车型匹配（MATCH）和反馈健康。MATCH 指本地比较结果，串口上没有独立的 MATCH 帧。
+
+- 心跳高 32 位必须等于非零配置 `model_code=0x5A4B0001`。配置为 0 表示未确认，其他非零值在初始化时被拒绝。在线但未确认或不匹配时，诊断为 `MODEL_UNCONFIRMED_OR_MISMATCH`，不允许运动。启动代次变化会清空旧样本，同一连接已退役的代次不再接受。
+- STATE 新鲜且车型匹配后，SDK 才解析挡位、急停和停稳。挡位必须有效，遥控急停来源须有效，车身急停配置须明确，已安装时也须有有效反馈。健康判定还要求差速运动学模型已初始化、双轮反馈有效且无已确认的关键底盘故障。手柄能力另行判断，只有配置为 `diff_t` 且模式列表仅含 `steering` 时才生成驱动实例标识。
+- `healthy` 不代表处于程控挡或急停已释放。下发新速度还要满足程控且无急停。实测停稳由左右轮反馈共同决定，不能用停车挡、断流或零速指令代替。
+
 ## 下发速度
 
-Track 的控制输入只有 `/control/cmd_vel`（`geometry_msgs/msg/TwistStamped`，Reliable、Volatile、Keep Last 1）。系统应保证速度仲裁器是唯一发布者。任务层管理授权和撤权，`aether_velocity_arbiter` 执行授权检查、选源和软急停。Track 不订阅 `/control/arbiter_status`，不检查 `lease_epoch`。SDK 仍用 `DriveSafety` 上报真实底盘反馈。
+Track 的控制输入只有 `/control/cmd_vel`（`geometry_msgs/msg/TwistStamped`，Reliable、Volatile、Keep Last 1）。系统应保证速度仲裁器是唯一发布者。SDK 不直接订阅导航、视觉或终端速度，也不在节点内验证发布者身份。任务层管理授权和撤权，`aether_velocity_arbiter` 执行授权检查、选源和软急停。Track 不订阅 `/control/arbiter_status`，不检查 `lease_epoch`。SDK 仍用 `DriveSafety` 上报真实底盘反馈。
 
 - 仲裁器默认 50 Hz，无授权时持续发零。串口可用、反馈健康、程控且无实体急停时，SDK 按新样本下发，包括新鲜零速。每个样本最多下发一次，SDK 不定时重发旧速度。
 - 要求 `base_link`、有限平面速度、`vy=0`，时间戳严格递增，拒绝未来戳和年龄达到 100 ms 的样本。串口线程保留原始样本年龄，以 ROS 时间和本机单调时钟中先到的期限判超时。重复或倒序时间戳不续期。
@@ -83,6 +91,8 @@ ROS_DOMAIN_ID=167 python3 model/drivers/track_sdk/test/serial_pty.py
 ```
 
 2026-12-25 的 P0-8 静态联验覆盖 NX 重部署及 Windows Aether Pilot 0.0.101 升级至 0.0.102。底盘、雷达和相机未启动，串口未打开，无 `DriveSafety` 发布端。该记录不覆盖实车运动、急停或传感器收帧。项目工作区证据见 `outputs/p08-migration-owner/README.md`。
+
+后续 NX 与 Windows 0.0.103 仅静态复核权限变化和空地图提示，未启用底盘或传感器。P0-10 合入后未重新部署，尚未完成新配套整车验证。项目工作区记录见 `outputs/p09-installed-owner/README.md` 和 `outputs/p10-owner/README.md`。
 
 ## track 串口 V2
 
