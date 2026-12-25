@@ -10,6 +10,8 @@
 - 预检和启动只读取已配置的 SocketCAN。要求 Core 使用宿主网络，唯一的 gs_usb 适配器 (1d50:606f) 匹配车型 can1，UP、ERROR-ACTIVE、500000 bit/s、无回环，默认 LISTEN-ONLY。探针只尝试绑定，不改链路或发帧。电量取 `ranger_mini_sdk/can` 的 `ranger_mini_v3`。
 - [底盘参数](robot_core/config/devices/ranger_mini_sdk.yaml)保持 `vehicle_verified`、`safety_verified`、`calibration_verified` 和 `enable_tx` 全为 false。车辆、安全与标定三项缺一都不能开启 CAN 发送。单路急停、模式反馈、转向标定、轮径、安全限值和安装外参仍需现场验收。仲裁器的 `command_timeout_ms + max_future_ms` 为 200 + 25 ms，超过 225 ms 拒绝加载。
 
+MINI 只选择 Airy。[Box](robot_core/config/function/date_adapter.yaml) 在 `lidar_link` 内按 MINI 自身安装尺寸排除车体，X 为 [−0.674, 0.048] m，随后执行 5 cm 体素过滤。MOLA 车型入口固定 `MOLA_TF_FOOTPRINT_LINK=""`，不发布额外的单位静态 TF。历史 URDF 不用于本入口。
+
 ## 业务开关与运行条件
 
 [业务配置](robot_core/config/function/business.yaml)与 Track 同样开启虚拟摇杆、固定路线、持续跟随、地图包传输、地图管理、定位模式切换和业务进程管理。业务开关不授予控制权。SDK 处于只读状态，任务授权、停稳、急停及底盘发送限制仍然有效。

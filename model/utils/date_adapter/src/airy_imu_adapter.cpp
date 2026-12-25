@@ -102,7 +102,7 @@ public:
       "topics.input_imu", "/lidar/imu_raw", startup_only);
     const auto output = declare_parameter<std::string>(
       "topics.output_imu", "/lidar/imu", startup_only);
-    output_frame_ = declare_parameter<std::string>("frames.output_imu", "rslidar", startup_only);
+    output_frame_ = declare_parameter<std::string>("frames.output_imu", "lidar_link", startup_only);
     drop_non_increasing_ = declare_parameter(
       "timestamp_checks.drop_non_increasing", false, startup_only);
     declare_parameter(kEnabled, true);

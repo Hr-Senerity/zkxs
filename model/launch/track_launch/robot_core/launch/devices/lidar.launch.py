@@ -83,7 +83,8 @@ def generate_launch_description():
 
         subscription = node.create_subscription(String, topic, filter_pulse, qos_profile_sensor_data)
         pipeline = Node(package='date_adapter', executable='lidar_pipeline', output='screen',
-                        arguments=[params_file, topic, *driver_args])
+                        arguments=[params_file, topic, *driver_args,
+                                   *[f'{k}:={v}' for k, v in hw['box'].items()]])
 
         def on_stdout(event):
             # The child acknowledges both constructors locally, without DDS discovery.

@@ -270,7 +270,7 @@ private:
   {
     Cloud::ConstSharedPtr m;
     {std::lock_guard lock(raw_mutex_); m = raw_;}
-    if (!m || m->header.frame_id != "rslidar" || !m->width || !m->height ||
+    if (!m || m->header.frame_id != "lidar_link" || !m->width || !m->height ||
       m->is_bigendian || m->point_step < 12 || m->row_step != size_t(m->width) * m->point_step ||
       m->data.size() != size_t(m->height) * m->row_step ||
       pose.header.frame_id != map_->getGlobalFrameID()) {

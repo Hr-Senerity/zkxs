@@ -76,7 +76,7 @@ def main():
             t.transform.rotation.w = 1.
             return t
         static.sendTransform([transform("map", "odom"), transform("odom", "base_link"),
-                              transform("base_link", "rslidar")])
+                              transform("base_link", "lidar_link")])
         grid = OccupancyGrid()
         grid.header.frame_id = "map"
         grid.header.stamp = node.get_clock().now().to_msg()

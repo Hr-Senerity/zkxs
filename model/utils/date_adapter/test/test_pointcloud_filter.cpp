@@ -24,7 +24,7 @@ constexpr std::uint32_t kPointStep = 32;
 PointCloud2 make_cloud()
 {
   PointCloud2 cloud;
-  cloud.header.frame_id = "rslidar";
+  cloud.header.frame_id = "lidar_link";
   cloud.header.stamp.sec = 20;
   cloud.header.stamp.nanosec = 345;
   cloud.width = 3;

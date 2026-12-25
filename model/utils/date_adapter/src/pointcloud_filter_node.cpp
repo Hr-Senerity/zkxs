@@ -106,6 +106,18 @@ private:
 
   PointCloudFilterOptions declare_options()
   {
+    // A raw vehicle YAML has nested profiles, not the six resolved ROS parameters.
+    // Never silently use the generic +/-1 m bounds for a vehicle.
+    const auto & params = get_node_parameters_interface()->get_parameter_overrides();
+    const auto first = params.lower_bound("box_filter.models.");
+    if (first != params.end() && first->first.starts_with("box_filter.models.")) {
+      for (std::size_t axis = 0; axis < 3; ++axis) {
+        if (!params.contains(kMinKeys[axis]) || !params.contains(kMaxKeys[axis])) {
+          throw std::invalid_argument(
+            "Unresolved box_filter.models: use date_adapter.launch.py or the vehicle launch");
+        }
+      }
+    }
     PointCloudFilterOptions options;
     options.box_enabled = declare_parameter("box_filter.enabled", false);
     options.keep_inside = keep_inside(declare_parameter<std::string>(

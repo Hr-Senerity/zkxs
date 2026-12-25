@@ -4,6 +4,15 @@
 
 The [vehicle launch](../../launch/track_launch/robot_core/launch/devices/lidar.launch.py) starts `date_adapter/lidar_pipeline` with the point cloud filter and one selected driver in a shared process. It loads the plugins directly without a ROS `LoadNode` round trip. Keep the separate buffered IMU adapter running. Airy and MID-360S both provide SI samples. Only Airy uses the vehicle DIFOP rotation. The vehicle performs Box and voxel filtering here and deskews once in MOLA.
 
+The launch and preflight use the same [selector](../../../scripts/vehicle_config.py).
+The vehicle file keeps six limits per LiDAR under `box_filter.models`. The
+selected bounds become the existing flat `box_filter.min_x_m` etc. on the
+filter only. The static composition passes these overrides to the filter
+factory, without publishing or copying a second cloud. Vehicle replay and
+package launch with a vehicle `params_file` use the same installed vehicle
+profile and LiDAR/IMU selection. A bare node given only the nested vehicle
+file rejects unresolved bounds. Keep the flat sample below for isolated tests.
+
 ### Standalone tools
 
 The package provides Airy IMU correction, Box filtering, Voxel filtering and lidar deskew. Both nodes use the installed [date_adapter.yaml](config/date_adapter.yaml). ROS 2 selects the matching node section and flattens nested keys under `ros__parameters` into dotted parameters, such as `voxel_filter.leaf_size_m`.
@@ -40,7 +49,7 @@ The standalone launch can be included by a parent launch. The cloud launch switc
 
 `topics.input_imu` defaults to `/lidar/imu_raw` and `topics.output_imu` to `/lidar/imu`, both `sensor_msgs/msg/Imu`. Use one executable for a given output topic.
 
-`frames.output_imu` defaults to `rslidar`. The defaults are identity XYZW rotation, acceleration scale `1.0`, and zero XYZ gyro bias in rad/s. `calibration.enabled` defaults to `true`. With correction disabled, the node keeps publishing on the same topic and forwards the original stamp, frame, orientation, measurements and covariance. The startup option `timestamp_checks.drop_non_increasing` is off by default and applies in both modes when enabled. With correction active, the buffered executable transforms measurement covariance. The plain executable retains its historical covariance behavior. [The historical OmniFleet 104 calibration](config/reference/omnifleet_104_airy_imu.yaml) is installed as a separate reference file. The default launch loads only `config/date_adapter.yaml`. Confirm calibration on this vehicle before applying it.
+`frames.output_imu` defaults to `lidar_link`. The defaults are identity XYZW rotation, acceleration scale `1.0`, and zero XYZ gyro bias in rad/s. `calibration.enabled` defaults to `true`. With correction disabled, the node keeps publishing on the same topic and forwards the original stamp, frame, orientation, measurements and covariance. The startup option `timestamp_checks.drop_non_increasing` is off by default and applies in both modes when enabled. With correction active, the buffered executable transforms measurement covariance. The plain executable retains its historical covariance behavior. [The historical OmniFleet 104 calibration](config/reference/omnifleet_104_airy_imu.yaml) is installed as a separate reference file. The default launch loads only `config/date_adapter.yaml`. Confirm calibration on this vehicle before applying it.
 
 ### Lidar deskew
 

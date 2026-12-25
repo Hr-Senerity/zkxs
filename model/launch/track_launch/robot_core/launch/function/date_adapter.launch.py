@@ -53,8 +53,8 @@ def start_adapters(context):
     topic = LaunchConfiguration('adapter_failure_topic').perform(context)
     package = get_package_share_path('track_launch')
     hw = hardware(package)
-    runpy.run_path(str(package / 'vehicle_config.py'))['check_sources'](
-        package / 'robot_core/config', hw['lidar'], hw['imu'], Path(params))
+    box = runpy.run_path(str(package / 'vehicle_config.py'))['check_sources'](
+        package / 'robot_core/config', hw['lidar'], hw['imu'], hw['identity']['lidar_model'], Path(params))
     owner = getattr(context, '_aether_lidar', None)
     if owner is None:
         Owner('lidar')  # Standalone replay excludes the hardware pipeline.
@@ -68,7 +68,7 @@ def start_adapters(context):
                            'calibration.angular_velocity_bias_rad_s': [0.0, 0.0, 0.0]})
     actions = supervised_adapter(hw['imu']['adapter'], 'airy_imu_adapter', imu_params, topic, owner)
     if LaunchConfiguration('start_filter').perform(context) == 'true':
-        actions.extend(supervised_adapter('pointcloud_filter_node', 'pointcloud_filter', params, topic, owner))
+        actions.extend(supervised_adapter('pointcloud_filter_node', 'pointcloud_filter', [params, box], topic, owner))
     return actions
 
 

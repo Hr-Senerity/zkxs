@@ -35,7 +35,7 @@ MolaGrid::MolaGrid()
   limits_.validate();
 
   map_frame_ = parameter("map_frame", std::string("map"));
-  sensor_frame_ = parameter("sensor_frame", std::string("rslidar"));
+  sensor_frame_ = parameter("sensor_frame", std::string("lidar_link"));
   if (map_frame_.empty() || sensor_frame_.empty() || map_frame_ == sensor_frame_) {
     throw std::invalid_argument("map_frame and sensor_frame must be different, non-empty TF frames");
   }

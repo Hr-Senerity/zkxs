@@ -176,10 +176,28 @@ def check_mounts(urdf, hw):
                 raise ValueError(f'{urdf}: invalid {frame} {key}')
 
 
-def check_sources(config, lidar, imu, adapter_path=None):
+def selected_box(points, model):
+    """Resolve startup overrides in the raw cloud frame. Never fall back to another mount."""
+    box = points.get('box_filter')
+    if (not isinstance(box, dict) or set(box) != {'enabled', 'mode', 'models'}
+            or type(box['enabled']) is not bool or box['mode'] not in ('exclude_inside', 'keep_inside')
+            or not isinstance(box['models'], dict) or model not in box['models']):
+        raise ValueError(f'Missing or invalid box_filter.models for {model}')
+    keys = [f'{edge}_{axis}_m' for axis in 'xyz' for edge in ('min', 'max')]
+    for name, limits in box['models'].items():
+        if (not isinstance(name, str) or not re.fullmatch('[a-z][a-z0-9_]*', name)
+                or not isinstance(limits, dict) or set(limits) != set(keys)
+                or any(type(x) not in (int, float) or not -sys.float_info.max <= x <= sys.float_info.max
+                       for x in limits.values())
+                or any(limits[f'min_{a}_m'] > limits[f'max_{a}_m'] for a in 'xyz')):
+            raise ValueError(f'Invalid box_filter.models bounds for {name}')
+    return {f'box_filter.{key}': float(box['models'][model][key]) for key in keys}
+
+
+def check_sources(config, lidar, imu, model, adapter_path=None):
     path = config / 'devices' / lidar['config']
     data = mapping(path)
-    if (lidar['frame'] != 'rslidar' or lidar['node'] != lidar['package']
+    if (lidar['frame'] != 'lidar_link' or lidar['node'] != lidar['package']
             or imu['adapter'] != 'airy_imu_adapter_buffered'):
         raise ValueError(f'{path}: unsupported sensor frame or node')
     if lidar['network'] == 'livox_ipv4':
@@ -217,7 +235,10 @@ def check_sources(config, lidar, imu, adapter_path=None):
     pipeline = mapping(adapter_path or config / 'function/date_adapter.yaml')
     corrected = pipeline['airy_imu_adapter']['ros__parameters']
     points = pipeline['pointcloud_filter']['ros__parameters']
-    mola = mapping(config / 'function/mola.yaml')['launch_arguments']
+    settings = mapping(config / 'function/mola.yaml')
+    if settings['environment'].get('MOLA_TF_FOOTPRINT_LINK') != '':
+        raise ValueError(f'{config}: disable optional MOLA footprint TF with an empty frame')
+    mola = settings['launch_arguments']
     rotation = corrected['calibration']['rotation_xyzw']
     if (not isinstance(rotation, list) or len(rotation) != 4
             or any(type(x) not in (int, float) or not math.isfinite(x) for x in rotation)
@@ -235,6 +256,7 @@ def check_sources(config, lidar, imu, adapter_path=None):
             or corrected['topics']['output_imu'] != imu['corrected'] or mola['imu_topic_name'] != imu['corrected']
             or points['topics']['output_cloud'] != lidar['filtered'] or mola['lidar_topic_name'] != lidar['filtered']):
         raise ValueError(f'{config}: LiDAR, IMU, date_adapter and MOLA source/frame mismatch')
+    return selected_box(points, model)
 
 
 def camera_profile(config, camera, compute, enabled):
@@ -455,7 +477,7 @@ def resolve_hardware(package, env, table_path, registry):
         if hw['mounts'].get('camera_mount') is False and devices['orbbec']['startup'] != 'disabled':
             raise ValueError('Camera must remain disabled until the mount is calibrated')
         hw['vision_mount'] = hw['mounts'].get('camera_mount', True) and devices['sensor_kit']['startup'] != 'disabled' and hw['media']['camera_tf']
-        check_sources(config, hw['lidar'], hw['imu'])
+        hw['box'] = check_sources(config, hw['lidar'], hw['imu'], hw['identity']['lidar_model'])
         return hw
     except (KeyError, TypeError, ET.ParseError) as exc:
         raise ValueError(f'{package}: incomplete hardware configuration: {exc}') from exc

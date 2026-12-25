@@ -6,7 +6,7 @@
 
 ## 本车 Airy 安装记录
 
-[单雷达候选 URDF](urdf/rm3_airy_review.urdf) 仅定义 `base_link → rslidar`。车辆前方为 X 正向、左方为 Y 正向、上方为 Z 正向。
+[现行 Xacro](urdf/ranger_mini_sensor_kit.urdf.xacro) 发布 `base_link → lidar_link`。原[单雷达候选 URDF](urdf/rm3_airy_review.urdf) 与同目录静态 URDF 保留历史帧名，仅供追溯。车辆前方为 X 正向、左方为 Y 正向、上方为 Z 正向。
 
 | 参数 | 值 | 依据 |
 |---|---|---|

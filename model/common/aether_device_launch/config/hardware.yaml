@@ -38,7 +38,7 @@ lidar:
     config: airy.yaml
     network: airy_ipv4
     diagnostic_id: airy_lidar
-    frame: rslidar
+    frame: lidar_link
     raw: /lidar/points_raw
     filtered: /lidar/points_filtered
   livox_mid360s:
@@ -48,7 +48,7 @@ lidar:
     config: mid360s.yaml
     network: livox_ipv4
     diagnostic_id: livox_mid360s
-    frame: rslidar
+    frame: lidar_link
     raw: /lidar/points_raw
     filtered: /lidar/points_filtered
 imu:
