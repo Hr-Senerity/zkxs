@@ -1,70 +1,70 @@
-name: "${ROBOT_COMPOSE_PROJECT:-zkxs}"
+name: "${ROBOT_COMPOSE_PROJECT:-aether}"
 
 services:
   robot_core:
-    command: [bash, /workspace/zkxs/docker/run-launch.sh, robot_core]
-    user: "${ZKXS_CONNECT_UID:-1000}:${ZKXS_CONNECT_GID:-1000}"
-    working_dir: /workspace/zkxs
+    command: [bash, /workspace/aether/docker/run-launch.sh, robot_core]
+    user: "${AETHER_CONNECT_UID:-1000}:${AETHER_CONNECT_GID:-1000}"
+    working_dir: /workspace/aether
     restart: "on-failure:3"
     stop_signal: SIGINT
     stop_grace_period: 25s
     environment:
-      ZKXS_DDS_MODE: "${ZKXS_DDS_MODE:-mixed}"
-      COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/robot_core/colcon-defaults.yaml
-      ZKXS_DEPLOY_USER: "${ZKXS_DEPLOY_USER:-nvidia}"
-      ZKXS_VEHICLE_ID: "${ZKXS_VEHICLE_ID:-zkxs-001}"
-      ZKXS_GATEWAY_NAME: "${ZKXS_GATEWAY_NAME:-ZKXS}"
-      ZKXS_GATEWAY_PORT: "${ZKXS_GATEWAY_PORT:-8443}"
-      ZKXS_POINTCLOUD_PREVIEW_TOPIC: "${ZKXS_POINTCLOUD_PREVIEW_TOPIC:-/lidar/points_filtered}"
-      ZKXS_GATEWAY_ADDRESSES: "${ZKXS_GATEWAY_ADDRESSES:-auto}"
-      ZKXS_GATEWAY_INTERFACES: "${ZKXS_GATEWAY_INTERFACES:-}"
-      ZKXS_GATEWAY_IDENTITY: /var/lib/zkxs/gateway
-      ZKXS_NX_SNAPSHOT_PATH: /run/zkxs-nx-resources/snapshot.json
-      ZKXS_GATEWAY_LEGACY_DIR: "${ZKXS_GATEWAY_LEGACY_DIR:-}"
-      ZKXS_TASK_STATE_FILE: "${ZKXS_TASK_STATE_FILE:-/workspace/zkxs/maps/task_executor/state.cbor}"
-      ZKXS_NAVIGATION_MAP_TOPIC: "${ZKXS_NAVIGATION_MAP_TOPIC:-/map}"
-      ZKXS_NAVIGATION_MAP_FILE: "${ZKXS_NAVIGATION_MAP_FILE:-}"
+      AETHER_DDS_MODE: "${AETHER_DDS_MODE:-mixed}"
+      COLCON_DEFAULTS_FILE: /workspace/aether/docker/robot_core/colcon-defaults.yaml
+      AETHER_DEPLOY_USER: "${AETHER_DEPLOY_USER:-nvidia}"
+      AETHER_VEHICLE_ID: "${AETHER_VEHICLE_ID:-aether-001}"
+      AETHER_GATEWAY_NAME: "${AETHER_GATEWAY_NAME:-Aether}"
+      AETHER_GATEWAY_PORT: "${AETHER_GATEWAY_PORT:-8443}"
+      AETHER_POINTCLOUD_PREVIEW_TOPIC: "${AETHER_POINTCLOUD_PREVIEW_TOPIC:-/lidar/points_filtered}"
+      AETHER_GATEWAY_ADDRESSES: "${AETHER_GATEWAY_ADDRESSES:-auto}"
+      AETHER_GATEWAY_INTERFACES: "${AETHER_GATEWAY_INTERFACES:-}"
+      AETHER_GATEWAY_IDENTITY: /var/lib/aether/gateway
+      AETHER_NX_SNAPSHOT_PATH: /run/aether-nx-resources/snapshot.json
+      AETHER_GATEWAY_LEGACY_DIR: "${AETHER_GATEWAY_LEGACY_DIR:-}"
+      AETHER_TASK_STATE_FILE: "${AETHER_TASK_STATE_FILE:-/workspace/aether/maps/task_executor/state.cbor}"
+      AETHER_NAVIGATION_MAP_TOPIC: "${AETHER_NAVIGATION_MAP_TOPIC:-/map}"
+      AETHER_NAVIGATION_MAP_FILE: "${AETHER_NAVIGATION_MAP_FILE:-}"
     volumes:
       - type: bind
-        source: /run/zkxs-camera
-        target: /run/zkxs-camera
+        source: /run/aether-camera
+        target: /run/aether-camera
         bind:
           create_host_path: false
       - type: bind
-        source: /run/zkxs-nx-resources
-        target: /run/zkxs-nx-resources
+        source: /run/aether-nx-resources
+        target: /run/aether-nx-resources
         read_only: true
       - type: bind
-        source: "${ZKXS_CONNECT_HOST_DIR:-/var/empty}"
-        target: /var/lib/zkxs/gateway
+        source: "${AETHER_CONNECT_HOST_DIR:-/var/empty}"
+        target: /var/lib/aether/gateway
         bind:
           create_host_path: false
       - type: bind
-        source: "${ZKXS_WORKTREE:?Set ZKXS_WORKTREE to the source checkout}"
-        target: /workspace/zkxs
+        source: "${AETHER_WORKTREE:?Set AETHER_WORKTREE to the source checkout}"
+        target: /workspace/aether
         bind:
           create_host_path: false
   vision:
-    user: "${ZKXS_CONNECT_UID:-1000}:${ZKXS_CONNECT_GID:-1000}"
+    user: "${AETHER_CONNECT_UID:-1000}:${AETHER_CONNECT_GID:-1000}"
     depends_on:
       - robot_core
-    command: [bash, /workspace/zkxs/docker/run-launch.sh, vision]
-    working_dir: /workspace/zkxs
+    command: [bash, /workspace/aether/docker/run-launch.sh, vision]
+    working_dir: /workspace/aether
     restart: "on-failure:3"
     stop_signal: SIGINT
     stop_grace_period: 25s
     environment:
-      ZKXS_DDS_MODE: "${ZKXS_DDS_MODE:-mixed}"
-      COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/vision/colcon-defaults.yaml
+      AETHER_DDS_MODE: "${AETHER_DDS_MODE:-mixed}"
+      COLCON_DEFAULTS_FILE: /workspace/aether/docker/vision/colcon-defaults.yaml
     volumes:
       - type: bind
-        source: /run/zkxs-camera
-        target: /run/zkxs-camera
+        source: /run/aether-camera
+        target: /run/aether-camera
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: "${ZKXS_WORKTREE:?Set ZKXS_WORKTREE to the source checkout}"
-        target: /workspace/zkxs
+        source: "${AETHER_WORKTREE:?Set AETHER_WORKTREE to the source checkout}"
+        target: /workspace/aether
         bind:
           create_host_path: false

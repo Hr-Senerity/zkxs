@@ -17,7 +17,7 @@ IMPLEMENTATIONS = {'jetson_r36': jetson_vic}
 
 
 def selected(root, env):
-    package = vehicle.vehicle_package(root, env.get('ZKXS_VEHICLE_TYPE'))
+    package = vehicle.vehicle_package(root, env.get('AETHER_VEHICLE_TYPE'))
     hw = vehicle.source_hardware(root, root / 'model/launch' / package, env)
     return hw, IMPLEMENTATIONS[hw['compute']['backend']]
 
@@ -34,7 +34,7 @@ def resolve(services, *, dev=False):
         if vehicle.workspace(service) != root:
             raise ValueError('Different worktrees between roles')
         for key, value in hw['identity'].items():
-            field = 'ZKXS_' + key.upper()
+            field = 'AETHER_' + key.upper()
             if service['environment'].get(field) != value:
                 raise ValueError(f'{role}: {field} mismatch between roles')
         if service.get('platform') != spec['platform'] or service.get('runtime') != runtime:

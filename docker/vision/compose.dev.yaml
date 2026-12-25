@@ -1,12 +1,12 @@
 services:
   vision:
     command: [sleep, infinity]
-    working_dir: /workspace/zkxs
+    working_dir: /workspace/aether
     environment:
-      COLCON_DEFAULTS_FILE: /workspace/zkxs/docker/vision/colcon-defaults.yaml
+      COLCON_DEFAULTS_FILE: /workspace/aether/docker/vision/colcon-defaults.yaml
     volumes:
       - type: bind
         source: .
-        target: /workspace/zkxs
+        target: /workspace/aether
         bind:
           create_host_path: false

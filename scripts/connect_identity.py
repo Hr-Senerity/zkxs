@@ -335,7 +335,7 @@ def install_desktop(account, args):
         f'Terminal={str(not gui).lower()}\nCategories=Utility;\n'
         'Exec=' + ' '.join(desktop_exec_arg(part) for part in command) + '\n'
     )
-    atomic_file(menu / f'zkxs-connect-{args.vehicle}.desktop', entry.encode())
+    atomic_file(menu / f'aether-connect-{args.vehicle}.desktop', entry.encode())
 
 
 def main():

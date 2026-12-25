@@ -22,7 +22,7 @@ def report(level, message):
     stream = sys.stderr if level == 'BLOCK' else sys.stdout
     line = f'[{level}] {message}'
     color = REPORT_COLORS.get(level)
-    if color and os.environ.get('ZKXS_PREFLIGHT_COLOR') == 'true' and stream.isatty():
+    if color and os.environ.get('AETHER_PREFLIGHT_COLOR') == 'true' and stream.isatty():
         line = f'\033[{color}m{line}\033[0m'
     print(line, file=stream)
     errors += level == 'BLOCK'
@@ -142,7 +142,7 @@ def check_core_sources(root):
 
 
 def check_worktree(role, service, user):
-    raw = next(v['source'] for v in service['volumes'] if v['target'] == '/workspace/zkxs')
+    raw = next(v['source'] for v in service['volumes'] if v['target'] == '/workspace/aether')
     path = Path(raw).resolve(strict=True)
     if not path.is_dir() or not (path / 'scripts/build-workspace.sh').is_file():
         raise ValueError(f'{role} is missing its build workspace.')
@@ -151,6 +151,10 @@ def check_worktree(role, service, user):
     if root != path:
         raise ValueError(f'{role} is not a checkout root.')
     command('runuser', '-u', user, '--', 'test', '-w', str(path))
+    for base in ('build', 'install'):
+        directory = path / base / role
+        if any(directory.glob('zkxs_*')) or os.path.lexists(directory / '.zkxs-build.json'):
+            raise ValueError(f'Legacy outputs under {directory}. Preserve old outputs and use a clean checkout.')
     if role == 'robot_core':
         check_core_sources(path)
     report('PASS', f'{role} checkout: {path}')
@@ -217,7 +221,7 @@ def check_dds_profiles(services, mode):
     if mode not in ('mixed', 'udp'):
         raise ValueError('Expected mixed or udp')
     relative = 'shm/profiles.xml' if mode == 'mixed' else 'profiles.xml'
-    folder = '/etc/zkxs/fastdds'
+    folder = '/etc/aether/fastdds'
     domain = services['robot_core']['environment'].get('ROS_DOMAIN_ID', '')
     if not re.fullmatch(r'[0-9]{1,3}', str(domain)) or int(domain) > 232:
         report('BLOCK', 'Expected ROS_DOMAIN_ID in 0..232.')
@@ -226,7 +230,7 @@ def check_dds_profiles(services, mode):
         service = services[role]
         env = service['environment']
         for key, expected in (('ROS_DOMAIN_ID', domain), ('RMW_IMPLEMENTATION', 'rmw_fastrtps_cpp'),
-                              ('ZKXS_DDS_MODE', mode),
+                              ('AETHER_DDS_MODE', mode),
                               ('FASTRTPS_DEFAULT_PROFILES_FILE', f'{folder}/{relative}')):
             if env.get(key) != expected:
                 report('BLOCK', f'{role}: expected {key}={expected}')
@@ -277,10 +281,10 @@ def check_dds_shm(services, project=None):
     free = shutil.disk_usage(host_shm).free
     readonly = os.statvfs(host_shm).f_flag & os.ST_RDONLY
     mib = 1024 ** 2
-    fallback = 'Set ZKXS_DDS_MODE=udp in the deployment env and rerun deploy --check.'
-    raw_count = services['robot_core'].get('environment', {}).get('ZKXS_DDS_SHM_PARTICIPANTS', '16')
+    fallback = 'Set AETHER_DDS_MODE=udp in the deployment env and rerun deploy --check.'
+    raw_count = services['robot_core'].get('environment', {}).get('AETHER_DDS_SHM_PARTICIPANTS', '16')
     if not re.fullmatch(r'[1-9][0-9]{0,3}', str(raw_count)):
-        report('BLOCK', f'ZKXS_DDS_SHM_PARTICIPANTS must be an integer from 1 to 9999. {fallback}')
+        report('BLOCK', f'AETHER_DDS_SHM_PARTICIPANTS must be an integer from 1 to 9999. {fallback}')
         return
     # A 64 MiB transport creates a ~67 MiB file on the target. Reserve space
     # for port metadata per participant and one shared safety margin.
@@ -302,13 +306,15 @@ def check_dds_shm(services, project=None):
 
 
 def check_preview_topic(environment):
-    topic = environment.get('ZKXS_POINTCLOUD_PREVIEW_TOPIC')
+    topic = environment.get('AETHER_POINTCLOUD_PREVIEW_TOPIC')
     if topic and not re.fullmatch(r'(?:~/|/)?[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*', topic):
-        raise ValueError('Invalid ZKXS_POINTCLOUD_PREVIEW_TOPIC. Use a literal ROS topic '
+        raise ValueError('Invalid AETHER_POINTCLOUD_PREVIEW_TOPIC. Use a literal ROS topic '
                          'such as /lidar/points_filtered or unset the override.')
 
 
 def check_configuration(services, running, build_images, dds_mode, project=None):
+    if project in ('zkxs', 'zkxs-dev-robot-core', 'zkxs-dev-vision'):
+        raise ValueError('Use a new Compose project for Aether OS.')
     if dds_mode == 'mixed':
         check_dds_shm(services, project)
     else:
@@ -316,8 +322,8 @@ def check_configuration(services, running, build_images, dds_mode, project=None)
     core = services['robot_core']
     environment = core['environment']
     check_preview_topic(environment)
-    user = environment['ZKXS_DEPLOY_USER']
-    vehicle = environment['ZKXS_VEHICLE_ID']
+    user = environment['AETHER_DEPLOY_USER']
+    vehicle = environment['AETHER_VEHICLE_ID']
     if not re.fullmatch(r'[a-z_][a-z0-9_-]*', user):
         raise ValueError('Invalid deployment user.')
     if not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', vehicle) or vehicle in {'.', '..'}:
@@ -325,13 +331,15 @@ def check_configuration(services, running, build_images, dds_mode, project=None)
     account = pwd.getpwnam(user)
     if not account.pw_uid or not re.fullmatch(r'/[A-Za-z0-9_./-]+', account.pw_dir):
         raise ValueError('Deployment requires a non-root user with an absolute home path.')
-    from vehicle_identity import check_identity
+    from vehicle_identity import check_identity, check_previous_identity
+    if not Path('/etc/aether/robot-core.env').exists():
+        check_previous_identity(core, account.pw_dir)
     check_identity(core, account.pw_dir)
     report('PASS', f'Vehicle {vehicle}: no conflict with deployed identity or task journal.')
-    value = environment.get('ZKXS_NAVIGATION_MAP_FILE')
+    value = environment.get('AETHER_NAVIGATION_MAP_FILE')
     if value and not Path(value).is_absolute():
-        raise ValueError('ZKXS_NAVIGATION_MAP_FILE must be an absolute container path.')
-    port = int(environment['ZKXS_GATEWAY_PORT'])
+        raise ValueError('AETHER_NAVIGATION_MAP_FILE must be an absolute container path.')
+    port = int(environment['AETHER_GATEWAY_PORT'])
     if not 1024 <= port <= 65535:
         raise ValueError('Gateway port must be between 1024 and 65535.')
     if core.get('network_mode') != 'host':
@@ -353,12 +361,16 @@ def check_configuration(services, running, build_images, dds_mode, project=None)
         locations.append((Path(info['DockerRootDir']), 8))
     check_space(locations)
 
+    gateway_listeners(environment, port, running)
+
+
+def gateway_listeners(environment, port, running, *, startup=False):
     links = read_network()
-    interfaces = environment.get('ZKXS_GATEWAY_INTERFACES', '').strip()
+    interfaces = environment.get('AETHER_GATEWAY_INTERFACES', '').strip()
     allowed = [item.strip() for item in interfaces.split(',')] if interfaces else []
     if any(not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}', name) for name in allowed):
-        raise ValueError('ZKXS_GATEWAY_INTERFACES must contain valid interface names.')
-    setting = environment['ZKXS_GATEWAY_ADDRESSES'].strip()
+        raise ValueError('AETHER_GATEWAY_INTERFACES must contain valid interface names.')
+    setting = environment['AETHER_GATEWAY_ADDRESSES'].strip()
     detected = physical_ipv4(links, allowed if setting == 'auto' else [])
     if setting == 'auto':
         addresses = {ipaddress.ip_address('127.0.0.1'), *detected}
@@ -375,12 +387,12 @@ def check_configuration(services, running, build_images, dds_mode, project=None)
             raise ValueError('Gateway fixed addresses must be distinct specific unicast addresses.')
         assigned = {ipaddress.ip_address(item['local']) for link in links
                     for item in link.get('addr_info', ())}
-        if any(item not in assigned and not (
+        if not startup and any(item not in assigned and not (
             item.version == 4 and item.is_loopback or item == ipaddress.ip_address('::1')
         ) for item in addresses):
             raise ValueError('A fixed gateway address is not assigned to this host.')
         if allowed:
-            report('WARN', 'ZKXS_GATEWAY_INTERFACES only applies in auto mode.')
+            report('WARN', 'AETHER_GATEWAY_INTERFACES only applies in auto mode.')
     report('PASS', 'Gateway initial addresses: ' + ', '.join(sorted(map(str, addresses))))
     check_port(port, addresses, running)
 
@@ -393,6 +405,12 @@ def main():
             from compute_backend import resolve
             resolve(model['services'])
             validate(model['services'], installed=True, check_host=True)
+            if 'robot_core' in sys.argv[3:]:
+                running = command('docker', 'ps', '-q', '--filter',
+                                  'label=com.docker.compose.project=' + model['name'],
+                                  '--filter', 'label=com.docker.compose.service=robot_core').split()
+                env = model['services']['robot_core']['environment']
+                gateway_listeners(env, int(env['AETHER_GATEWAY_PORT']), running, startup=True)
             if sys.argv[2] == 'mixed':
                 check_dds_shm(model['services'], model.get('name'))
             else:

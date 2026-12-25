@@ -4,8 +4,8 @@
 build:
   executor: parallel
   parallel-workers: 4
-  base-paths: [model/vision, model/common/zkxs_nv12_frame, model/common/zkxs_device_launch, model/launch, model/control/zkxs_velocity_arbiter, docker/vision/interfaces]
-  packages-up-to: [zkxs_vehicle_selection, zkxs_nv12_frame, zkxs_vision_control]
+  base-paths: [model/vision, model/common/aether_nv12_frame, model/common/aether_device_launch, model/launch, model/control/aether_velocity_arbiter, docker/vision/interfaces]
+  packages-up-to: [aether_vehicle_selection, aether_nv12_frame, aether_vision_control]
   packages-skip: []
   symlink-install: true
   build-base: build/vision

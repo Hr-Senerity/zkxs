@@ -44,7 +44,7 @@ def passive_interface(root=Path("/sys/class/net"), inspect=None):
 def start(context):
     from ament_index_python.packages import get_package_share_path
     from launch_ros.actions import Node
-    from zkxs_device_launch import claim
+    from aether_device_launch import claim
 
     device = passive_interface()
     cfg = get_package_share_path("ranger_mini_sdk") / "config/ranger_mini_sdk.yaml"

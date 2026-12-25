@@ -8,10 +8,10 @@ import sys
 import tempfile
 import time
 
-STATE = Path('/var/lib/zkxs/deployment.json')
+STATE = Path('/var/lib/aether/deployment.json')
 ROLES = ('robot_core', 'vision')
-KEYS = ('ZKXS_VEHICLE_TYPE', 'ZKXS_LIDAR_MODEL', 'ZKXS_IMU_MODEL',
-        'ZKXS_CAMERA_MODEL', 'ZKXS_COMPUTE_MODEL')
+KEYS = ('AETHER_VEHICLE_TYPE', 'AETHER_LIDAR_MODEL', 'AETHER_IMU_MODEL',
+        'AETHER_CAMERA_MODEL', 'AETHER_COMPUTE_MODEL')
 
 
 def save(path, obj):
@@ -70,12 +70,12 @@ def snapshot(model, *, projected=False):
         if selection(service['environment']) != selected:
             raise ValueError('Hardware mismatch between roles')
         # Build context and default DDS source live under the checkout during
-        # prepare and under /opt/zkxs at runtime. Compare the actual XML bytes.
+        # prepare and under /opt/aether at runtime. Compare the actual XML bytes.
         service = dict(service)
         service.pop('build', None)
         volumes = []
         for mount in service['volumes']:
-            if mount['target'] == '/etc/zkxs/fastdds':
+            if mount['target'] == '/etc/aether/fastdds':
                 profile = Path(service['environment']['FASTRTPS_DEFAULT_PROFILES_FILE'])
                 xml = Path(mount['source']) / profile.relative_to(mount['target'])
                 mount = dict(mount, source=hashlib.sha256(xml.read_bytes()).hexdigest())
@@ -86,8 +86,8 @@ def snapshot(model, *, projected=False):
     config['devices'] = device_policy(services, projected=projected)
     rules = config['robot_core']['device_cgroup_rules']
     config['robot_core']['device_cgroup_rules'] = [r for r in rules if ':*' in r]
-    files = [root / 'docker/zkxs.env', root / 'model/common/zkxs_device_launch/config/hardware.yaml',
-             root / 'model/launch/zkxs_vehicle_selection/package.xml']
+    files = [root / 'docker/aether.env', root / 'model/common/aether_device_launch/config/hardware.yaml',
+             root / 'model/launch/aether_vehicle_selection/package.xml']
     for role in ROLES:
         files.append(root / 'docker' / role / 'colcon-defaults.yaml')
         files.extend(sorted((root / 'model/launch' / package / role / 'config').rglob('*.*')))
@@ -95,7 +95,7 @@ def snapshot(model, *, projected=False):
                        for p in files if p.is_file() and p.suffix in ('.env', '.yaml', '.xml')}
     config['project'] = model['name']
     return {'device_policy_version': 1, 'project': model['name'], 'selection': selected, 'package': package,
-            'target_id': core['environment']['ZKXS_VEHICLE_ID'], 'config_digest': digest(config)}
+            'target_id': core['environment']['AETHER_VEHICLE_ID'], 'config_digest': digest(config)}
 
 
 def refreshed_digest(model, expected):
@@ -161,9 +161,9 @@ def check_container(model, role, action, before=None):
         return
     if action == 'report':
         for volume in service['volumes']:
-            if (volume['target'] == '/etc/zkxs/fastdds' and
+            if (volume['target'] == '/etc/aether/fastdds' and
                     Path(volume['source']) == Path(__file__).resolve().parents[1] / 'config/fastdds'):
-                volume['source'] = '/opt/zkxs/config/fastdds'
+                volume['source'] = '/opt/aether/config/fastdds'
     reasons = ['missing']
     if info:
         try:
@@ -201,25 +201,25 @@ def check_container(model, role, action, before=None):
 def maintenance():
     # Run only inside the previous Core. Never issue a mutation or grant.
     import rclpy
-    from zkxs_task_executor.srv import GetTask
-    from zkxs_velocity_arbiter.msg import ArbiterStatus
+    from aether_task_executor.srv import GetTask
+    from aether_velocity_arbiter.msg import ArbiterStatus
     rclpy.init()
     node = rclpy.create_node('deployment_probe', start_parameter_services=False)
     samples = []
     topic = '/control/arbiter_status'
     node.create_subscription(ArbiterStatus, topic, lambda msg: samples.append(msg), 1)
-    get = node.create_client(GetTask, '/zkxs_task_executor/get')
+    get = node.create_client(GetTask, '/aether_task_executor/get')
     if not get.wait_for_service(timeout_sec=4):
         raise ValueError('Cannot confirm previous Task state')
     end = time.monotonic() + 1
     while time.monotonic() < end:
         rclpy.spin_once(node, timeout_sec=.05)
-    owners = sum(any(name == '/zkxs_task_executor/get' for name, _ in
+    owners = sum(any(name == '/aether_task_executor/get' for name, _ in
                      node.get_service_names_and_types_by_node(n, ns))
-                 for n, ns in node.get_node_names_and_namespaces() if n == 'zkxs_task_executor')
+                 for n, ns in node.get_node_names_and_namespaces() if n == 'aether_task_executor')
     if node.count_publishers(topic) != 1 or owners != 1:
         raise ValueError('Missing or ambiguous Task/arbiter')
-    future = get.call_async(GetTask.Request(vehicle_id=os.environ['ZKXS_VEHICLE_ID']))
+    future = get.call_async(GetTask.Request(vehicle_id=os.environ['AETHER_VEHICLE_ID']))
     rclpy.spin_until_future_complete(node, future, timeout_sec=2)
     result = future.result() if future.done() else None
     if not result or (result.task.status not in (5, 6, 7) if result.found else result.error_code != 'NOT_FOUND'):
@@ -238,21 +238,21 @@ def maintenance():
 
 
 def receipt(root, role):
-    return root / 'install' / role / '.zkxs-build.json'
+    return root / 'install' / role / '.aether-build.json'
 
 
 def attest(role, batch, package):
     from ament_index_python.packages import get_package_share_path
     from vehicle_config import source_hardware
-    root = Path('/workspace/zkxs')
+    root = Path('/workspace/aether')
     prefix = root / 'install' / role
     hw = source_hardware(root, root / 'model/launch' / package, os.environ)
-    packages = [package, 'zkxs_device_launch', 'zkxs_vehicle_selection']
+    packages = [package, 'aether_device_launch', 'aether_vehicle_selection']
     if role == 'robot_core':
         packages.extend(hw[k]['package'] for k in ('drive', 'mounts', 'lidar', 'camera'))
-        packages.extend(['zkxs_vehicle_gateway', 'zkxs_task_executor', 'zkxs_velocity_arbiter'])
+        packages.extend(['aether_vehicle_gateway', 'aether_task_executor', 'aether_velocity_arbiter'])
     else:
-        packages.append('zkxs_vision_control')
+        packages.append('aether_vision_control')
     for name in packages:
         if get_package_share_path(name) != prefix / name / 'share' / name:
             raise ValueError(f'{role}: unexpected package prefix for {name}')
@@ -271,8 +271,8 @@ def verify_receipt(model, state, role):
         raise ValueError(f'{role}: no matching build receipt')
     for item in ('setup.bash', state['package'] + '/share/' + state['package'] + '/' + role + '/' + role + '.launch.py'):
         path = root / 'install' / role / item
-        if path.is_symlink() and path.readlink().is_relative_to('/workspace/zkxs'):
-            path = root / path.readlink().relative_to('/workspace/zkxs')
+        if path.is_symlink() and path.readlink().is_relative_to('/workspace/aether'):
+            path = root / path.readlink().relative_to('/workspace/aether')
         if not path.is_file():
             raise ValueError(f'Missing installation: {path}')
 
@@ -316,8 +316,8 @@ def main(action, *args):
         # identity, USB projection or runtime directories on first install.
         for service in model['services'].values():
             service['volumes'] = [v for v in service['volumes'] if v['target'] not in
-                                  ('/dev', '/run/zkxs-camera', '/run/zkxs-nx-resources',
-                                   '/var/lib/zkxs/gateway')]
+                                  ('/dev', '/run/aether-camera', '/run/aether-nx-resources',
+                                   '/var/lib/aether/gateway')]
         print(json.dumps(model).replace('$', '$$'))
     elif action == 'refresh-vic':
         print(refreshed_digest(model, args[0]))
@@ -326,10 +326,10 @@ def main(action, *args):
     elif action == 'bootstrap':
         import pwd
         env = model['services']['robot_core']['environment']
-        user = pwd.getpwnam(env['ZKXS_DEPLOY_USER'])
-        print(f"ZKXS_CONNECT_HOST_DIR={user.pw_dir}/connect/{env['ZKXS_VEHICLE_ID']}")
-        print(f'ZKXS_CONNECT_UID={user.pw_uid}')
-        print(f'ZKXS_CONNECT_GID={user.pw_gid}')
+        user = pwd.getpwnam(env['AETHER_DEPLOY_USER'])
+        print(f"AETHER_CONNECT_HOST_DIR={user.pw_dir}/connect/{env['AETHER_VEHICLE_ID']}")
+        print(f'AETHER_CONNECT_UID={user.pw_uid}')
+        print(f'AETHER_CONNECT_GID={user.pw_gid}')
     elif action == 'begin':
         previous, batch, revision = args
         if STATE.exists():
@@ -373,7 +373,7 @@ def main(action, *args):
                 print(item['Id'] if role == 'robot_core' else 'vision')
                 break
     elif action == 'old':
-        print(model['services']['robot_core']['environment']['ZKXS_VEHICLE_ID'])
+        print(model['services']['robot_core']['environment']['AETHER_VEHICLE_ID'])
     else:
         raise ValueError('Invalid deployment action')
 

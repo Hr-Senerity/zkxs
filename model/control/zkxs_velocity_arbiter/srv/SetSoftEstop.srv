@@ -1,7 +1,0 @@
-uint64 expected_estop_generation
-bool active
-int64 continue_until_ns
----
-bool success
-string error_code
-zkxs_velocity_arbiter/ArbiterStatus status

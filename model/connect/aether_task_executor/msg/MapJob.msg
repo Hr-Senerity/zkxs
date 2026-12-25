@@ -1,0 +1,10 @@
+string job_id
+string type
+string status
+string stage
+string error_code
+string map_id
+string version
+aether_task_executor/MapBinding binding
+aether_task_executor/GoalPose pose
+string requested_mode
