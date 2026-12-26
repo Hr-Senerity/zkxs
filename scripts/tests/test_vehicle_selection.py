@@ -13,7 +13,9 @@ from unittest.mock import patch
 
 import yaml
 
-from scripts.vehicle_config import lidar_address, business_parameters, source_hardware, validate, vehicle_package
+from scripts.vehicle_config import (
+    business_parameters, camera_parameters, lidar_address, source_hardware, validate, vehicle_package,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 ROLES = ('robot_core', 'vision')
@@ -379,14 +381,16 @@ class SelectionTest(unittest.TestCase):
             render = runpy.run_path(str(kit / 'launch/track_sensor_kit.launch.py'))['render']
         frames = ['lidar_link', 'imu_link', 'camera_link']
 
-        def mounts(lidar):
-            models = dict(lidar_model=lidar, camera_model='orbbec_gemini_345lg')
+        def mounts(lidar, camera='orbbec_gemini_345lg'):
+            models = dict(lidar_model=lidar, camera_model=camera)
             robot = ET.fromstring(render(path, models, frames))
             return {j.find('child').get('link'): j.find('origin').attrib for j in robot.findall('joint')}
 
         airy = mounts('rs_airy')
         mid = mounts('livox_mid360s')
         self.assertEqual(set(airy), set(frames))
+        self.assertEqual(mounts('rs_airy', 'orbbec_gemini_336l'), airy)
+        self.assertEqual(mounts('livox_mid360s', 'orbbec_gemini_336l'), mid)
         # Change only one origin in the fixture. Do not constrain future field calibration.
         source = path.read_text()
         macro = '<xacro:macro name="lidar_livox_mid360s">'
@@ -401,6 +405,74 @@ class SelectionTest(unittest.TestCase):
             path.write_text(head + macro + tail.replace(original_xyz, invalid, 1))
             with self.assertRaises(ValueError):
                 mounts('livox_mid360s')
+
+    def test_camera_models(self):
+        path = self.track / 'robot_core/config/devices/orbbec.yaml'
+        debug = ROOT / 'model/drivers/orbbec_drive/config/orbbec.yaml'
+        config = yaml.safe_load(path.read_text())
+        models = config['camera_models']
+        self.assertEqual(source_hardware(self.root, self.track, {})['identity']['camera_model'],
+                         'orbbec_gemini_345lg')
+        for model, pid, height in [('orbbec_gemini_345lg', 0x0813, 480),
+                                   ('orbbec_gemini_336l', 0x0807, 360)]:
+            with self.subTest(model=model):
+                for svc in self.services.values():
+                    svc['environment']['AETHER_CAMERA_MODEL'] = model
+                validate(self.services)
+                hw = source_hardware(self.root, self.track, {'AETHER_CAMERA_MODEL': model})
+                camera = hw['camera']
+                self.assertEqual(hw['identity']['camera_model'], model)
+                self.assertTrue(hw['media']['aligned'] and hw['media']['hevc'] and hw['vision_mount'])
+                for selected in (path, debug):
+                    params = camera_parameters(selected, camera, model)
+                    self.assertEqual((params['expected_device_pid'], params['depth_width'],
+                                      params['depth_height']), (pid, 640, height))
+                    self.assertNotIn('camera_models', params)
+                    self.assertEqual(params['nv12_pool_slots'], 6)
+                    self.assertEqual(params['camera_link_frame_id'], 'camera_link')
+                with patch.dict(config['/camera/camera']['ros__parameters'], camera_link_frame_id='wrong_link'):
+                    path.write_text(yaml.safe_dump(config))
+                    with self.assertRaisesRegex(ValueError, 'mount override'):
+                        validate(self.services)
+                path.write_text(yaml.safe_dump(config))
+                with patch.dict(camera, expected_device_pid=0), self.assertRaisesRegex(ValueError, 'pid'):
+                    camera_parameters(path, camera, model)
+                other_height = 360 if height == 480 else 480
+                with patch.dict(models[model], depth_height=other_height):
+                    path.write_text(yaml.safe_dump(config))
+                    with self.assertRaisesRegex(ValueError, 'HW D2C'):
+                        validate(self.services)
+                with patch.dict(models, {}, clear=True):
+                    path.write_text(yaml.safe_dump(config))
+                    with self.assertRaisesRegex(ValueError, 'camera_models'):
+                        validate(self.services)
+                # The previous single-model debug file still works with its matching HW size.
+                flat = dict(config['/camera/camera']['ros__parameters'], depth_width=640, depth_height=height)
+                if model == 'orbbec_gemini_336l':
+                    with patch.dict(config['/camera/camera']['ros__parameters'], enable_nv12_pool=False):
+                        path.write_text(yaml.safe_dump(config))
+                        with self.assertRaisesRegex(ValueError, 'requires NV12 grid validation'):
+                            validate(self.services)
+                    with patch.dict(flat, enable_nv12_pool=False):
+                        path.write_text(yaml.safe_dump({'/camera/camera': {'ros__parameters': flat}}))
+                        with self.assertRaisesRegex(ValueError, 'requires NV12 grid validation'):
+                            camera_parameters(path, camera, model, require_models=False)
+                        flat['align_mode'] = 'SW'
+                        path.write_text(yaml.safe_dump({'/camera/camera': {'ros__parameters': flat}}))
+                        self.assertFalse(camera_parameters(path, camera, model, require_models=False)['enable_nv12_pool'])
+                for size in (height, other_height):
+                    flat['depth_height'] = size
+                    path.write_text(yaml.safe_dump({'/camera/camera': {'ros__parameters': flat}}))
+                    if size == height:
+                        resolved = camera_parameters(path, camera, model, require_models=False)
+                        self.assertEqual(resolved, dict(flat, expected_device_pid=pid, camera_link_frame_id='camera_link'))
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'HW D2C'):
+                            camera_parameters(path, camera, model, require_models=False)
+                path.write_text(yaml.safe_dump(config))
+        with self.assertRaisesRegex(ValueError, 'Incompatible camera'):
+            source_hardware(self.root, self.mini, dict(AETHER_VEHICLE_TYPE='ranger_mini',
+                                                       AETHER_CAMERA_MODEL='orbbec_gemini_336l'))
 
     def test_media_selection(self):
         config = self.track / 'robot_core/config'
@@ -803,7 +875,9 @@ class SelectionTest(unittest.TestCase):
         data['profiles']['track']['compatible']['compute'].append('test_nx')
         data['profiles']['ranger_mini']['compatible']['compute'].append('test_nx')
         table.write_text(yaml.safe_dump(data))
-        for selected, kind in ((self.track, 'track'), (self.mini, 'ranger_mini')):
+        for selected, kind, camera in ((self.track, 'track', 'orbbec_gemini_345lg'),
+                                       (self.track, 'track', 'orbbec_gemini_336l'),
+                                       (self.mini, 'ranger_mini', 'orbbec_gemini_345lg')):
             shutil.copyfile(self.root / 'scripts/vehicle_config.py', selected / 'vehicle_config.py')
             packages = {selected.name: selected, 'aether_vehicle_selection': root / 'launch/aether_vehicle_selection',
                         'aether_device_launch': common, 'aether_vision_control': root / 'vision/aether_vision_control'}
@@ -819,7 +893,7 @@ class SelectionTest(unittest.TestCase):
 
             with patch.dict(generate.__globals__, Node=capture, get_package_share_directory=packages.__getitem__), \
                     patch('ament_index_python.packages.get_package_share_path', side_effect=packages.__getitem__), \
-                    patch.dict(os.environ, AETHER_VEHICLE_TYPE=kind):
+                    patch.dict(os.environ, AETHER_VEHICLE_TYPE=kind, AETHER_CAMERA_MODEL=camera):
                 for platform, ids, expected in [('orin_nx', [1, 2], [1, 2]), ('test_nx', [1, 2], [2]),
                                                 ('test_nx', [1], []), ('orin_nx', [1], [1])]:
                     os.environ['AETHER_COMPUTE_MODEL'] = platform
@@ -833,7 +907,67 @@ class SelectionTest(unittest.TestCase):
     def test_track_launch(self):
         self.check_launch(self.track)
         self.check_launch(self.track, 'livox_mid360s')
+        self.check_launch(self.track, camera='orbbec_gemini_336l')
+        self.check_launch(self.track, 'livox_mid360s', camera='orbbec_gemini_336l')
         self.check_launch(self.mini)
+
+    @unittest.skipUnless(os.getenv('ROS_DISTRO') == 'jazzy', 'needs Jazzy launch_ros')
+    def test_orbbec_launch(self):
+        from types import SimpleNamespace
+        from launch import LaunchContext
+        from launch.event_handlers import OnProcessExit
+        from launch_ros.actions import Node
+        from launch_ros.utilities import evaluate_parameters, normalize_parameters
+        driver = self.root / 'model/drivers/orbbec_drive'
+        shutil.copytree(ROOT / 'model/drivers/orbbec_drive/config', driver / 'config')
+        for package in (self.track, driver):
+            shutil.copyfile(ROOT / 'scripts/vehicle_config.py', package / 'vehicle_config.py')
+        common = self.root / 'model/common/aether_device_launch'
+        packages = {'orbbec_drive': driver, 'track_launch': self.track, 'aether_device_launch': common,
+                    'aether_vehicle_selection': self.root / 'model/launch/aether_vehicle_selection'}
+        with patch.object(sys, 'path', [str(common), *sys.path]):
+            formal = runpy.run_path(str(self.track / 'robot_core/launch/devices/orbbec.launch.py'))
+            debug = runpy.run_path(str(driver / 'launch/orbbec_drive.launch.py'))
+        include = formal['generate_launch_description']
+        generate = debug['generate_launch_description']
+
+        def capture(**kwargs):
+            params.extend(evaluate_parameters(ctx, normalize_parameters(kwargs['parameters'])))
+            return Node(**kwargs)
+
+        def on_exit(**kwargs):
+            callbacks.append(kwargs['on_exit'])
+            return OnProcessExit(**kwargs)
+
+        resolve = packages.__getitem__
+        with patch.dict(include.__globals__, get_package_share_path=resolve), \
+                patch.dict(generate.__globals__, get_package_share_path=resolve, Owner=lambda _: None,
+                           Node=capture, OnProcessExit=on_exit), \
+                patch('ament_index_python.packages.get_package_share_path', side_effect=resolve), \
+                patch.dict(os.environ, AETHER_VEHICLE_TYPE='track'):
+            for model, pid, height in [('orbbec_gemini_345lg', 0x0813, 480),
+                                       ('orbbec_gemini_336l', 0x0807, 360)]:
+                os.environ['AETHER_CAMERA_MODEL'] = model
+                args = dict(include().entities[0].launch_arguments)
+                self.assertEqual(args['camera_model'], model)
+                self.assertEqual(Path(args['config']), self.track / 'robot_core/config/devices/orbbec.yaml')
+                for settings in ({}, args):
+                    params, callbacks, ctx = [], [], LaunchContext()
+                    ctx.launch_configurations.update(settings)
+                    for action in generate().entities:
+                        action.execute(ctx)  # Resolve actions, never execute the returned driver process.
+                    event = SimpleNamespace(pid=42, returncode=1)
+                    for index in range(2):
+                        callbacks[index](event, ctx)
+                    with self.assertRaisesRegex(RuntimeError, 'both retries exhausted'):
+                        callbacks[2](event, ctx)
+                    self.assertEqual(len(params), 3)
+                    for row in params:
+                        self.assertNotIn('camera_models', row)
+                        self.assertEqual(row['camera_link_frame_id'], 'camera_link')
+                        self.assertEqual(row['serial_number'], '')
+                        self.assertEqual((row['expected_device_pid'], row['depth_width'], row['depth_height']),
+                                         (pid, 640, height))
 
     def test_lidar_box_selection(self):
         for package, model, limits in [
@@ -944,7 +1078,7 @@ class SelectionTest(unittest.TestCase):
             self.assertEqual(args[-6:], [f'{k}:={v}' for k, v in selected['box'].items()])
             self.assertEqual(args[7:-6], ['enP8p1s0', '/lidar/imu_raw'] if model == 'livox_mid360s' else [])
 
-    def check_launch(self, selected, sensor='rs_airy'):
+    def check_launch(self, selected, sensor='rs_airy', camera='orbbec_gemini_345lg'):
         from launch_ros.actions import Node
         from launch import LaunchContext
         from launch_ros.utilities import evaluate_parameters, normalize_parameters
@@ -955,7 +1089,7 @@ class SelectionTest(unittest.TestCase):
             'aether_task_executor': 'model/connect/aether_task_executor',
             'aether_velocity_arbiter': 'model/control/aether_velocity_arbiter',
         }
-        identity = dict(AETHER_LIDAR_MODEL=sensor, AETHER_IMU_MODEL=sensor,
+        identity = dict(AETHER_LIDAR_MODEL=sensor, AETHER_IMU_MODEL=sensor, AETHER_CAMERA_MODEL=camera,
                         AETHER_LIDAR_HOST_INTERFACE='enP8p1s0', AETHER_GATEWAY_IDENTITY='/tmp/sample', AETHER_VEHICLE_ID='test-42',
                         AETHER_GATEWAY_NAME='Robot', AETHER_GATEWAY_PORT='8443')
         shutil.copyfile(ROOT / 'scripts/vehicle_config.py', selected / 'vehicle_config.py')
@@ -983,9 +1117,9 @@ class SelectionTest(unittest.TestCase):
             generate()  # Construct actions only. Never spawn a node.
             if selected == self.mini:
                 devices = selected / 'robot_core/launch/devices'
-                camera = runpy.run_path(str(devices / 'orbbec.launch.py'))
+                camera_launch = runpy.run_path(str(devices / 'orbbec.launch.py'))
                 with self.assertRaisesRegex(RuntimeError, 'orbbec disabled'):
-                    camera['generate_launch_description']()
+                    camera_launch['generate_launch_description']()
                 nav = runpy.run_path(str(devices.parent / 'function/navigation.launch.py'))
                 context = LaunchContext()
                 context.launch_configurations['offline_replay'] = 'false'
@@ -1004,7 +1138,7 @@ class SelectionTest(unittest.TestCase):
         self.assertIs(gateway['enable_map_bundle_transfer'], True)
         self.assertEqual({k: v for k, v in gateway.items() if k.startswith('hardware.')}, {
             'hardware.vehicle_type': 'ranger_mini' if selected == self.mini else 'track',
-            'hardware.camera_model': 'orbbec_gemini_345lg', 'hardware.compute_model': 'orin_nx',
+            'hardware.camera_model': camera, 'hardware.compute_model': 'orin_nx',
             'hardware.lidar_model': sensor, 'hardware.imu_model': sensor})
         self.assertEqual(gateway['lidar_diagnostic_id'], 'airy_lidar' if sensor == 'rs_airy' else sensor)
         self.assertEqual(gateway['battery_diagnostic_name'], 'track_sdk/serial' if is_track else 'ranger_mini_sdk/can')

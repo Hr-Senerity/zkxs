@@ -15,6 +15,7 @@
  *******************************************************************************/
 
 #include "orbbec_camera/ob_camera_node.h"
+#include "orbbec_camera/camera_profiles.hpp"
 #include "orbbec_camera/nv12_publisher.hpp"
 #include <rclcpp/expand_topic_or_service_name.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -67,39 +68,28 @@ std::string OBCameraNode::normalizeDepthFilterName(const std::string &filter_nam
 
 namespace {
 
-bool sameRaster(const OBCameraIntrinsic &d, const OBCameraIntrinsic &c) {
-  return d.width == c.width && d.height == c.height && d.fx == c.fx && d.fy == c.fy &&
-         d.cx == c.cx && d.cy == c.cy;
-}
+using nv12_d2c::sameRaster;
 
-// Gemini 345Lg: HW D2C registers the optical axes but retains a wider sampling
-// grid. Resample the actual Y16 values once, before ROS image and cloud fan-out.
-// This is the measured 720p/30 YUYV + VGA/30 depth mode, not a generic aligner.
+// Validate both streams before ROS or NV12 fan-out. A matching grid needs no copy.
 std::shared_ptr<ob::Frame> colorGridDepth(const std::shared_ptr<ob::DepthFrame> &depth,
                                           const std::shared_ptr<ob::ColorFrame> &color,
-                                          bool pixels_needed) {
-  constexpr int w = 1280, h = 720;
+                                          int pid, bool pixels_needed) {
+  constexpr int w = nv12_d2c::kWidth, h = nv12_d2c::kHeight;
   const auto dp = depth->getStreamProfile()->as<ob::VideoStreamProfile>();
   const auto cp = color->getStreamProfile()->as<ob::VideoStreamProfile>();
   const auto d = dp->getIntrinsic();
   const auto c = cp->getIntrinsic();
   const auto distortion = cp->getDistortion();
-  const auto valid = [](const OBCameraIntrinsic &k) {
-    return k.width == w && k.height == h && std::isfinite(k.fx) && std::isfinite(k.fy) &&
-           k.fx > 0 && k.fy > 0 && k.cx >= 0 && k.cx < w && k.cy >= 0 && k.cy < h;
-  };
-  const bool same = sameRaster(d, c);
+  const auto action = nv12_d2c::gridAction(pid, d, c, depth->getValueScale(),
+                                          dp->getDistortion().model, distortion.model);
   if (depth->getFormat() != OB_FORMAT_Y16 || color->getFormat() != OB_FORMAT_YUYV ||
       depth->getWidth() != w || depth->getHeight() != h || depth->getDataSize() != w * h * 2 ||
-      depth->getValueScale() != 1.0f || !valid(d) || !valid(c) ||
-      (!same && (std::abs(d.fx / c.fx - 0.8f) > 0.01f || std::abs(d.fy / c.fy - 0.8f) > 0.01f ||
-      std::abs(d.cx - c.cx) > w * 0.01f || std::abs(d.cy - c.cy) > h * 0.01f)) ||
-      distortion.model == OB_DISTORTION_KANNALA_BRANDT4 ||
-      dp->getDistortion().model == OB_DISTORTION_KANNALA_BRANDT4) {
-    throw std::runtime_error("Unverified Gemini 345Lg HW D2C calibration or depth format");
+      color->getWidth() != w || color->getHeight() != h || color->getDataSize() != w * h * 2 ||
+      dp->getFps() != 30 || cp->getFps() != 30 || action == nv12_d2c::GridAction::Reject) {
+    throw std::runtime_error("Unverified HW D2C calibration, unit or frame format");
   }
 
-  if (same || !pixels_needed) return depth;
+  if (action == nv12_d2c::GridAction::Direct || !pixels_needed) return depth;
 
   struct Grid {
     std::array<float, 8> key{};
@@ -4070,6 +4060,18 @@ bool OBCameraNode::validateStreamProfileRequest(
         message = "Disable the NV12 pool before switching away from YUYV";
         return false;
       }
+      // Reject unsupported live profile changes before stopping a working pipeline.
+      if (enable_nv12_pool_ && depth_registration_ &&
+          (*stream_index == COLOR || *stream_index == DEPTH)) {
+        const auto w = selected_profile->getWidth(), h = selected_profile->getHeight();
+        const auto fps = selected_profile->getFps();
+        const auto fmt = selected_profile->getFormat();
+        if (*stream_index == COLOR ? !nv12_d2c::colorProfile(w, h, fps, fmt)
+                                   : !nv12_d2c::depthProfile(pid_, w, h, fps, fmt)) {
+          message = "Unsupported NV12 HW D2C profile for this camera";
+          return false;
+        }
+      }
       has_changes = has_changes ||
                     static_cast<int>(selected_profile->getWidth()) != width_[*stream_index] ||
                     static_cast<int>(selected_profile->getHeight()) != height_[*stream_index] ||
@@ -4470,6 +4472,13 @@ void OBCameraNode::startStreams() {
     }
     nv12_hw_ready_.store(false);
     if (depth_registration_) {
+      if (!nv12_d2c::colorProfile(width_[COLOR], height_[COLOR], fps_[COLOR], format_[COLOR]) ||
+          !nv12_d2c::depthProfile(pid_, width_[DEPTH], height_[DEPTH], fps_[DEPTH], format_[DEPTH])) {
+        const char *reason = "NV12 HW D2C requires 720p30 YUYV and Y16 at "
+                             "640x480@30 (345Lg) or 640x360@30 (336L)";
+        RCLCPP_ERROR(logger_, "%s", reason);
+        throw StreamConfigurationError(reason);
+      }
       auto profiles = pipeline_->getD2CDepthProfileList(stream_profile_.at(COLOR), ALIGN_D2C_HW_MODE);
       if (!profiles || !profiles->getVideoStreamProfile(
                            width_[DEPTH], height_[DEPTH], format_[DEPTH], fps_[DEPTH])) {
@@ -4898,7 +4907,11 @@ void OBCameraNode::getParameters() {
   validate_queue_capacity("left_color_frame_queue_max_frames", left_color_frame_queue_max_frames_);
   validate_queue_capacity("right_color_frame_queue_max_frames",
                           right_color_frame_queue_max_frames_);
-  camera_link_frame_id_ = camera_name_ + "_link";
+  // Sensor Kit owns the mounting frame. Keep the camera ID and optical frames independent.
+  rcl_interfaces::msg::ParameterDescriptor mount_descriptor;
+  mount_descriptor.read_only = true;
+  setAndGetNodeParameter(camera_link_frame_id_, "camera_link_frame_id", camera_name_ + "_link",
+                         mount_descriptor);
   for (auto stream_index : IMAGE_STREAMS) {
     std::string param_name = stream_name_[stream_index] + "_width";
     setAndGetNodeParameter(width_[stream_index], param_name, 0);
@@ -6951,10 +6964,11 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
   if (enable_nv12_pool_ && enable_stream_[COLOR] && !nv12_hw_ready_.load()) {
     return;
   }
-  if (frame_set->getFrame(OB_FRAME_COLOR)) {
+  const bool nv12_d2c = enable_nv12_pool_ && depth_registration_;
+  if (!nv12_d2c && frame_set->getFrame(OB_FRAME_COLOR)) {
     p1_color_frame_us_.store(getSteadyNowUs());
   }
-  if (frame_set->getFrame(OB_FRAME_DEPTH)) {
+  if (!nv12_d2c && frame_set->getFrame(OB_FRAME_DEPTH)) {
     p1_depth_frame_us_.store(getSteadyNowUs());
   }
   if (timestamp_csv_logger_ && timestamp_csv_logger_->imageEnabled()) {
@@ -7110,7 +7124,6 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
     }
 
     // Refresh frame from current frameset before logging to reflect post-filter/alignment output.
-    const bool nv12_d2c = enable_nv12_pool_ && depth_registration_;
     if (nv12_d2c) {
       const auto c = frame_set->colorFrame();
       const auto d = frame_set->depthFrame();
@@ -7119,8 +7132,7 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
                                       "Discarding incomplete or incorrectly scaled HW D2C frameset");
         return;
       }
-      if (pid_ != GEMINI_345LG_PID || width_[DEPTH] != 640 || height_[DEPTH] != 480 ||
-          fps_[DEPTH] != 30 || fps_[COLOR] != 30 || align_mode_ != "HW" || align_filter_ ||
+      if (align_mode_ != "HW" || align_filter_ ||
           !color_info_url_.empty() || enable_undistortion_[COLOR] || enable_undistortion_[DEPTH] ||
           flip_stream_[COLOR] || flip_stream_[DEPTH] || mirror_stream_[COLOR] ||
           mirror_stream_[DEPTH] || rotation_stream_[COLOR] > 0 || rotation_stream_[DEPTH] > 0) {
@@ -7133,13 +7145,16 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
                                   depth_cloud_pub_->get_subscription_count()) ||
           (enable_colored_point_cloud_ && depth_registration_cloud_pub_ &&
            depth_registration_cloud_pub_->get_subscription_count());
-      const auto projected = colorGridDepth(d, c, pixels_needed);
+      const auto projected = colorGridDepth(d, c, pid_, pixels_needed);
       if (projected.get() != d.get()) {
         RCLCPP_INFO_STREAM_ONCE(logger_, "HW D2C nearest-neighbor resampling to color grid, fx="
             << d->getStreamProfile()->as<ob::VideoStreamProfile>()->getIntrinsic().fx << " -> "
             << c->getStreamProfile()->as<ob::VideoStreamProfile>()->getIntrinsic().fx);
         frame_set->pushFrame(projected);
       }
+      const auto now = getSteadyNowUs();
+      p1_color_frame_us_.store(now);
+      p1_depth_frame_us_.store(now);
     }
     for (const auto &stream_index : IMAGE_STREAMS) {
       if (!enable_stream_[stream_index]) {

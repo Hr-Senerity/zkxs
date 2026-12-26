@@ -39,6 +39,8 @@
 {"hardware":{"vehicle_type":"track","lidar_model":"rs_airy","imu_model":"rs_airy","camera_model":"orbbec_gemini_345lg","compute_model":"orin_nx"}}
 ```
 
+Track 换装 Gemini 336L 时，示例中的 `hardware.camera_model` 为 `orbbec_gemini_336l`。该值不证明相机已上线。设备 PID 和对齐网格由[采集驱动](../../drivers/orbbec_drive/README.md)核验，媒体协议和坐标系不随选型变化。
+
 车型启动入口传入同名的 `hardware.*` 只读 ROS 参数。独立启动时五项均空则省略整个对象，部分缺失或标识格式错误会拒绝启动。网关不推测型号，也不提供修改入口。选型在本进程内不变，WSS 事件按原游标增量更新，无需逐条携带选型。网关重启后旧游标触发 `resync_required`，客户端重新读取完整快照并替换旧状态，包括新快照省略选型的情况。
 
 选型不证明设备在线或可用。运动模式仍查 `capabilities.chassis_type` 和 `capabilities.control_modes`，视觉查 `capabilities.vision_control` 与 `vision.available_vision_ids`，媒体查 `capabilities.media_profiles`。原有身份、权限及租约约束不变。

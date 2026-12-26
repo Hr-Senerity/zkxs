@@ -15,6 +15,7 @@
  *******************************************************************************/
 
 #include "orbbec_camera/ob_camera_node_driver.h"
+#include "orbbec_camera/camera_profiles.hpp"
 #include "orbbec_camera/utils.h"
 #include <fcntl.h>
 #include <semaphore.h>
@@ -320,6 +321,14 @@ void OBCameraNodeDriver::init() {
   // device instead of enumerating real hardware. Must be checked before the
   // ob::Context / device discovery machinery is set up below.
   device_type_ = declare_parameter<std::string>("device_type", "camera");
+  rcl_interfaces::msg::ParameterDescriptor pid_descriptor;
+  pid_descriptor.read_only = true;
+  pid_descriptor.description = "Required device product ID (0 leaves vendor selection unchanged)";
+  const auto expected_pid = declare_parameter<int64_t>("expected_device_pid", 0, pid_descriptor);
+  if (expected_pid < 0 || expected_pid > 0xffff) {
+    throw std::invalid_argument("expected_device_pid must be in [0, 65535]");
+  }
+  expected_device_pid_ = static_cast<int>(expected_pid);
   bag_filename_ = declare_parameter<std::string>("bag_filename", "");
   bag_loop_ = declare_parameter<bool>("bag_loop", false);
   if (!bag_filename_.empty()) {
@@ -959,6 +968,17 @@ void OBCameraNodeDriver::rebootDeviceCallback(
 std::shared_ptr<ob::Device> OBCameraNodeDriver::selectDevice(
     const std::shared_ptr<ob::DeviceList> &list) {
   std::shared_ptr<ob::Device> device = nullptr;
+  // A prior connection can pin the serial number. Report a wrong replacement
+  // even when that serial filter would prevent opening its handle.
+  if (expected_device_pid_ && list->getCount() == 1) {
+    const auto actual = list->getPid(0);
+    if (!matchesDevicePid(expected_device_pid_, actual)) {
+      RCLCPP_ERROR_THROTTLE(logger_, *get_clock(), 5000,
+                            "Device PID mismatch: expected 0x%04X, detected 0x%04X",
+                            static_cast<unsigned>(expected_device_pid_), static_cast<unsigned>(actual));
+      return nullptr;
+    }
+  }
   if (!net_device_ip_.empty() && net_device_port_ != 0) {
     RCLCPP_INFO_STREAM_THROTTLE(logger_, *get_clock(), 5000,
                                 "Connecting to device with net ip: " << net_device_ip_);
@@ -1161,9 +1181,18 @@ void OBCameraNodeDriver::initializeBagPlayback() {
 }
 
 void OBCameraNodeDriver::initializeDevice(const std::shared_ptr<ob::Device> &device) {
+  // Check the actual opened handle on both initial connection and hotplug.
+  CHECK_NOTNULL(device.get());
+  const auto info = device->getDeviceInfo();
+  CHECK_NOTNULL(info.get());
+  const auto actual = info->getPid();
+  if (!matchesDevicePid(expected_device_pid_, actual)) {
+    RCLCPP_ERROR_THROTTLE(logger_, *get_clock(), 5000,
+                          "Device PID mismatch: expected 0x%04X, opened 0x%04X",
+                          static_cast<unsigned>(expected_device_pid_), static_cast<unsigned>(actual));
+    throw StreamConfigurationError("Device PID mismatch");
+  }
   device_ = device;
-  CHECK_NOTNULL(device_);
-  CHECK_NOTNULL(device_.get());
   if (ob_camera_node_) {
     ob_camera_node_.reset();
   } else if (ob_lidar_node_) {
@@ -1172,7 +1201,7 @@ void OBCameraNodeDriver::initializeDevice(const std::shared_ptr<ob::Device> &dev
   int retry_count = 0;
   constexpr int max_retries = 3;
   bool initialized = false;
-  device_info_ = device_->getDeviceInfo();
+  device_info_ = info;
   RCLCPP_DEBUG_STREAM(logger_, "Try to connect device via " << device_info_->connectionType());
 
   while (retry_count < max_retries && !initialized) {

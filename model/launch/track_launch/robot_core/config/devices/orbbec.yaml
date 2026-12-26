@@ -1,8 +1,12 @@
 # Orbbec RGB-D | OrbbecSDK_ROS2 ffba347
 # track_launch 使用车型 config/devices/orbbec.yaml，orbbec_drive 独立启动默认用驱动 config/orbbec.yaml。
 # config 指向单份完整文件，两份配置互不叠加。启动时读取，修改后重启相机节点。
-# 未注释项会传给驱动。注释项为可选示例，省略时由驱动或设备决定，显式设置可能改写设备属性。
+# 由 launch 根据 camera_model 选择一组采集尺寸，合入公共参数。PID 由 hardware.yaml 提供。
 # 请按固件能力逐项启用。空串和 -1 等值有各自的含义，勿整段取消注释。
+camera_models:
+  orbbec_gemini_345lg: {depth_width: 640, depth_height: 480}
+  orbbec_gemini_336l: {depth_width: 640, depth_height: 360}
+
 /camera/camera:
   ros__parameters:
     # 01 设备选择。序列号和 USB 端口保持字符串，空值不指定设备。
@@ -31,10 +35,8 @@
     color_frame_queue_max_frames: 1
     # color_mjpeg_quality: -1
 
-    # 03 深度采集与对齐。这里的尺寸是采集档位，对齐后的图像可能与彩色等大。
+    # 03 深度采集与对齐。采集尺寸见 camera_models，对齐后的图像可能与彩色等大。
     enable_depth: true
-    depth_width: 640
-    depth_height: 480
     depth_fps: 30
     depth_format: "Y16"
     depth_registration: true

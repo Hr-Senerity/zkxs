@@ -109,6 +109,7 @@ class OBCameraNodeDriver : public rclcpp::Node {
   std::atomic_bool device_connected_{false};
   std::atomic_bool device_connecting_{false};
   std::atomic_bool stream_configuration_error_{false};
+  int expected_device_pid_ = 0;
   std::string serial_number_;
   std::string device_unique_id_;
   std::string usb_port_;

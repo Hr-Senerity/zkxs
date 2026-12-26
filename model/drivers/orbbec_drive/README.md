@@ -1,6 +1,22 @@
 # Orbbec RGB-D 采集与回退
 
-独立启动 `ros2 launch orbbec_drive orbbec_drive.launch.py` 使用[驱动配置](config/orbbec.yaml)，车型启动 `ros2 launch track_launch orbbec.launch.py` 使用[车型配置](../../launch/track_launch/robot_core/config/devices/orbbec.yaml)。每次启动只读一份完整配置。默认彩色为 YUYV 1280×720、30 Hz，深度采集为 Y16 640×480、30 Hz，硬件对齐后由驱动按实读内参把深度映射到彩色网格。VIC 为按需读取的 NV12 共享池供帧。
+## Track 换装与启动
+
+在 [docker/aether.env](../../../docker/aether.env) 选择 `AETHER_CAMERA_MODEL`，Core 和 Vision 使用同一值。默认 Track 相机为手动，MINI 禁用相机。更换型号后完整部署，核对序列号和 USB 端口限制，确认没有其他实例占用相机。两种型号都使用 YUYV 1280×720 彩色、Y16 深度，均为 30 Hz，硬件 D2C 目标为彩色网格。VIC 按需供给 NV12 共享池。
+
+| Track 选型 | USB PID | 原始深度 | HW D2C 后的处理 |
+|---|---|---|---|
+| `orbbec_gemini_345lg`（默认） | `0x0813` | 640×480 | 同格直通，已核准的宽视场偏差按两套内参最近邻重采样一次 |
+| `orbbec_gemini_336l` | `0x0807` | 640×360 | 仅同格直通，禁止套用 345Lg 的修正 |
+
+336L 硬件对齐需要启用 NV12 池，以便驱动在发布前校验实际网格。关闭共享池时不可继续使用 HW 对齐。若更换了同型号但不同序列号的相机，请核对配置并重新启动相机进程。
+
+两种入口都从硬件表读取 `frame`，作为只读参数 `camera_link_frame_id` 传给相机。该帧与 Sensor Kit 的安装帧一致，不能在采集 YAML 中覆盖。无需通过修改 `camera_name` 改变设备 ID 或光学帧。
+
+- **整车入口**　`ros2 launch track_launch orbbec.launch.py` 传入已解析的型号和[车型配置](../../launch/track_launch/robot_core/config/devices/orbbec.yaml)。
+- **独立调试**　`ros2 launch orbbec_drive orbbec_drive.launch.py camera_model:=orbbec_gemini_336l` 使用[驱动配置](config/orbbec.yaml)。省略型号参数时，先读环境选型，再取车型默认值。独立入口不更改整车选型。
+- **配置解析**　每次只读上述其中一份文件。[解析器](../../../scripts/vehicle_config.py)将 `camera_models` 对应的深度宽高与 `/camera/camera.ros__parameters` 合并，`expected_device_pid` 由[硬件表](../../common/aether_device_launch/config/hardware.yaml)提供。不要在公共段重复填宽高或 PID。预检和启动解析按 `hw_d2c_depth` 核对所选型号的硬件对齐采集尺寸。独立调试也可传单型号平铺文件，同样检查尺寸。实物 PID 不符时不使用该设备。
+- **对齐核查**　[网格判据](../OrbbecSDK_ROS2/orbbec_camera/include/orbbec_camera/camera_profiles.hpp)要求有效标定、毫米深度单位和 1280×720 输出。同格要求彩深宽高、`fx/fy/cx/cy` 一致。无法确认时拒绝该网格，不能仅改 CameraInfo 或用 Vision 二次缩放补救。共用安装位不代表两机内参通用。实测仍需检查中心、边缘及不同距离处的深度。
 
 ## 公共彩色参数服务
 
