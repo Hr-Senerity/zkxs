@@ -82,6 +82,11 @@ rclcpp::ParameterValue Parameters::setParam(
     return initial_value;
   }
 
+  // Read-only parameters belong to the ROS node across device reconnects.
+  // rclcpp rejects both writes and undeclaration, so omit them from teardown.
+  if (descriptor.read_only && !func) {
+    return result_value;
+  }
   if (func) {
     param_functions_[param_name].push_back(func);
   } else {

@@ -18,7 +18,9 @@ Vision 在 Jetson Orin NX 上运行 ROS 2 Jazzy。Core 持有相机和底盘，V
 | `AETHER_CAMERA_MODEL` | `orbbec_gemini_345lg` | Gemini 345Lg 驱动、彩色与深度配置 |
 | `AETHER_COMPUTE_MODEL` | `orin_nx` | Jetson R36 后端、输入格式、HEVC 与平台视觉许可 |
 
-上表为 Track 示例。部署前须将 `AETHER_LIDAR_HOST_INTERFACE` 填为现场雷达专口，Airy 与 MID-360S 均要求填写。新设备示例车号 `aether-001` 不能覆盖既有车辆身份。[MINI](../../model/launch/ranger_mini_launch/README.md) 两端均选 `ranger_mini`，仅支持 Airy 及其 IMU 与 Orin NX。相机型号保留为配置标识，启动策略为 disabled，因为没有相机安装外参，车型许可为 `[1, 2]`，运行时可用功能为空，不启用识别或深度订阅。旧 Track 配置缺少新增的四个型号字段时沿用上表默认值。显式空值、未知型号和不兼容组合会被拒绝。车型由[车型注册表](../../model/launch/aether_vehicle_selection/package.xml)解析，适配和兼容性由[公共硬件表](../../model/common/aether_device_launch/config/hardware.yaml)及[选型校验](../../scripts/vehicle_config.py)确定。部署字段不授予控制权，Aether Pilot 按网关实际能力显示功能。
+上表为 Track 默认示例。Track 换用 Gemini 336L 时，两容器统一选择 `AETHER_CAMERA_MODEL=orbbec_gemini_336l`。深度采集分辨率随型号改变，Vision 继续消费已与彩色同格的深度和对应 CameraInfo，不再缩放或套用 345Lg 的修正。见[采集档位与检查](../../model/drivers/orbbec_drive/README.md)。
+
+部署前须将 `AETHER_LIDAR_HOST_INTERFACE` 填为现场雷达专口，Airy 与 MID-360S 均要求填写。新设备示例车号 `aether-001` 不能覆盖既有车辆身份。[MINI](../../model/launch/ranger_mini_launch/README.md) 两端均选 `ranger_mini`，仅支持 Airy 及其 IMU 与 Orin NX。相机型号保留为配置标识，启动策略为 disabled，因为没有相机安装外参，车型许可为 `[1, 2]`，运行时可用功能为空，不启用识别或深度订阅。旧 Track 配置缺少新增的四个型号字段时沿用上表默认值。显式空值、未知型号和不兼容组合会被拒绝。车型由[车型注册表](../../model/launch/aether_vehicle_selection/package.xml)解析，适配和兼容性由[公共硬件表](../../model/common/aether_device_launch/config/hardware.yaml)及[选型校验](../../scripts/vehicle_config.py)确定。部署字段不授予控制权，Aether Pilot 按网关实际能力显示功能。
 
 ```bash
 sudo bash scripts/deploy.sh --check
@@ -85,7 +87,7 @@ sudo docker exec aether-vision-1 bash -c '
 
 **F31 持帧排查**　先查 Core 相机日志。出现 `NV12 pool degraded` 时记录 `quarantined`、`total`、`remaining`，出现 `NV12 pool exhausted` 时本代已无可用槽。提前归还缩短了持槽时间，归还前异常断开、同步失败或其他读者持槽超时仍可损失容量。单池不会自动回收隔离槽，停用再启视觉功能仅重置输入锁定，无法修复池耗尽。现场仍需联验识别与预览并发、异常退出和持帧开销。
 
-深度取 `/camera/depth/image_raw`，内参取 `/camera/color/camera_info`。同格深度要求 Y16、与彩色同帧率、配准、帧同步、深度尺度、`COLOR` 目标和 `full_frame`。默认 HW 对齐由驱动完成网格校正，Vision 不再缩放。回退到 MJPG 采集时同时关闭 `enable_nv12_pool`，对齐改为 `SW`，保留同步和配准。
+深度取 `/camera/depth/image_raw`，内参取 `/camera/color/camera_info`。同格深度要求 Y16、与彩色同帧率、配准、帧同步、深度尺度、`COLOR` 目标和 `full_frame`。默认 HW 对齐后，336L 须同格直通，345Lg 的已验证偏差由驱动校正，Vision 不再缩放。345Lg 回退到 MJPG 采集时同时关闭 `enable_nv12_pool`，对齐改为 `SW`，保留同步和配准。
 
 [Gateway 预览](../../model/connect/aether_vehicle_gateway/include/aether_vehicle_gateway/media_profiles.hpp)受[媒体总开关](../../model/launch/track_launch/robot_core/config/function/business.yaml)控制。`rgb_hevc` 与 `recognition_hevc` 需要彩色、NV12 和 HEVC 支持。识别预览复用视频并匹配同帧结果，打开预览不启动运动。[Gateway](../../model/connect/aether_vehicle_gateway/src/api.cpp) 仅在功能 RUNNING 且 `input_error_code` 为空时给识别档匹配结果。输入锁定时清除叠加，若仍有视频可供诊断，画面可能继续更新。关池后两个视频档位均停用。深度 `depth_low` 和点云 `cloud_low` 分别取决于相机深度与雷达能力，按网关实际档位订阅。
 

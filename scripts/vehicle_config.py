@@ -165,6 +165,14 @@ def check_mounts(urdf, hw):
             if elements.index(macros[0]) > elements.index(source):
                 raise ValueError(f'{urdf}: define {name} before its joint')
             source = macros[0]
+            # A camera sharing an existing mounting plate can alias one literal origin.
+            if role == 'camera' and len(source) == 1 and source[0].tag.startswith(xacro + 'camera_'):
+                target = source[0].tag.removeprefix(xacro)
+                matches = [m for m in model.findall(xacro + 'macro') if m.get('name') == target]
+                if (len(matches) != 1 or source[0].attrib or len(source[0]) or len(matches[0]) != 1
+                        or elements.index(matches[0]) >= elements.index(source)):
+                    raise ValueError(f'{urdf}: invalid shared camera mount {target}')
+                source = matches[0]
         elif calls:
             raise ValueError(f'{urdf}: unexpected Xacro call for {frame}')
         origins = source.findall('origin')
@@ -259,9 +267,48 @@ def check_sources(config, lidar, imu, model, adapter_path=None):
     return selected_box(points, model)
 
 
-def camera_profile(config, camera, compute, enabled):
+def camera_parameters(path, camera, model, *, require_models=True):
+    """Resolve a single camera parameter set for preflight and both launch paths."""
+    pid = camera.get('expected_device_pid')
+    if type(pid) is not int or not 0 < pid <= 0xffff:
+        raise ValueError(f'{model}: invalid expected_device_pid')
+    data = mapping(path)
+    node = camera['node']
+    params = data[node]['ros__parameters']
+    if not isinstance(params, dict) or {'expected_device_pid', 'camera_models', 'camera_link_frame_id'}.intersection(params):
+        raise ValueError(f'{path}: invalid common camera parameters or hardware PID/mount override')
+    mount = camera.get('frame')
+    if not isinstance(mount, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', mount):
+        raise ValueError(f'{model}: invalid camera mount')
+    keys = ('depth_width', 'depth_height')
+    if require_models or 'camera_models' in data:
+        models = data.get('camera_models')
+        if (set(data) != {node, 'camera_models'} or not isinstance(models, dict)
+                or model not in models or set(keys).intersection(params)):
+            raise ValueError(f'{path}: expected camera_models.{model} with no common depth dimensions')
+        dimensions = models[model]
+        if (not isinstance(dimensions, dict) or set(dimensions) != set(keys)
+                or any(type(n) is not int or not 0 < n <= 65535 for n in dimensions.values())):
+            raise ValueError(f'{path}: invalid depth dimensions for camera_models.{model}')
+        params.update(dimensions)
+    # Also check a standalone, single-model parameter file before opening USB.
+    if params.get('depth_registration') and (params.get('align_mode') == 'HW' or params.get('enable_nv12_pool')):
+        needs_pool = camera.get('hw_d2c_requires_nv12', False)
+        if type(needs_pool) is not bool:
+            raise ValueError(f'{model}: expected boolean hw_d2c_requires_nv12')
+        if needs_pool and params.get('enable_nv12_pool') is not True:
+            raise ValueError(f'{path}: {model} HW D2C requires NV12 grid validation; use SW alignment without the pool')
+        expected = camera.get('hw_d2c_depth')
+        size = [params.get(k) for k in keys]
+        if (not isinstance(expected, list) or size != expected
+                or any(type(n) is not int or not 0 < n <= 65535 for n in size + expected)):
+            raise ValueError(f'{path}: {model} HW D2C requires depth dimensions {expected}, got {size}')
+    return dict(params, expected_device_pid=pid, camera_link_frame_id=mount)
+
+
+def camera_profile(config, camera, compute, enabled, model, require_models):
     path = config / 'devices' / camera['config']
-    opts = mapping(path)[camera['node']]['ros__parameters']
+    opts = camera_parameters(path, camera, model, require_models=require_models)
     for key in ('enable_color', 'enable_depth', 'depth_registration', 'enable_frame_sync', 'enable_nv12_pool'):
         if type(opts.get(key, False)) is not bool:
             raise ValueError(f'{path}: expected boolean {key}')
@@ -297,8 +344,8 @@ def camera_profile(config, camera, compute, enabled):
                     or opts['align_mode'] not in (('SW',) if fmt == 'MJPG' else ('HW', 'SW'))):
         raise ValueError(f'{path}: require synchronized COLOR-aligned Y16; MJPG requires SW alignment')
     camera_tf = opts.get('publish_tf', True)
-    if type(camera_tf) is not bool or opts.get('camera_name', 'camera') + '_link' != camera['frame']:
-        raise ValueError(f'{path}: invalid camera transform or camera mount')
+    if type(camera_tf) is not bool:
+        raise ValueError(f'{path}: expected boolean publish_tf')
     return dict(camera_tf=camera_tf, socket=socket, pool_enabled=enabled and pool,
                 inputs=sorted(inputs), default='nv12' if pool else 'raw',
                 color=color, depth=depth, aligned=aligned, hevc=color and pool and compute['hevc'])
@@ -473,7 +520,9 @@ def resolve_hardware(package, env, table_path, registry):
         if hw['host_interface'] and not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}', hw['host_interface']):
             raise ValueError('Invalid LiDAR host interface')
         hw['cloud'] = devices['lidar']['startup'] != 'disabled'
-        hw['media'] = camera_profile(config, hw['camera'], hw['compute'], devices['orbbec']['startup'] != 'disabled')
+        hw['media'] = camera_profile(config, hw['camera'], hw['compute'],
+                                     devices['orbbec']['startup'] != 'disabled', ids['camera_model'],
+                                     len(profile['compatible']['camera']) > 1)
         if hw['mounts'].get('camera_mount') is False and devices['orbbec']['startup'] != 'disabled':
             raise ValueError('Camera must remain disabled until the mount is calibrated')
         hw['vision_mount'] = hw['mounts'].get('camera_mount', True) and devices['sensor_kit']['startup'] != 'disabled' and hw['media']['camera_tf']
