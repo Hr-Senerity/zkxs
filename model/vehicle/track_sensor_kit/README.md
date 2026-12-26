@@ -15,6 +15,11 @@
 | `rs_airy` | `lidar_rs_airy` | `rpy="0 0 3.14159265359"`，雷达 +X 朝车尾 |
 | `livox_mid360s` | `lidar_livox_mid360s` | `rpy="0 0 0"`，雷达 +X 朝车头 |
 | `orbbec_gemini_345lg` | `camera_orbbec_gemini_345lg` | 相机独立连接 `base_link` |
+| `orbbec_gemini_336l` | `camera_orbbec_gemini_336l` | 复用 345Lg 安装位 |
+
+两款相机只展开所选型号的一个宏。[Xacro](urdf/track_sensor_kit.urdf.xacro) 中 `base_link → camera_link` 平移为 `(0.009, 0, 0.15)` m，旋转为零。共用的是安装位置，光学帧与内参仍由各自设备提供。换装后须复核实际支架与相机坐标。
+
+相机启动时将硬件表中的 `frame` 传给驱动的 `camera_link_frame_id`，使驱动从 `camera_link` 继续发布内部变换。默认设备 ID 仍为 `orbbec_camera`。彩色和对齐深度使用 `orbbec_camera_color_optical_frame`，应能在图像时间戳查询该帧到 `base_link` 的完整变换。
 
 两款雷达的平移参考值均为 `xyz="-0.005 0 0.330"`。MID-360S 按正装配置零旋转，安装位置和朝向待实车复核。换装及回切时检查 `base_link → lidar_link` 的静态 TF、点云方向、雷达坐标系中的车身 Box 和定位结果。标定时只改对应型号的宏。设备 YAML 不保存安装外参。
 

@@ -175,9 +175,17 @@ Track uses `aether_mppi_planner::TrackMppi` for `FollowPath`. Check its critics 
 ## Orbbec camera
 
 Set `devices.orbbec.startup` to `auto` for automatic startup or `manual` for individual testing.
-The default YUYV profile uses the Jetson NV12 pool. Keep depth registered to
-the color grid. The driver resamples once. Consumers use the aligned pixels
-directly. For [MJPG fallback](../../drivers/orbbec_drive/README.md), turn off
+Set `AETHER_CAMERA_MODEL=orbbec_gemini_336l` for Gemini 336L or retain
+`orbbec_gemini_345lg` for the default 345Lg. The [vehicle entry](robot_core/launch/devices/orbbec.launch.py)
+passes the selected model and [one configuration](robot_core/config/devices/orbbec.yaml)
+to the driver. Run `ros2 launch track_launch orbbec.launch.py` inside Core
+when the device is manual and no other instance owns it.
+
+Both profiles use YUYV 1280×720 at 30 Hz and the Jetson NV12 pool. Y16 depth
+at 30 Hz starts at 640×360 for 336L or 640×480 for 345Lg. Hardware D2C targets
+the color grid. 336L requires a matching grid. Only the verified 345Lg grid
+mismatch permits a corrective resample. Consumers use the resulting pixels
+directly. For the 345Lg [MJPG fallback](../../drivers/orbbec_drive/README.md), turn off
 the pool, use SW alignment with COLOR, full_frame and frame sync, and
 redeploy both roles. Vision then defaults to raw. HEVC previews are unavailable.
 The depth and LiDAR profiles have independent availability under the media

@@ -8,10 +8,12 @@ from aether_device_launch import enabled, hardware
 def generate_launch_description():
     config = get_package_share_path('track_launch') / 'robot_core/config'
     enabled(config / 'startup.yaml', 'orbbec')
-    selected = hardware(config.parents[1])['camera']
+    hw = hardware(config.parents[1])
+    selected = hw['camera']
     driver = get_package_share_path(selected['package']) / 'launch' / selected['launch']
     return LaunchDescription([
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(driver)),
-            launch_arguments={'config': str(config / 'devices' / selected['config'])}.items()),
+            launch_arguments={'config': str(config / 'devices' / selected['config']),
+                              'camera_model': hw['identity']['camera_model']}.items()),
     ])

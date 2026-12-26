@@ -17,7 +17,7 @@ profiles:
       battery_diagnostic_name: track_sdk/serial
       battery_hardware_id: STM32
     mounts: {package: track_sensor_kit, launch: track_sensor_kit.launch.py, urdf: track_sensor_kit.urdf.xacro}
-    compatible: {lidar: [rs_airy, livox_mid360s], imu: [rs_airy, livox_mid360s], camera: [orbbec_gemini_345lg], compute: [orin_nx]}
+    compatible: {lidar: [rs_airy, livox_mid360s], imu: [rs_airy, livox_mid360s], camera: [orbbec_gemini_345lg, orbbec_gemini_336l], compute: [orin_nx]}
   ranger_mini:
     defaults: {lidar: rs_airy, imu: rs_airy, camera: orbbec_gemini_345lg, compute: orin_nx}
     drive:
@@ -65,6 +65,20 @@ imu:
     rotation_xyzw: [0.0, 0.0, 0.0, 1.0]
 camera:
   orbbec_gemini_345lg:
+    expected_device_pid: 0x0813
+    hw_d2c_depth: [640, 480]
+    package: orbbec_drive
+    launch: orbbec_drive.launch.py
+    config: orbbec.yaml
+    node: /camera/camera
+    frame: camera_link
+    formats: [YUYV, MJPG]
+    inputs: [raw, mjpg, nv12]
+  orbbec_gemini_336l:
+    expected_device_pid: 0x0807
+    hw_d2c_depth: [640, 360]
+    # The driver verifies the aligned raster only on its NV12 path.
+    hw_d2c_requires_nv12: true
     package: orbbec_drive
     launch: orbbec_drive.launch.py
     config: orbbec.yaml
