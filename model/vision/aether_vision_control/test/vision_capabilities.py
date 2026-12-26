@@ -168,6 +168,7 @@ def main():
             camera.write_text(yaml.safe_dump(profile))
             verify(root, "mini-color", both, [1], active_input="raw", aligned=False)
             settings.update(enable_depth=True, depth_registration=True, depth_format="Y16",
+                            depth_width=640, depth_height=480,
                             enable_depth_scale=True, enable_frame_sync=True, align_mode="HW",
                             align_target_stream="COLOR", frame_aggregate_mode="full_frame",
                             color_fps=30, depth_fps=30)

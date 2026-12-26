@@ -32,6 +32,10 @@
   <xacro:macro name="camera_orbbec_gemini_345lg">
     <origin xyz="0.009 0 0.15" rpy="0 0 0"/>
   </xacro:macro>
+  <!-- 共用同一安装位。设备内部光学坐标与内参仍由各自的相机提供。 -->
+  <xacro:macro name="camera_orbbec_gemini_336l">
+    <xacro:camera_orbbec_gemini_345lg/>
+  </xacro:macro>
 
   <link name="camera_link"/>
   <joint name="camera_link_mount" type="fixed">

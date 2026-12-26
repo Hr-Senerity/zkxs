@@ -14,6 +14,8 @@ AETHER_CAMERA_MODEL=orbbec_gemini_345lg
 AETHER_COMPUTE_MODEL=orin_nx
 ```
 
+Track 的 `AETHER_CAMERA_MODEL` 在 Core 和 Vision 中必须一致。345Lg 默认采集 640×480 深度，336L 选 `orbbec_gemini_336l`，采集 640×360 深度。无需复制配置文件或修改 PID。换型前核对原序列号与 USB 端口限制，停止预览和识别，按完整部署流程重新预检、部署及启动。手动启动 [Track 相机](../../model/launch/track_launch/README.md#orbbec-camera)后核对设备 PID、实际帧和对齐结果。配置预检不验证实物。详见[驱动档位和回退边界](../../model/drivers/orbbec_drive/README.md)。
+
 正式部署前为两款雷达手填 `AETHER_LIDAR_HOST_INTERFACE`，仅旧 `AETHER_AIRY_HOST_INTERFACE` 不再生效。定位 IMU 与所选雷达使用同一驱动。默认两项均为 `rs_airy`，换装须同时选 `livox_mid360s`，按 [Track 说明](../../model/launch/track_launch/README.md) 指定独立有线专口并完整部署。底盘 IMU 仍独立发布。设备停用在 [startup.yaml](../../model/launch/track_launch/robot_core/config/startup.yaml) 设为 `disabled`。网关的 `hardware` 只反映部署选型，运行状态看设备诊断，运动模式看 SDK 反馈。相机禁用时仍可提供雷达点云，雷达禁用时仍可提供相机深度。Vision 的功能列表受车型与主控许可、外参和可用输入共同约束。详见 [Track 启动入口](../../model/launch/track_launch/README.md)。
 
 [RANGER MINI 3.0](../../model/launch/ranger_mini_launch/README.md) 使用 `AETHER_VEHICLE_TYPE=ranger_mini`，与上表相同的 Airy 和内置 IMU。仅登记 Orin NX，未配置相机安装外参，相机停用。松灵底盘入口为 `ranger_mini.launch.py`，按硬件表加载 `ranger_mini_sdk`。默认只读，检查 `can1` 和 gs_usb，七项业务配置与 Track 对齐。CAN 只读期间 Nav2 及整组业务无法启动，点云预览独立可用。Track 的串口检查和 MID-360S 换装步骤不适用于 MINI。

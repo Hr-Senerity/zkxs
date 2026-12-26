@@ -481,6 +481,9 @@ if(BUILD_TESTING)
     find_package(ament_cmake_gtest REQUIRED)
     ament_lint_auto_find_test_dependencies()
 
+    ament_add_gtest(camera_profiles_test test/camera_profiles_test.cpp)
+    target_include_directories(camera_profiles_test PRIVATE include ${ORBBEC_INCLUDE_DIR})
+
     ament_add_gtest(camera_info_distortion_test test/camera_info_distortion_test.cpp)
     target_link_directories(camera_info_distortion_test PRIVATE ${ORBBEC_LIBS_DIR})
     target_link_libraries(camera_info_distortion_test ${PROJECT_NAME})
