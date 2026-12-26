@@ -17,7 +17,7 @@
 
 在 NX 宿主机使用部署用户拥有的完整 Linux 检出，确认 Docker Compose v2、NVIDIA 运行时、Python 3 和 `python3-yaml` 可用。自动发现另需 Avahi 和 Python D-Bus。固件单独交付，`track` 使用 STM32 串口 V2，底盘类型 `diff_t`，心跳匹配码 `0x5A4B0001`。板端、NX 和 App 须配套更新。首次接入先核对串口、急停配置、网口与相机安装。停稳车辆、结束任务并释放控制权后再切换运行版本。
 
-1. 核对 [docker/aether.env](docker/aether.env) 的部署用户、唯一车号、端口与五项选型。两种雷达都要在 `AETHER_LIDAR_HOST_INTERFACE` 手填 NX 实际雷达专口。首次部署后保留 `AETHER_VEHICLE_ID`，换网不改号。默认车型为 `track`。[RANGER MINI 3.0](model/launch/ranger_mini_launch/README.md) 选择 `ranger_mini`，默认只读，使用 SocketCAN、Airy 与内置 IMU，七项业务与 Track 对齐，车型允许视觉功能 1、2，但相机禁用。只读 CAN 下 Nav2 与整组业务无法启动。下文以 Track 为例，支持 Airy、MID-360S 及各自内置定位 IMU、Gemini 345Lg、Orin NX。旧 Track 缺省型号使用默认值。不要用空值表示禁用。
+1. 核对 [docker/aether.env](docker/aether.env) 的部署用户、唯一车号、端口与五项选型。两种雷达都要在 `AETHER_LIDAR_HOST_INTERFACE` 手填 NX 实际雷达专口。首次部署后保留 `AETHER_VEHICLE_ID`，换网不改号。默认车型为 `track`。[RANGER MINI 3.0](model/launch/ranger_mini_launch/README.md) 选择 `ranger_mini`，默认只读，使用 SocketCAN、Airy 与内置 IMU，七项业务与 Track 对齐，车型允许视觉功能 1、2，但相机禁用。只读 CAN 下 Nav2 与整组业务无法启动。下文以 Track 为例，支持 Airy、MID-360S 及各自内置定位 IMU、Orin NX。[Track 相机](model/drivers/orbbec_drive/README.md)默认 Gemini 345Lg（`orbbec_gemini_345lg`），换用 Gemini 336L 时设 `AETHER_CAMERA_MODEL=orbbec_gemini_336l`，两角色同步选型并完整部署。相机仍默认手动启动。旧 Track 缺省型号使用默认值。不要用空值表示禁用。
 2. 设备启停、驱动参数、业务开关及视觉许可分别见 [车型入口](model/launch/track_launch/README.md)。首次升级公共启动包、改变硬件或切换 DDS 后完整部署两个角色。
 3. 从仓库根目录执行下列命令。先确认预检通过。两套镜像仅在缺失或构建输入变化时需要重建，按提示为 `deploy.sh` 增加 `--build-images robot_core|vision|all` 中的相应选项。
 
